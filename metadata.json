@@ -1,0 +1,6 @@
+{
+  "name": "Eduquench",
+  "description": "Verified online attendance and M-Pesa class access for Kenyan secondary schools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

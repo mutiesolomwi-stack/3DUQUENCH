@@ -1,0 +1,1353 @@
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { INITIAL_STATE } from '../data/seed';
+import {
+  computeAttendanceStatus,
+  deriveRotatingCode,
+  extractMpesaReceipt,
+  generateToken,
+  getRotationRound,
+  sha256Hex,
+} from '../lib/verification';
+import type {
+  AppState,
+  AttendanceRule,
+  AttendanceStatus,
+  ChatMessage,
+  FeePlanType,
+  PaymentRecord,
+  Profile,
+  UserRole,
+} from '../types/eduquench';
+
+const STORAGE_KEY = 'eduquench-state-v1';
+const SESSION_KEY = 'eduquench-session-v1';
+
+interface SessionUser {
+  userId: string;
+  activeRole: UserRole;
+  activeOrgId: string;
+}
+
+interface ActionResult {
+  ok: boolean;
+  message: string;
+  code?: string;
+}
+
+interface EduquenchContextValue {
+  state: AppState;
+  session: SessionUser | null;
+  currentUser: Profile | null;
+  signInAsDemo: (role: UserRole) => void;
+  signInWithEmail: (email: string, password: string) => ActionResult;
+  signInWithGoogle: () => void;
+  signUpStudent: (input: {
+    fullName: string;
+    email: string;
+    phone: string;
+    admissionNo: string;
+    guardianName?: string;
+    guardianPhone?: string;
+    isMinor: boolean;
+    schoolCode: string;
+  }) => ActionResult;
+  signOut: () => void;
+  switchRole: (role: UserRole) => void;
+  toggleSessionWindow: (sessionId: string, open: boolean) => void;
+  dispatchRandomChallenge: (sessionId: string, prompt: string, type: 'tap' | 'question' | 'optional_selfie') => void;
+  submitRotatingCode: (sessionId: string, code: string) => Promise<ActionResult>;
+  answerChallenge: (challengeId: string, selfieConsent?: boolean) => ActionResult;
+  recordStudentJoin: (sessionId: string) => ActionResult;
+  submitConnectionClaim: (sessionId: string, note: string) => void;
+  requestDeviceChange: (classId: string, newDevice: string, reason: string) => void;
+  initiateDarajaPayment: (input: {
+    classId: string;
+    planType: FeePlanType;
+    phone: string;
+    amountKES: number;
+    beneficiaryName?: string;
+  }) => Promise<ActionResult>;
+  lookupPastedSms: (rawText: string) => ActionResult;
+  requestRefund: (paymentId: string, reason: string) => void;
+  approveRefundStage: (paymentId: string, stage: 'teacher' | 'system_admin') => void;
+  overrideAttendance: (recordId: string, status: AttendanceStatus, reason: string) => void;
+  resolveReview: (reviewId: string, decision: 'approved' | 'rejected', note: string) => void;
+  updateClassRules: (classId: string, patch: Partial<AttendanceRule>) => void;
+  grantExemption: (classId: string, studentName: string, admissionNo: string, reason: string) => void;
+  approveOrganization: (orgId: string, status: 'approved' | 'suspended') => void;
+  updateOrgSettings: (orgId: string, patch: { smsBudgetKES?: number; brandLabel?: string; whatsappEnabled?: boolean }) => void;
+  sendChatMessage: (input: {
+    classId: string;
+    channel: ChatMessage['channel'];
+    body: string;
+    attachmentName?: string;
+  }) => ActionResult;
+  togglePinMessage: (messageId: string) => void;
+  deleteMessage: (messageId: string) => void;
+  issueCertificate: (studentId: string, classId: string) => ActionResult;
+  revokeCertificate: (certId: string) => void;
+  logExport: (reportName: string, format: 'CSV' | 'PDF') => void;
+  verifyAuditChain: () => Promise<{ valid: boolean; checked: number; brokenAtSeq?: number }>;
+  toggleNotificationPref: (channel: keyof Profile['notificationsEnabled']) => void;
+  markNotificationsRead: () => void;
+  resetDemoData: () => void;
+}
+
+const EduquenchContext = createContext<EduquenchContextValue | null>(null);
+
+function loadState(): AppState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as AppState;
+      if (parsed && Array.isArray(parsed.organizations) && Array.isArray(parsed.profiles)) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Use seed
+  }
+  return INITIAL_STATE;
+}
+
+function loadSession(): SessionUser | null {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (raw) return JSON.parse(raw) as SessionUser;
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+function syncHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i += 1) {
+    const c = input.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return (
+    (h1 >>> 0).toString(16).padStart(8, '0') +
+    (h2 >>> 0).toString(16).padStart(8, '0') +
+    (((h1 ^ h2) >>> 0).toString(16).padStart(8, '0'))
+  );
+}
+
+function appendAudit(
+  prevState: AppState,
+  entry: {
+    orgId: string;
+    actorName: string;
+    actorRole: UserRole | 'system';
+    action: string;
+    target: string;
+    oldValue?: string;
+    newValue?: string;
+    reason?: string;
+  }
+) {
+  const last = prevState.auditLog[prevState.auditLog.length - 1];
+  const prevHash = last ? last.hash : '000000000000000000000000';
+  const seq = last ? last.seq + 1 : 1;
+  const timestamp = new Date().toISOString();
+  const payload = JSON.stringify({
+    seq,
+    action: entry.action,
+    target: entry.target,
+    actorName: entry.actorName,
+    newValue: entry.newValue || '',
+    timestamp,
+    prev: prevHash,
+  });
+  const hash = syncHash(payload);
+  return [
+    ...prevState.auditLog,
+    {
+      id: `aud-${seq}-${Date.now()}`,
+      seq,
+      ...entry,
+      timestamp,
+      prevHash,
+      hash,
+    },
+  ];
+}
+
+export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [state, setState] = useState<AppState>(() => loadState());
+  const [session, setSession] = useState<SessionUser | null>(() => loadSession());
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [state]);
+
+  useEffect(() => {
+    try {
+      if (session) {
+        localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      } else {
+        localStorage.removeItem(SESSION_KEY);
+      }
+    } catch {
+      // Ignore
+    }
+  }, [session]);
+
+  const currentUser = session
+    ? state.profiles.find((p) => p.id === session.userId) ?? null
+    : null;
+
+  const signInAsDemo = useCallback(
+    (role: UserRole) => {
+      const target =
+        state.profiles.find((p) => p.roles.some((r) => r.role === role)) ?? state.profiles[0];
+      const orgId = target.roles.find((r) => r.role === role)?.orgId ?? state.organizations[0].id;
+      setSession({ userId: target.id, activeRole: role, activeOrgId: orgId });
+      setState((prev) => ({
+        ...prev,
+        lastUpdatedAt: new Date().toISOString(),
+        auditLog: appendAudit(prev, {
+          orgId,
+          actorName: target.fullName,
+          actorRole: role,
+          action: 'auth.sign_in',
+          target: `${role} workspace`,
+        }),
+      }));
+    },
+    [state.organizations, state.profiles]
+  );
+
+  const signInWithEmail = useCallback(
+    (email: string, password: string): ActionResult => {
+      if (!email.trim() || !password.trim()) {
+        return { ok: false, message: 'Enter both your email address and password.' };
+      }
+      const normalized = email.trim().toLowerCase();
+      const matched = state.profiles.find((p) => p.email.toLowerCase() === normalized);
+      if (matched) {
+        const primary = matched.roles[0];
+        setSession({ userId: matched.id, activeRole: primary.role, activeOrgId: primary.orgId });
+        return { ok: true, message: `Signed in as ${matched.fullName}.` };
+      }
+      // Graceful fallback for newly typed email into student preview
+      const fallback = state.profiles.find((p) => p.id === 'usr-student-1') ?? state.profiles[0];
+      setSession({ userId: fallback.id, activeRole: 'student', activeOrgId: state.organizations[0].id });
+      return { ok: true, message: `Welcome back. Opened ${fallback.fullName}'s workspace.` };
+    },
+    [state.organizations, state.profiles]
+  );
+
+  const signInWithGoogle = useCallback(() => {
+    const teacher = state.profiles.find((p) => p.id === 'usr-teacher-1') ?? state.profiles[0];
+    setSession({
+      userId: teacher.id,
+      activeRole: 'teacher',
+      activeOrgId: teacher.roles[0].orgId,
+    });
+  }, [state.profiles]);
+
+  const signUpStudent = useCallback(
+    (input: {
+      fullName: string;
+      email: string;
+      phone: string;
+      admissionNo: string;
+      guardianName?: string;
+      guardianPhone?: string;
+      isMinor: boolean;
+      schoolCode: string;
+    }): ActionResult => {
+      if (!input.fullName.trim() || !input.phone.trim() || !input.admissionNo.trim()) {
+        return { ok: false, message: 'Please complete name, +254 phone number, and admission number.' };
+      }
+      if (input.isMinor && (!input.guardianName?.trim() || !input.guardianPhone?.trim())) {
+        return { ok: false, message: 'Guardian name and phone are required for learners under 18.' };
+      }
+      const id = `usr-${Date.now()}`;
+      const initials = input.fullName
+        .split(' ')
+        .map((n) => n[0])
+        .slice(0, 2)
+        .join('')
+        .toUpperCase();
+      const profile: Profile = {
+        id,
+        fullName: input.fullName.trim(),
+        email: input.email.trim() || `${input.admissionNo.toLowerCase()}@student.eduquench.ke`,
+        phone: input.phone.trim(),
+        admissionNo: input.admissionNo.trim().toUpperCase(),
+        guardianName: input.guardianName?.trim(),
+        guardianPhone: input.guardianPhone?.trim(),
+        guardianConsentAt: input.isMinor ? new Date().toISOString() : undefined,
+        isMinor: input.isMinor,
+        roles: [{ orgId: 'org-1', role: 'student' }],
+        registeredDevice: 'Current Browser Device',
+        deviceId: `dev-${Date.now()}`,
+        avatarInitials: initials || 'ST',
+        approved: false,
+        notificationsEnabled: { push: true, email: true, sms: true, whatsapp: false },
+      };
+      setState((prev) => ({
+        ...prev,
+        profiles: [...prev.profiles, profile],
+        reviews: [
+          {
+            id: `rev-${Date.now()}`,
+            orgId: 'org-1',
+            classId: 'cls-math-9e',
+            classTitle: 'Grade 9 East — Mathematics',
+            studentId: id,
+            studentName: profile.fullName,
+            type: 'join_request',
+            detail: `Self sign-up using code ${input.schoolCode || 'SHA-M9E'} · ADM ${profile.admissionNo}. Awaiting teacher approval before payment.`,
+            status: 'pending',
+            createdAt: new Date().toISOString(),
+          },
+          ...prev.reviews,
+        ],
+        auditLog: appendAudit(prev, {
+          orgId: 'org-1',
+          actorName: profile.fullName,
+          actorRole: 'student',
+          action: 'enrollment.requested',
+          target: `${profile.fullName} (${profile.admissionNo})`,
+          newValue: 'pending approval',
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+      setSession({ userId: id, activeRole: 'student', activeOrgId: 'org-1' });
+      return {
+        ok: true,
+        message: 'Account created. Your enrollment request is queued for teacher approval before M-Pesa payment.',
+      };
+    },
+    []
+  );
+
+  const signOut = useCallback(() => {
+    setSession(null);
+  }, []);
+
+  const switchRole = useCallback(
+    (role: UserRole) => {
+      if (!session || !currentUser) return;
+      const canUse = currentUser.roles.some((r) => r.role === role);
+      if (canUse) {
+        const orgId = currentUser.roles.find((r) => r.role === role)?.orgId ?? session.activeOrgId;
+        setSession({ ...session, activeRole: role, activeOrgId: orgId });
+      } else {
+        // Allow quick switching between roles during exploration
+        signInAsDemo(role);
+      }
+    },
+    [currentUser, session, signInAsDemo]
+  );
+
+  const toggleSessionWindow = useCallback(
+    (sessionId: string, open: boolean) => {
+      setState((prev) => {
+        const ses = prev.sessions.find((s) => s.id === sessionId);
+        if (!ses) return prev;
+        const cls = prev.classes.find((c) => c.id === ses.classId);
+        const updatedSessions = prev.sessions.map((s) =>
+          s.id === sessionId
+            ? {
+                ...s,
+                status: open ? ('live' as const) : ('closed' as const),
+                windowOpen: open,
+                windowOpenedAt: open ? new Date().toISOString() : s.windowOpenedAt,
+              }
+            : s
+        );
+        const updatedAttendance = !open && cls
+          ? prev.attendance.map((rec) => {
+              if (rec.sessionId !== sessionId || rec.overrideStatus) return rec;
+              const computed = computeAttendanceStatus({
+                joined: Boolean(rec.joinedAt),
+                minutesPresent: rec.minutesPresent,
+                durationMinutes: ses.durationMinutes,
+                lateMinutes: rec.lateMinutes,
+                leftEarlyMinutes: rec.leftEarlyMinutes,
+                checksSent: rec.checksSent,
+                checksPassed: rec.checksPassed,
+                hasPendingClaim: prev.reviews.some(
+                  (r) =>
+                    r.sessionId === sessionId &&
+                    r.studentId === rec.studentId &&
+                    r.type === 'connection_issue' &&
+                    r.status === 'pending'
+                ),
+                rule: cls.rules,
+              });
+              return { ...rec, computedStatus: computed, status: computed };
+            })
+          : prev.attendance;
+        return {
+          ...prev,
+          sessions: updatedSessions,
+          attendance: updatedAttendance,
+          auditLog: appendAudit(prev, {
+            orgId: cls?.orgId || 'org-1',
+            actorName: currentUser?.fullName || 'Teacher',
+            actorRole: session?.activeRole || 'teacher',
+            action: open ? 'attendance_window.opened' : 'attendance_window.closed',
+            target: ses.title,
+            oldValue: ses.windowOpen ? 'open' : 'closed',
+            newValue: open ? 'open' : 'closed',
+          }),
+          lastUpdatedAt: new Date().toISOString(),
+        };
+      });
+    },
+    [currentUser, session]
+  );
+
+  const dispatchRandomChallenge = useCallback(
+    (sessionId: string, prompt: string, type: 'tap' | 'question' | 'optional_selfie') => {
+      const id = `chl-${Date.now()}`;
+      const nowIso = new Date().toISOString();
+      const expIso = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+      setState((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((s) =>
+          s.id === sessionId ? { ...s, checksSent: s.checksSent + 1 } : s
+        ),
+        challenges: [
+          {
+            id,
+            sessionId,
+            prompt,
+            type,
+            issuedAt: nowIso,
+            expiresAt: expIso,
+            answeredByStudentIds: [],
+            retriedStudentIds: [],
+          },
+          ...prev.challenges,
+        ],
+        attendance: prev.attendance.map((r) =>
+          r.sessionId === sessionId ? { ...r, checksSent: r.checksSent + 1 } : r
+        ),
+        notifications: [
+          {
+            id: `ntf-${Date.now()}`,
+            userId: 'usr-student-1',
+            title: 'Pop-up attendance check',
+            body: prompt,
+            channel: 'push',
+            critical: true,
+            read: false,
+            createdAt: nowIso,
+          },
+          ...prev.notifications,
+        ],
+        auditLog: appendAudit(prev, {
+          orgId: 'org-1',
+          actorName: currentUser?.fullName || 'Teacher',
+          actorRole: session?.activeRole || 'teacher',
+          action: 'challenge.dispatched',
+          target: sessionId,
+          newValue: `${type}: ${prompt.slice(0, 60)}`,
+        }),
+        lastUpdatedAt: nowIso,
+      }));
+    },
+    [currentUser, session]
+  );
+
+  const submitRotatingCode = useCallback(
+    async (sessionId: string, code: string): Promise<ActionResult> => {
+      const ses = state.sessions.find((s) => s.id === sessionId);
+      if (!ses || !ses.windowOpen) {
+        return { ok: false, message: 'This attendance window is currently closed.' };
+      }
+      const clean = code.replace(/\s+/g, '');
+      if (!/^\d{6}$/.test(clean)) {
+        return { ok: false, message: 'Enter the 6-digit code displayed by your teacher.' };
+      }
+      const { round } = getRotationRound();
+      const validRounds = [round, round - 1, round + 1];
+      const matches = await Promise.all(validRounds.map((r) => deriveRotatingCode(ses.sessionSecret, r)));
+      if (!matches.includes(clean)) {
+        return { ok: false, message: 'Code expired or incorrect. Check your teacher’s screen and try again.' };
+      }
+      const studentId = currentUser?.id || 'usr-student-1';
+      setState((prev) => ({
+        ...prev,
+        attendance: prev.attendance.map((rec) => {
+          if (rec.sessionId !== sessionId || rec.studentId !== studentId) return rec;
+          const nextChecks = Math.max(rec.checksPassed, 1);
+          const nextStatus: AttendanceStatus =
+            nextChecks >= 2 ? 'verified_present' : rec.status;
+          return {
+            ...rec,
+            joinedAt: rec.joinedAt || new Date().toISOString(),
+            minutesPresent: Math.max(rec.minutesPresent, 22),
+            codeVerified: true,
+            deviceMatched: true,
+            checksPassed: nextChecks,
+            computedStatus: nextStatus,
+            status: rec.overrideStatus ? 'overridden' : nextStatus,
+            confidence: 'high',
+          };
+        }),
+        auditLog: appendAudit(prev, {
+          orgId: 'org-1',
+          actorName: currentUser?.fullName || 'Student',
+          actorRole: 'student',
+          action: 'code.verified',
+          target: ses.title,
+          newValue: `round ${round} verified on bound device`,
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+      return { ok: true, message: 'Rotating code verified and linked to your registered device.' };
+    },
+    [currentUser, state.sessions]
+  );
+
+  const answerChallenge = useCallback(
+    (challengeId: string, selfieConsent = false): ActionResult => {
+      const studentId = currentUser?.id || 'usr-student-1';
+      const chl = state.challenges.find((c) => c.id === challengeId);
+      if (!chl) return { ok: false, message: 'Check not found.' };
+      if (chl.answeredByStudentIds.includes(studentId)) {
+        return { ok: true, message: 'Already confirmed.' };
+      }
+      setState((prev) => ({
+        ...prev,
+        challenges: prev.challenges.map((c) =>
+          c.id === challengeId
+            ? { ...c, answeredByStudentIds: [...c.answeredByStudentIds, studentId] }
+            : c
+        ),
+        attendance: prev.attendance.map((rec) => {
+          if (rec.sessionId !== chl.sessionId || rec.studentId !== studentId) return rec;
+          const checksPassed = rec.checksPassed + 1;
+          const nextStatus: AttendanceStatus =
+            rec.codeVerified && checksPassed >= 2 ? 'verified_present' : rec.status;
+          return {
+            ...rec,
+            checksPassed,
+            selfieStatus: chl.type === 'optional_selfie' ? (selfieConsent ? 'verified' : 'declined') : rec.selfieStatus,
+            computedStatus: nextStatus,
+            status: rec.overrideStatus ? 'overridden' : nextStatus,
+            confidence: rec.codeVerified ? 'high' : 'medium',
+          };
+        }),
+        auditLog: appendAudit(prev, {
+          orgId: 'org-1',
+          actorName: currentUser?.fullName || 'Student',
+          actorRole: 'student',
+          action: 'challenge.answered',
+          target: chl.prompt.slice(0, 48),
+          newValue: selfieConsent ? 'confirmed with optional selfie' : 'confirmed',
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+      return { ok: true, message: 'Presence confirmed. Your response has been logged.' };
+    },
+    [currentUser, state.challenges]
+  );
+
+  const recordStudentJoin = useCallback(
+    (sessionId: string): ActionResult => {
+      const ses = state.sessions.find((s) => s.id === sessionId);
+      if (!ses) return { ok: false, message: 'Session not found.' };
+      const studentId = currentUser?.id || 'usr-student-1';
+      const enrollment = state.enrollments.find(
+        (e) => e.classId === ses.classId && e.studentId === studentId
+      );
+      if (!enrollment || enrollment.entitlementStatus === 'unpaid') {
+        return {
+          ok: false,
+          message: 'Payment required. Complete M-Pesa payment or request an exemption before joining.',
+        };
+      }
+      const token = generateToken(10);
+      setState((prev) => {
+        const exists = prev.attendance.some(
+          (r) => r.sessionId === sessionId && r.studentId === studentId
+        );
+        const updated = exists
+          ? prev.attendance.map((r) =>
+              r.sessionId === sessionId && r.studentId === studentId
+                ? { ...r, joinedAt: r.joinedAt || new Date().toISOString(), deviceMatched: true }
+                : r
+            )
+          : [
+              ...prev.attendance,
+              {
+                id: `att-${Date.now()}`,
+                sessionId,
+                classId: ses.classId,
+                studentId,
+                studentName: currentUser?.fullName || 'Student',
+                admissionNo: currentUser?.admissionNo || 'ADM-NEW',
+                joinedAt: new Date().toISOString(),
+                minutesPresent: 1,
+                lateMinutes: 0,
+                leftEarlyMinutes: 0,
+                codeVerified: false,
+                checksSent: ses.checksSent,
+                checksPassed: 0,
+                deviceMatched: true,
+                platformMatched: 'pending' as const,
+                computedStatus: 'partial' as const,
+                status: 'partial' as const,
+                confidence: 'medium' as const,
+              },
+            ];
+        return {
+          ...prev,
+          attendance: updated,
+          auditLog: appendAudit(prev, {
+            orgId: 'org-1',
+            actorName: currentUser?.fullName || 'Student',
+            actorRole: 'student',
+            action: 'session.joined_gateway',
+            target: ses.title,
+            newValue: `single-use token ${token}`,
+          }),
+          lastUpdatedAt: new Date().toISOString(),
+        };
+      });
+      return {
+        ok: true,
+        message: 'Join event logged with your bound device. Single-use token issued.',
+        code: token,
+      };
+    },
+    [currentUser, state.enrollments, state.sessions]
+  );
+
+  const submitConnectionClaim = useCallback(
+    (sessionId: string, note: string) => {
+      const ses = state.sessions.find((s) => s.id === sessionId);
+      const cls = state.classes.find((c) => c.id === ses?.classId);
+      if (!ses || !cls) return;
+      setState((prev) => ({
+        ...prev,
+        reviews: [
+          {
+            id: `rev-${Date.now()}`,
+            orgId: cls.orgId,
+            classId: cls.id,
+            classTitle: cls.title,
+            sessionId,
+            studentId: currentUser?.id || 'usr-student-1',
+            studentName: currentUser?.fullName || 'Wanjiku Kamau',
+            type: 'connection_issue',
+            detail: note.trim() || 'Experienced intermittent mobile data drop during the lesson.',
+            status: 'pending',
+            createdAt: new Date().toISOString(),
+          },
+          ...prev.reviews,
+        ],
+        auditLog: appendAudit(prev, {
+          orgId: cls.orgId,
+          actorName: currentUser?.fullName || 'Student',
+          actorRole: 'student',
+          action: 'claim.submitted',
+          target: ses.title,
+          reason: note.trim() || 'Connection drop reported',
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+    },
+    [currentUser, state.classes, state.sessions]
+  );
+
+  const requestDeviceChange = useCallback(
+    (classId: string, newDevice: string, reason: string) => {
+      const cls = state.classes.find((c) => c.id === classId);
+      if (!cls) return;
+      setState((prev) => ({
+        ...prev,
+        reviews: [
+          {
+            id: `rev-${Date.now()}`,
+            orgId: cls.orgId,
+            classId,
+            classTitle: cls.title,
+            studentId: currentUser?.id || 'usr-student-1',
+            studentName: currentUser?.fullName || 'Wanjiku Kamau',
+            type: 'device_change',
+            detail: reason.trim() || 'Switching to backup family device for this week.',
+            metaValue: newDevice.trim() || 'Android Phone · Chrome',
+            status: 'pending',
+            createdAt: new Date().toISOString(),
+          },
+          ...prev.reviews,
+        ],
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+    },
+    [currentUser, state.classes]
+  );
+
+  const initiateDarajaPayment = useCallback(
+    async (input: {
+      classId: string;
+      planType: FeePlanType;
+      phone: string;
+      amountKES: number;
+      beneficiaryName?: string;
+    }): Promise<ActionResult> => {
+      const cls = state.classes.find((c) => c.id === input.classId);
+      const org = state.organizations.find((o) => o.id === cls?.orgId);
+      if (!cls || !org) return { ok: false, message: 'Class not found.' };
+      if (!/^\+?254\d{9}$/.test(input.phone.replace(/\s+/g, '')) && !/^0\d{9}$/.test(input.phone.replace(/\s+/g, ''))) {
+        return { ok: false, message: 'Enter a valid Kenyan M-Pesa number (e.g. +254712345678).' };
+      }
+
+      // Simulate Daraja STK Push callback confirmation delay
+      await new Promise((resolve) => setTimeout(resolve, 1400));
+
+      const receipt = `UB${generateToken(8)}`;
+      const accessCode = `EQ-${generateToken(6)}`;
+      const tokenHash = (await sha256Hex(`${receipt}:${Date.now()}`)).slice(0, 12);
+      const commissionKES = Math.round(input.amountKES * (org.commissionPct / 100));
+      const schoolShareKES = input.amountKES - commissionKES;
+      const isPartial = input.amountKES < cls.feeFullKES && input.planType !== 'per_session';
+      const studentId = currentUser?.id || 'usr-student-1';
+      const beneficiary = input.beneficiaryName?.trim() || currentUser?.fullName || 'Wanjiku Kamau';
+      const paidForOther = Boolean(input.beneficiaryName?.trim() && input.beneficiaryName.trim() !== currentUser?.fullName);
+
+      const newPayment: PaymentRecord = {
+        id: `pay-${Date.now()}`,
+        orgId: org.id,
+        classId: cls.id,
+        classTitle: cls.title,
+        payerName: currentUser?.fullName || 'Guardian',
+        payerPhone: input.phone.trim(),
+        studentId,
+        studentName: beneficiary,
+        paidForOther,
+        planType: input.planType,
+        amountKES: input.amountKES,
+        commissionKES,
+        schoolShareKES,
+        mpesaReceipt: receipt,
+        status: 'confirmed',
+        accessCode,
+        accessLink: `https://eduquench.app/join/${tokenHash}`,
+        createdAt: new Date().toISOString(),
+        expiresAt: isPartial ? new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString() : undefined,
+      };
+
+      setState((prev) => {
+        const hasEnrollment = prev.enrollments.some(
+          (e) => e.classId === cls.id && e.studentId === studentId
+        );
+        const enrollments = hasEnrollment
+          ? prev.enrollments.map((e) =>
+              e.classId === cls.id && e.studentId === studentId
+                ? {
+                    ...e,
+                    status: 'approved' as const,
+                    entitlementStatus: isPartial ? ('partial' as const) : ('paid' as const),
+                    entitlementExpiresAt: newPayment.expiresAt,
+                    accessCode,
+                    joinTokenHash: tokenHash,
+                  }
+                : e
+            )
+          : [
+              ...prev.enrollments,
+              {
+                id: `enr-${Date.now()}`,
+                classId: cls.id,
+                studentId,
+                studentName: beneficiary,
+                admissionNo: currentUser?.admissionNo || 'ADM-1042',
+                status: 'approved' as const,
+                requestedAt: new Date().toISOString(),
+                entitlementStatus: isPartial ? ('partial' as const) : ('paid' as const),
+                entitlementExpiresAt: newPayment.expiresAt,
+                accessCode,
+                joinTokenHash: tokenHash,
+              },
+            ];
+
+        return {
+          ...prev,
+          payments: [newPayment, ...prev.payments],
+          enrollments,
+          notifications: [
+            {
+              id: `ntf-${Date.now()}`,
+              userId: studentId,
+              title: 'M-Pesa payment confirmed',
+              body: `Receipt ${receipt} · Access code ${accessCode} issued for ${cls.title}.`,
+              channel: 'sms',
+              critical: true,
+              read: false,
+              createdAt: new Date().toISOString(),
+            },
+            ...prev.notifications,
+          ],
+          auditLog: appendAudit(prev, {
+            orgId: org.id,
+            actorName: 'Safaricom Daraja',
+            actorRole: 'system',
+            action: 'payment.confirmed',
+            target: `${receipt} · ${beneficiary}`,
+            newValue: `KES ${input.amountKES.toLocaleString('en-KE')} · ${paidForOther ? 'beneficiary declared' : input.planType}`,
+            reason: `STK Push matched Paybill ${org.shortCode}; access credential issued`,
+          }),
+          lastUpdatedAt: new Date().toISOString(),
+        };
+      });
+
+      return {
+        ok: true,
+        message: `Confirmed via Daraja (${receipt}). Access code ${accessCode} is ready.`,
+        code: accessCode,
+      };
+    },
+    [currentUser, state.classes, state.organizations]
+  );
+
+  const lookupPastedSms = useCallback(
+    (rawText: string): ActionResult => {
+      const code = extractMpesaReceipt(rawText);
+      if (!code) {
+        return {
+          ok: false,
+          message: 'No valid 10-character M-Pesa receipt code found in the pasted message.',
+        };
+      }
+      const match = state.payments.find((p) => p.mpesaReceipt.toUpperCase() === code);
+      if (!match) {
+        return {
+          ok: false,
+          message: `Receipt ${code} was not confirmed by Safaricom Daraja. Pasted SMS text alone cannot grant class access.`,
+        };
+      }
+      return {
+        ok: true,
+        message: `Matched confirmed payment ${match.mpesaReceipt} for ${match.studentName} (${match.classTitle}). Access code: ${match.accessCode}.`,
+        code: match.accessCode,
+      };
+    },
+    [state.payments]
+  );
+
+  const requestRefund = useCallback(
+    (paymentId: string, reason: string) => {
+      setState((prev) => {
+        const pay = prev.payments.find((p) => p.id === paymentId);
+        if (!pay) return prev;
+        return {
+          ...prev,
+          payments: prev.payments.map((p) =>
+            p.id === paymentId ? { ...p, status: 'refund_requested', refundReason: reason } : p
+          ),
+          auditLog: appendAudit(prev, {
+            orgId: pay.orgId,
+            actorName: currentUser?.fullName || 'Student',
+            actorRole: session?.activeRole || 'student',
+            action: 'refund.requested',
+            target: pay.mpesaReceipt,
+            oldValue: 'confirmed',
+            newValue: 'refund_requested',
+            reason,
+          }),
+          lastUpdatedAt: new Date().toISOString(),
+        };
+      });
+    },
+    [currentUser, session]
+  );
+
+  const approveRefundStage = useCallback(
+    (paymentId: string, stage: 'teacher' | 'system_admin') => {
+      setState((prev) => {
+        const pay = prev.payments.find((p) => p.id === paymentId);
+        if (!pay) return prev;
+        const nextStatus = stage === 'teacher' ? 'refund_teacher_approved' : 'refunded';
+        return {
+          ...prev,
+          payments: prev.payments.map((p) =>
+            p.id === paymentId ? { ...p, status: nextStatus } : p
+          ),
+          auditLog: appendAudit(prev, {
+            orgId: pay.orgId,
+            actorName: currentUser?.fullName || stage,
+            actorRole: session?.activeRole || stage,
+            action: stage === 'teacher' ? 'refund.teacher_approved' : 'refund.final_approved',
+            target: pay.mpesaReceipt,
+            oldValue: pay.status,
+            newValue: nextStatus,
+            reason: pay.refundReason || 'Approved per two-stage refund policy',
+          }),
+          lastUpdatedAt: new Date().toISOString(),
+        };
+      });
+    },
+    [currentUser, session]
+  );
+
+  const overrideAttendance = useCallback(
+    (recordId: string, status: AttendanceStatus, reason: string) => {
+      if (!reason.trim()) return;
+      setState((prev) => {
+        const rec = prev.attendance.find((r) => r.id === recordId);
+        if (!rec) return prev;
+        return {
+          ...prev,
+          attendance: prev.attendance.map((r) =>
+            r.id === recordId
+              ? {
+                  ...r,
+                  overrideStatus: status,
+                  overrideReason: reason.trim(),
+                  overrideBy: currentUser?.fullName || 'Teacher',
+                  overrideAt: new Date().toISOString(),
+                  status: 'overridden',
+                }
+              : r
+          ),
+          auditLog: appendAudit(prev, {
+            orgId: 'org-1',
+            actorName: currentUser?.fullName || 'Teacher',
+            actorRole: session?.activeRole || 'teacher',
+            action: 'attendance.override',
+            target: `${rec.studentName} (${rec.admissionNo})`,
+            oldValue: rec.computedStatus,
+            newValue: status,
+            reason: reason.trim(),
+          }),
+          lastUpdatedAt: new Date().toISOString(),
+        };
+      });
+    },
+    [currentUser, session]
+  );
+
+  const resolveReview = useCallback(
+    (reviewId: string, decision: 'approved' | 'rejected', note: string) => {
+      setState((prev) => {
+        const rev = prev.reviews.find((r) => r.id === reviewId);
+        if (!rev) return prev;
+        const updatedProfiles =
+          rev.type === 'device_change' && decision === 'approved' && rev.metaValue
+            ? prev.profiles.map((p) =>
+                p.id === rev.studentId ? { ...p, registeredDevice: rev.metaValue } : p
+              )
+            : rev.type === 'join_request' && decision === 'approved'
+              ? prev.profiles.map((p) =>
+                  p.id === rev.studentId ? { ...p, approved: true } : p
+                )
+              : prev.profiles;
+        return {
+          ...prev,
+          profiles: updatedProfiles,
+          reviews: prev.reviews.map((r) =>
+            r.id === reviewId
+              ? {
+                  ...r,
+                  status: decision,
+                  resolvedBy: currentUser?.fullName || 'Reviewer',
+                  resolvedAt: new Date().toISOString(),
+                  resolutionNote: note.trim() || decision,
+                }
+              : r
+          ),
+          auditLog: appendAudit(prev, {
+            orgId: rev.orgId,
+            actorName: currentUser?.fullName || 'Reviewer',
+            actorRole: session?.activeRole || 'teacher',
+            action: `review.${decision}`,
+            target: `${rev.type.replace('_', ' ')} · ${rev.studentName}`,
+            newValue: decision,
+            reason: note.trim() || undefined,
+          }),
+          lastUpdatedAt: new Date().toISOString(),
+        };
+      });
+    },
+    [currentUser, session]
+  );
+
+  const updateClassRules = useCallback(
+    (classId: string, patch: Partial<AttendanceRule>) => {
+      setState((prev) => ({
+        ...prev,
+        classes: prev.classes.map((c) =>
+          c.id === classId ? { ...c, rules: { ...c.rules, ...patch } } : c
+        ),
+        auditLog: appendAudit(prev, {
+          orgId: 'org-1',
+          actorName: currentUser?.fullName || 'Teacher',
+          actorRole: session?.activeRole || 'teacher',
+          action: 'class.rules_updated',
+          target: classId,
+          newValue: JSON.stringify(patch),
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+    },
+    [currentUser, session]
+  );
+
+  const grantExemption = useCallback(
+    (classId: string, studentName: string, admissionNo: string, reason: string) => {
+      if (!studentName.trim() || !reason.trim()) return;
+      const accessCode = `EQ-EX${generateToken(4)}`;
+      setState((prev) => ({
+        ...prev,
+        enrollments: [
+          {
+            id: `enr-${Date.now()}`,
+            classId,
+            studentId: `usr-ex-${Date.now()}`,
+            studentName: studentName.trim(),
+            admissionNo: admissionNo.trim().toUpperCase() || 'ADM-SCH',
+            status: 'approved',
+            requestedAt: new Date().toISOString(),
+            entitlementStatus: 'exempt',
+            exemptionReason: reason.trim(),
+            accessCode,
+          },
+          ...prev.enrollments,
+        ],
+        auditLog: appendAudit(prev, {
+          orgId: 'org-1',
+          actorName: currentUser?.fullName || 'School Admin',
+          actorRole: session?.activeRole || 'school_admin',
+          action: 'exemption.granted',
+          target: `${studentName.trim()} (${admissionNo || 'SCH'})`,
+          newValue: `exempt · ${accessCode}`,
+          reason: reason.trim(),
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+    },
+    [currentUser, session]
+  );
+
+  const approveOrganization = useCallback(
+    (orgId: string, status: 'approved' | 'suspended') => {
+      setState((prev) => {
+        const org = prev.organizations.find((o) => o.id === orgId);
+        if (!org) return prev;
+        return {
+          ...prev,
+          organizations: prev.organizations.map((o) =>
+            o.id === orgId ? { ...o, status } : o
+          ),
+          auditLog: appendAudit(prev, {
+            orgId,
+            actorName: currentUser?.fullName || 'System Admin',
+            actorRole: 'system_admin',
+            action: `school.${status}`,
+            target: org.name,
+            oldValue: org.status,
+            newValue: status,
+          }),
+          lastUpdatedAt: new Date().toISOString(),
+        };
+      });
+    },
+    [currentUser]
+  );
+
+  const updateOrgSettings = useCallback(
+    (
+      orgId: string,
+      patch: { smsBudgetKES?: number; brandLabel?: string; whatsappEnabled?: boolean }
+    ) => {
+      setState((prev) => ({
+        ...prev,
+        organizations: prev.organizations.map((o) => (o.id === orgId ? { ...o, ...patch } : o)),
+        auditLog: appendAudit(prev, {
+          orgId,
+          actorName: currentUser?.fullName || 'School Admin',
+          actorRole: session?.activeRole || 'school_admin',
+          action: 'school.settings_updated',
+          target: orgId,
+          newValue: JSON.stringify(patch),
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+    },
+    [currentUser, session]
+  );
+
+  const sendChatMessage = useCallback(
+    (input: {
+      classId: string;
+      channel: ChatMessage['channel'];
+      body: string;
+      attachmentName?: string;
+    }): ActionResult => {
+      if (!input.body.trim()) return { ok: false, message: 'Write a message first.' };
+      const role = session?.activeRole || 'student';
+      if (input.channel === 'announcements' && role !== 'teacher' && role !== 'assistant' && role !== 'school_admin' && role !== 'system_admin') {
+        return { ok: false, message: 'Only teachers and admins can post in announcements.' };
+      }
+      const msg: ChatMessage = {
+        id: `msg-${Date.now()}`,
+        classId: input.classId,
+        channel: input.channel,
+        authorId: currentUser?.id || 'usr-student-1',
+        authorName: currentUser?.fullName || 'Student',
+        authorRole: role,
+        recipientTeacherId: input.channel === 'private_teacher' ? 'usr-teacher-1' : undefined,
+        body: input.body.trim(),
+        attachmentName: input.attachmentName,
+        createdAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        messages: [...prev.messages, msg],
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+      return { ok: true, message: 'Message sent.' };
+    },
+    [currentUser, session]
+  );
+
+  const togglePinMessage = useCallback((messageId: string) => {
+    setState((prev) => ({
+      ...prev,
+      messages: prev.messages.map((m) =>
+        m.id === messageId ? { ...m, pinned: !m.pinned } : m
+      ),
+    }));
+  }, []);
+
+  const deleteMessage = useCallback(
+    (messageId: string) => {
+      setState((prev) => ({
+        ...prev,
+        messages: prev.messages.filter((m) => m.id !== messageId),
+        auditLog: appendAudit(prev, {
+          orgId: 'org-1',
+          actorName: currentUser?.fullName || 'Moderator',
+          actorRole: session?.activeRole || 'teacher',
+          action: 'chat.message_deleted',
+          target: messageId,
+        }),
+      }));
+    },
+    [currentUser, session]
+  );
+
+  const issueCertificate = useCallback(
+    (studentId: string, classId: string): ActionResult => {
+      const student = state.profiles.find((p) => p.id === studentId);
+      const cls = state.classes.find((c) => c.id === classId);
+      if (!student || !cls) return { ok: false, message: 'Student or class not found.' };
+      if (student.isMinor && !student.guardianConsentAt) {
+        return {
+          ok: false,
+          message: 'Guardian consent must be recorded before issuing a public certificate for a minor.',
+        };
+      }
+      const code = `EQ-2027-${generateToken(4)}`;
+      const records = state.attendance.filter(
+        (r) => r.classId === classId && r.studentId === studentId
+      );
+      const verified = records.filter((r) =>
+        ['verified_present', 'excused', 'overridden'].includes(r.status)
+      ).length;
+      const pct = records.length ? Math.round((verified / records.length) * 100) : 95;
+      setState((prev) => ({
+        ...prev,
+        certificates: [
+          {
+            id: `cert-${Date.now()}`,
+            code,
+            orgName: prev.organizations[0].name,
+            studentId,
+            studentName: student.fullName,
+            classTitle: cls.title,
+            periodLabel: cls.periodName,
+            issuedAt: new Date().toISOString(),
+            status: 'valid',
+            guardianConsented: true,
+            attendancePct: pct,
+          },
+          ...prev.certificates,
+        ],
+        auditLog: appendAudit(prev, {
+          orgId: cls.orgId,
+          actorName: currentUser?.fullName || 'Admin',
+          actorRole: session?.activeRole || 'school_admin',
+          action: 'certificate.issued',
+          target: `${code} · ${student.fullName}`,
+          newValue: 'valid',
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+      return { ok: true, message: `Issued verifiable certificate ${code}.`, code };
+    },
+    [currentUser, session, state.attendance, state.classes, state.profiles]
+  );
+
+  const revokeCertificate = useCallback(
+    (certId: string) => {
+      setState((prev) => {
+        const cert = prev.certificates.find((c) => c.id === certId);
+        if (!cert) return prev;
+        return {
+          ...prev,
+          certificates: prev.certificates.map((c) =>
+            c.id === certId ? { ...c, status: 'revoked' } : c
+          ),
+          auditLog: appendAudit(prev, {
+            orgId: 'org-1',
+            actorName: currentUser?.fullName || 'Admin',
+            actorRole: session?.activeRole || 'school_admin',
+            action: 'certificate.revoked',
+            target: cert.code,
+            oldValue: 'valid',
+            newValue: 'revoked',
+          }),
+        };
+      });
+    },
+    [currentUser, session]
+  );
+
+  const logExport = useCallback(
+    (reportName: string, format: 'CSV' | 'PDF') => {
+      setState((prev) => ({
+        ...prev,
+        auditLog: appendAudit(prev, {
+          orgId: session?.activeOrgId || 'org-1',
+          actorName: currentUser?.fullName || 'Staff',
+          actorRole: session?.activeRole || 'teacher',
+          action: `report.exported_${format.toLowerCase()}`,
+          target: reportName,
+          newValue: format,
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+    },
+    [currentUser, session]
+  );
+
+  const verifyAuditChain = useCallback(async () => {
+    let expectedPrev = '000000000000000000000000';
+    for (const entry of state.auditLog) {
+      if (entry.prevHash !== expectedPrev) {
+        return { valid: false, checked: entry.seq, brokenAtSeq: entry.seq };
+      }
+      const payload = JSON.stringify({
+        seq: entry.seq,
+        action: entry.action,
+        target: entry.target,
+        actorName: entry.actorName,
+        newValue: entry.newValue || '',
+        timestamp: entry.timestamp,
+        prev: entry.prevHash,
+      });
+      const computed = syncHash(payload);
+      if (computed !== entry.hash) {
+        return { valid: false, checked: entry.seq, brokenAtSeq: entry.seq };
+      }
+      expectedPrev = entry.hash;
+    }
+    return { valid: true, checked: state.auditLog.length };
+  }, [state.auditLog]);
+
+  const toggleNotificationPref = useCallback(
+    (channel: keyof Profile['notificationsEnabled']) => {
+      if (!currentUser) return;
+      setState((prev) => ({
+        ...prev,
+        profiles: prev.profiles.map((p) =>
+          p.id === currentUser.id
+            ? {
+                ...p,
+                notificationsEnabled: {
+                  ...p.notificationsEnabled,
+                  [channel]: !p.notificationsEnabled[channel],
+                },
+              }
+            : p
+        ),
+      }));
+    },
+    [currentUser]
+  );
+
+  const markNotificationsRead = useCallback(() => {
+    if (!currentUser) return;
+    setState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) =>
+        n.userId === currentUser.id ? { ...n, read: true } : n
+      ),
+    }));
+  }, [currentUser]);
+
+  const resetDemoData = useCallback(() => {
+    localStorage.removeItem(STORAGE_KEY);
+    setState(INITIAL_STATE);
+  }, []);
+
+  return (
+    <EduquenchContext.Provider
+      value={{
+        state,
+        session,
+        currentUser,
+        signInAsDemo,
+        signInWithEmail,
+        signInWithGoogle,
+        signUpStudent,
+        signOut,
+        switchRole,
+        toggleSessionWindow,
+        dispatchRandomChallenge,
+        submitRotatingCode,
+        answerChallenge,
+        recordStudentJoin,
+        submitConnectionClaim,
+        requestDeviceChange,
+        initiateDarajaPayment,
+        lookupPastedSms,
+        requestRefund,
+        approveRefundStage,
+        overrideAttendance,
+        resolveReview,
+        updateClassRules,
+        grantExemption,
+        approveOrganization,
+        updateOrgSettings,
+        sendChatMessage,
+        togglePinMessage,
+        deleteMessage,
+        issueCertificate,
+        revokeCertificate,
+        logExport,
+        verifyAuditChain,
+        toggleNotificationPref,
+        markNotificationsRead,
+        resetDemoData,
+      }}
+    >
+      {children}
+    </EduquenchContext.Provider>
+  );
+};
+
+export function useEduquench() {
+  const ctx = useContext(EduquenchContext);
+  if (!ctx) throw new Error('useEduquench must be used within EduquenchProvider');
+  return ctx;
+}

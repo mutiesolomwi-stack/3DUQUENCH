@@ -1,0 +1,282 @@
+export type UserRole =
+  | 'student'
+  | 'teacher'
+  | 'assistant'
+  | 'school_admin'
+  | 'system_admin'
+  | 'parent';
+
+export type AttendanceStatus =
+  | 'verified_present'
+  | 'late'
+  | 'left_early'
+  | 'partial'
+  | 'pending_review'
+  | 'excused'
+  | 'absent'
+  | 'overridden';
+
+export type MeetingPlatform = 'google_meet' | 'microsoft_teams' | 'zoom' | 'custom_link';
+
+export type FeePlanType = 'full_course' | 'per_session' | 'monthly' | 'installment';
+
+export interface Organization {
+  id: string;
+  name: string;
+  county: string;
+  shortCode: string; // M-Pesa Paybill or Till
+  shortCodeType: 'Paybill' | 'Till';
+  status: 'approved' | 'pending' | 'suspended';
+  brandLabel: string;
+  accentHex: string;
+  commissionPct: number;
+  smsBudgetKES: number;
+  smsSpentKES: number;
+  whatsappEnabled: boolean;
+  createdAt: string;
+}
+
+export interface Profile {
+  id: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  admissionNo?: string;
+  learnerUpi?: string;
+  nationalIdOptional?: string;
+  guardianName?: string;
+  guardianPhone?: string;
+  guardianConsentAt?: string;
+  isMinor?: boolean;
+  roles: { orgId: string; role: UserRole }[];
+  linkedChildIds?: string[];
+  registeredDevice?: string;
+  deviceId?: string;
+  avatarInitials: string;
+  approved: boolean;
+  notificationsEnabled: {
+    push: boolean;
+    email: boolean;
+    sms: boolean;
+    whatsapp: boolean;
+  };
+}
+
+export interface AttendanceRule {
+  minPresencePct: number;
+  lateThresholdMinutes: number;
+  earlyDepartureMinutes: number;
+  disconnectGraceMinutes: number;
+  requiredChecksPassed: number;
+  rotatingCodeSeconds: number;
+  strictMode: boolean;
+  optionalSelfieCheck: boolean;
+  recordingCountsAsAttendance: boolean;
+}
+
+export interface ClassCourse {
+  id: string;
+  orgId: string;
+  periodName: string; // e.g., Term 1, 2027
+  programName: string;
+  title: string;
+  cohort: string;
+  type: 'one_off' | 'weekly' | 'multi_week' | 'bootcamp';
+  teacherId: string;
+  assistantId?: string;
+  scheduleSummary: string;
+  feeFullKES: number;
+  feePerSessionKES: number;
+  feeMonthlyKES: number;
+  feeInstallmentKES: number;
+  inviteCode: string;
+  meetingPlatform: MeetingPlatform;
+  meetingUrl: string;
+  rules: AttendanceRule;
+}
+
+export interface ClassSession {
+  id: string;
+  classId: string;
+  title: string;
+  topic: string;
+  startsAt: string;
+  endsAt: string;
+  durationMinutes: number;
+  status: 'scheduled' | 'live' | 'closed' | 'cancelled' | 'rescheduled';
+  windowOpen: boolean;
+  windowOpenedAt?: string;
+  sessionSecret: string;
+  meetingPlatform: MeetingPlatform;
+  meetingUrl: string;
+  recordingUrl?: string;
+  checksSent: number;
+}
+
+export interface RandomChallenge {
+  id: string;
+  sessionId: string;
+  prompt: string;
+  type: 'tap' | 'question' | 'optional_selfie';
+  issuedAt: string;
+  expiresAt: string;
+  answeredByStudentIds: string[];
+  retriedStudentIds: string[];
+}
+
+export interface AttendanceRecord {
+  id: string;
+  sessionId: string;
+  classId: string;
+  studentId: string;
+  studentName: string;
+  admissionNo: string;
+  joinedAt?: string;
+  leftAt?: string;
+  minutesPresent: number;
+  lateMinutes: number;
+  leftEarlyMinutes: number;
+  codeVerified: boolean;
+  checksSent: number;
+  checksPassed: number;
+  deviceMatched: boolean;
+  selfieStatus?: 'verified' | 'skipped' | 'declined';
+  platformMatched?: 'matched' | 'unmatched' | 'pending';
+  viaRecording?: boolean;
+  computedStatus: AttendanceStatus;
+  overrideStatus?: AttendanceStatus;
+  overrideReason?: string;
+  overrideBy?: string;
+  overrideAt?: string;
+  status: AttendanceStatus;
+  confidence: 'high' | 'medium' | 'low';
+}
+
+export interface Enrollment {
+  id: string;
+  classId: string;
+  studentId: string;
+  studentName: string;
+  admissionNo: string;
+  status: 'approved' | 'pending';
+  requestedAt: string;
+  entitlementStatus: 'paid' | 'partial' | 'exempt' | 'unpaid' | 'late_pending';
+  entitlementExpiresAt?: string;
+  accessCode?: string;
+  joinTokenHash?: string;
+  exemptionReason?: string;
+}
+
+export interface PaymentRecord {
+  id: string;
+  orgId: string;
+  classId: string;
+  classTitle: string;
+  payerName: string;
+  payerPhone: string;
+  studentId: string; // beneficiary
+  studentName: string;
+  paidForOther: boolean;
+  planType: FeePlanType;
+  amountKES: number;
+  commissionKES: number;
+  schoolShareKES: number;
+  mpesaReceipt: string;
+  status: 'confirmed' | 'pending' | 'unmatched' | 'refund_requested' | 'refund_teacher_approved' | 'refunded';
+  accessCode: string;
+  accessLink: string;
+  createdAt: string;
+  expiresAt?: string;
+  refundReason?: string;
+}
+
+export interface ReviewRequest {
+  id: string;
+  orgId: string;
+  classId: string;
+  classTitle: string;
+  sessionId?: string;
+  studentId: string;
+  studentName: string;
+  type: 'connection_issue' | 'device_change' | 'late_payment' | 'join_request';
+  detail: string;
+  metaValue?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: string;
+  resolvedBy?: string;
+  resolvedAt?: string;
+  resolutionNote?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  classId: string;
+  channel: 'announcements' | 'discussion' | 'private_teacher';
+  authorId: string;
+  authorName: string;
+  authorRole: UserRole;
+  recipientTeacherId?: string;
+  body: string;
+  attachmentName?: string;
+  pinned?: boolean;
+  muted?: boolean;
+  createdAt: string;
+}
+
+export interface CertificateRecord {
+  id: string;
+  code: string; // Public QR verification code e.g. EQ-2027-K9M2
+  orgName: string;
+  studentId: string;
+  studentName: string;
+  classTitle: string;
+  periodLabel: string;
+  issuedAt: string;
+  status: 'valid' | 'revoked';
+  guardianConsented: boolean;
+  attendancePct: number;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  seq: number;
+  orgId: string;
+  actorName: string;
+  actorRole: UserRole | 'system';
+  action: string;
+  target: string;
+  oldValue?: string;
+  newValue?: string;
+  reason?: string;
+  timestamp: string;
+  prevHash: string;
+  hash: string;
+}
+
+export interface NotificationItem {
+  id: string;
+  userId: string;
+  title: string;
+  body: string;
+  channel: 'in_app' | 'push' | 'sms' | 'email' | 'whatsapp';
+  critical: boolean;
+  read: boolean;
+  createdAt: string;
+}
+
+export interface AppState {
+  organizations: Organization[];
+  profiles: Profile[];
+  classes: ClassCourse[];
+  sessions: ClassSession[];
+  challenges: RandomChallenge[];
+  enrollments: Enrollment[];
+  attendance: AttendanceRecord[];
+  payments: PaymentRecord[];
+  reviews: ReviewRequest[];
+  messages: ChatMessage[];
+  certificates: CertificateRecord[];
+  auditLog: AuditLogEntry[];
+  notifications: NotificationItem[];
+  lastUpdatedAt: string;
+}
