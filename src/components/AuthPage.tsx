@@ -30,12 +30,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   onSuccess,
 }) => {
   const { theme, toggleTheme } = useTheme();
-  const { signInWithEmail, signInWithGoogle, signUpStudent, signInAsDemo } = useEduquench();
+  const { signInWithEmail, signInWithGoogle, resetPassword, signUpStudent, signInAsDemo } =
+    useEduquench();
 
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   // Sign-up fields
   const [firstName, setFirstName] = useState('');
@@ -49,52 +51,68 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
   const [banner, setBanner] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBanner(null);
+    setSubmitting(true);
 
-    if (mode === 'reset') {
-      if (!email.trim()) {
-        setBanner({ kind: 'error', text: 'Enter the email address linked to your Eduquench account.' });
+    try {
+      if (mode === 'reset') {
+        const result = await resetPassword(email);
+        setBanner({ kind: result.ok ? 'info' : 'error', text: result.message });
         return;
       }
-      setBanner({
-        kind: 'info',
-        text: `If an account exists for ${email.trim()}, a password reset link has been prepared.`,
-      });
-      return;
-    }
 
-    if (mode === 'signin') {
-      const result = signInWithEmail(email, password);
+      if (mode === 'signin') {
+        const result = await signInWithEmail(email, password);
+        if (!result.ok) {
+          setBanner({ kind: 'error', text: result.message });
+          return;
+        }
+        onSuccess();
+        return;
+      }
+
+      const result = await signUpStudent({
+        fullName: `${firstName.trim()} ${lastName.trim()}`.trim(),
+        email,
+        password,
+        phone,
+        admissionNo,
+        guardianName,
+        guardianPhone,
+        isMinor,
+        schoolCode,
+      });
       if (!result.ok) {
         setBanner({ kind: 'error', text: result.message });
         return;
       }
+      if (result.message.toLowerCase().includes('confirm your email')) {
+        setBanner({ kind: 'info', text: result.message });
+        return;
+      }
       onSuccess();
-      return;
+    } finally {
+      setSubmitting(false);
     }
-
-    const result = signUpStudent({
-      fullName: `${firstName.trim()} ${lastName.trim()}`.trim(),
-      email,
-      phone,
-      admissionNo,
-      guardianName,
-      guardianPhone,
-      isMinor,
-      schoolCode,
-    });
-    if (!result.ok) {
-      setBanner({ kind: 'error', text: result.message });
-      return;
-    }
-    onSuccess();
   };
 
-  const handleGoogle = () => {
-    signInWithGoogle();
-    onSuccess();
+  const handleGoogle = async () => {
+    setBanner(null);
+    setSubmitting(true);
+    try {
+      const result = await signInWithGoogle();
+      if (!result.ok) {
+        setBanner({ kind: 'error', text: result.message });
+        return;
+      }
+      if (!result.message.toLowerCase().includes('redirecting')) {
+        onSuccess();
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const heading =
@@ -448,13 +466,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
           <button
             type="submit"
-            className="mt-1 h-12 w-full rounded-full bg-[var(--tone-accent)] text-[14.5px] font-medium text-[var(--tone-ink-on-accent)] shadow-[0_8px_24px_rgba(11,61,145,0.28)] transition-all hover:bg-[var(--tone-accent-hover)] active:scale-[0.98]"
+            disabled={submitting}
+            className="mt-1 h-12 w-full rounded-full bg-[var(--tone-accent)] text-[14.5px] font-medium text-[var(--tone-ink-on-accent)] shadow-[0_8px_24px_rgba(11,61,145,0.28)] transition-all hover:bg-[var(--tone-accent-hover)] active:scale-[0.98] disabled:opacity-60"
           >
-            {mode === 'signin'
-              ? 'Sign in'
-              : mode === 'signup'
-                ? 'Submit enrollment'
-                : 'Send reset link'}
+            {submitting
+              ? 'Please wait…'
+              : mode === 'signin'
+                ? 'Sign in'
+                : mode === 'signup'
+                  ? 'Submit enrollment'
+                  : 'Send reset link'}
           </button>
 
           {mode === 'reset' && (

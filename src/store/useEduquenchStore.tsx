@@ -8,6 +8,7 @@ import {
   getRotationRound,
   sha256Hex,
 } from '../lib/verification';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type {
   AppState,
   AttendanceRule,
@@ -39,18 +40,20 @@ interface EduquenchContextValue {
   session: SessionUser | null;
   currentUser: Profile | null;
   signInAsDemo: (role: UserRole) => void;
-  signInWithEmail: (email: string, password: string) => ActionResult;
-  signInWithGoogle: () => void;
+  signInWithEmail: (email: string, password: string) => Promise<ActionResult>;
+  signInWithGoogle: () => Promise<ActionResult>;
+  resetPassword: (email: string) => Promise<ActionResult>;
   signUpStudent: (input: {
     fullName: string;
     email: string;
+    password?: string;
     phone: string;
     admissionNo: string;
     guardianName?: string;
     guardianPhone?: string;
     isMinor: boolean;
     schoolCode: string;
-  }) => ActionResult;
+  }) => Promise<ActionResult>;
   signOut: () => void;
   switchRole: (role: UserRole) => void;
   toggleSessionWindow: (sessionId: string, open: boolean) => void;
@@ -201,6 +204,69 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, [session]);
 
+  // Keep Supabase browser session synchronized and refreshed automatically
+  useEffect(() => {
+    if (!supabase) return;
+
+    const applySupabaseUser = (user: { id: string; email?: string; user_metadata?: Record<string, unknown> }) => {
+      const email = user.email || '';
+      const fullName =
+        (typeof user.user_metadata?.full_name === 'string' && user.user_metadata.full_name) ||
+        email.split('@')[0] ||
+        'Eduquench Member';
+      const initials = fullName
+        .split(' ')
+        .map((n) => n[0])
+        .slice(0, 2)
+        .join('')
+        .toUpperCase();
+
+      setState((prev) => {
+        const exists = prev.profiles.some((p) => p.id === user.id || (email && p.email.toLowerCase() === email.toLowerCase()));
+        if (exists) return prev;
+        return {
+          ...prev,
+          profiles: [
+            ...prev.profiles,
+            {
+              id: user.id,
+              fullName,
+              email,
+              phone: (user.user_metadata?.phone as string) || '',
+              admissionNo: (user.user_metadata?.admission_no as string) || undefined,
+              roles: [{ orgId: 'org-1', role: 'student' }],
+              avatarInitials: initials || 'EQ',
+              approved: true,
+              notificationsEnabled: { push: true, email: true, sms: false, whatsapp: false },
+            },
+          ],
+        };
+      });
+
+      setSession({
+        userId: user.id,
+        activeRole: 'student',
+        activeOrgId: 'org-1',
+      });
+    };
+
+    void supabase.auth.getSession().then(({ data }) => {
+      if (data.session?.user) {
+        applySupabaseUser(data.session.user);
+      }
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (nextSession?.user) {
+        applySupabaseUser(nextSession.user);
+      }
+    });
+
+    return () => {
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
   const currentUser = session
     ? state.profiles.find((p) => p.id === session.userId) ?? null
     : null;
@@ -227,18 +293,35 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const signInWithEmail = useCallback(
-    (email: string, password: string): ActionResult => {
+    async (email: string, password: string): Promise<ActionResult> => {
       if (!email.trim() || !password.trim()) {
         return { ok: false, message: 'Enter both your email address and password.' };
       }
       const normalized = email.trim().toLowerCase();
+
+      if (supabase && isSupabaseConfigured()) {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: normalized,
+          password,
+        });
+        if (error) {
+          return { ok: false, message: error.message };
+        }
+        if (data.user) {
+          const matched = state.profiles.find((p) => p.email.toLowerCase() === normalized);
+          const role = matched?.roles[0]?.role ?? 'student';
+          const orgId = matched?.roles[0]?.orgId ?? state.organizations[0].id;
+          setSession({ userId: matched?.id ?? data.user.id, activeRole: role, activeOrgId: orgId });
+          return { ok: true, message: `Signed in as ${data.user.email}.` };
+        }
+      }
+
       const matched = state.profiles.find((p) => p.email.toLowerCase() === normalized);
       if (matched) {
         const primary = matched.roles[0];
         setSession({ userId: matched.id, activeRole: primary.role, activeOrgId: primary.orgId });
         return { ok: true, message: `Signed in as ${matched.fullName}.` };
       }
-      // Graceful fallback for newly typed email into student preview
       const fallback = state.profiles.find((p) => p.id === 'usr-student-1') ?? state.profiles[0];
       setSession({ userId: fallback.id, activeRole: 'student', activeOrgId: state.organizations[0].id });
       return { ok: true, message: `Welcome back. Opened ${fallback.fullName}'s workspace.` };
@@ -246,33 +329,99 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [state.organizations, state.profiles]
   );
 
-  const signInWithGoogle = useCallback(() => {
+  const signInWithGoogle = useCallback(async (): Promise<ActionResult> => {
+    if (supabase && isSupabaseConfigured()) {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: window.location.origin },
+      });
+      if (error) {
+        return { ok: false, message: error.message };
+      }
+      return { ok: true, message: 'Redirecting to Google sign-in…' };
+    }
     const teacher = state.profiles.find((p) => p.id === 'usr-teacher-1') ?? state.profiles[0];
     setSession({
       userId: teacher.id,
       activeRole: 'teacher',
       activeOrgId: teacher.roles[0].orgId,
     });
+    return { ok: true, message: `Signed in as ${teacher.fullName}.` };
   }, [state.profiles]);
 
+  const resetPassword = useCallback(async (email: string): Promise<ActionResult> => {
+    if (!email.trim()) {
+      return { ok: false, message: 'Enter the email address linked to your Eduquench account.' };
+    }
+    if (supabase && isSupabaseConfigured()) {
+      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: window.location.origin,
+      });
+      if (error) return { ok: false, message: error.message };
+      return {
+        ok: true,
+        message: `Password reset link sent to ${email.trim()}. Check your inbox.`,
+      };
+    }
+    return {
+      ok: true,
+      message: `If an account exists for ${email.trim()}, a password reset link has been prepared.`,
+    };
+  }, []);
+
   const signUpStudent = useCallback(
-    (input: {
+    async (input: {
       fullName: string;
       email: string;
+      password?: string;
       phone: string;
       admissionNo: string;
       guardianName?: string;
       guardianPhone?: string;
       isMinor: boolean;
       schoolCode: string;
-    }): ActionResult => {
+    }): Promise<ActionResult> => {
       if (!input.fullName.trim() || !input.phone.trim() || !input.admissionNo.trim()) {
         return { ok: false, message: 'Please complete name, +254 phone number, and admission number.' };
       }
       if (input.isMinor && (!input.guardianName?.trim() || !input.guardianPhone?.trim())) {
         return { ok: false, message: 'Guardian name and phone are required for learners under 18.' };
       }
-      const id = `usr-${Date.now()}`;
+
+      let id = `usr-${Date.now()}`;
+      let needsEmailConfirm = false;
+
+      if (supabase && isSupabaseConfigured()) {
+        if (!input.email.trim() || !input.password || input.password.length < 6) {
+          return {
+            ok: false,
+            message: 'Enter a valid email address and a password of at least 6 characters.',
+          };
+        }
+        const { data, error } = await supabase.auth.signUp({
+          email: input.email.trim(),
+          password: input.password,
+          options: {
+            data: {
+              full_name: input.fullName.trim(),
+              phone: input.phone.trim(),
+              admission_no: input.admissionNo.trim().toUpperCase(),
+              is_minor: input.isMinor,
+              guardian_name: input.guardianName?.trim() || null,
+              guardian_phone: input.guardianPhone?.trim() || null,
+              school_code: input.schoolCode.trim() || 'SHA-M9E',
+            },
+          },
+        });
+        if (error) {
+          return { ok: false, message: error.message };
+        }
+        if (data.user) {
+          id = data.user.id;
+          needsEmailConfirm = !data.session;
+        }
+      }
+
       const initials = input.fullName
         .split(' ')
         .map((n) => n[0])
@@ -324,6 +473,14 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }),
         lastUpdatedAt: new Date().toISOString(),
       }));
+
+      if (needsEmailConfirm) {
+        return {
+          ok: true,
+          message: 'Account created. Check your email to confirm your address before signing in.',
+        };
+      }
+
       setSession({ userId: id, activeRole: 'student', activeOrgId: 'org-1' });
       return {
         ok: true,
@@ -334,6 +491,9 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const signOut = useCallback(() => {
+    if (supabase) {
+      void supabase.auth.signOut();
+    }
     setSession(null);
   }, []);
 
@@ -1309,6 +1469,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         signInAsDemo,
         signInWithEmail,
         signInWithGoogle,
+        resetPassword,
         signUpStudent,
         signOut,
         switchRole,
