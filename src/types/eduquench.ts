@@ -28,6 +28,7 @@ export interface Organization {
   shortCodeType: 'Paybill' | 'Till';
   status: 'approved' | 'pending' | 'suspended';
   brandLabel: string;
+  logoUrl?: string;
   accentHex: string;
   commissionPct: number;
   smsBudgetKES: number;
@@ -80,9 +81,12 @@ export interface ClassCourse {
   periodName: string; // e.g., Term 1, 2027
   programName: string;
   title: string;
+  subject: string;
+  academicLevel: string; // e.g., Grade 9, Form 3
   cohort: string;
   type: 'one_off' | 'weekly' | 'multi_week' | 'bootcamp';
   teacherId: string;
+  teacherIds: string[]; // supports multiple teachers via class_staff
   assistantId?: string;
   scheduleSummary: string;
   feeFullKES: number;
@@ -93,6 +97,7 @@ export interface ClassCourse {
   meetingPlatform: MeetingPlatform;
   meetingUrl: string;
   rules: AttendanceRule;
+  archivedAt?: string;
 }
 
 export interface ClassSession {

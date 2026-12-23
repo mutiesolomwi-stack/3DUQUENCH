@@ -8,13 +8,23 @@ import {
   getRotationRound,
   sha256Hex,
 } from '../lib/verification';
+import { eatDateTimeToIso, generateSessionSlots } from '../lib/eatTime';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import type {
+  ClassSetupInput,
+  SchoolSetupInput,
+  SessionRescheduleInput,
+  SessionScheduleInput,
+} from '../lib/schemas/setup';
 import type {
   AppState,
   AttendanceRule,
   AttendanceStatus,
   ChatMessage,
+  ClassCourse,
+  ClassSession,
   FeePlanType,
+  Organization,
   PaymentRecord,
   Profile,
   UserRole,
@@ -94,6 +104,17 @@ interface EduquenchContextValue {
   toggleNotificationPref: (channel: keyof Profile['notificationsEnabled']) => void;
   markNotificationsRead: () => void;
   resetDemoData: () => void;
+  switchActiveOrg: (orgId: string) => void;
+  createSchool: (input: SchoolSetupInput) => Promise<ActionResult>;
+  updateSchool: (orgId: string, input: SchoolSetupInput) => Promise<ActionResult>;
+  createClass: (input: ClassSetupInput) => Promise<ActionResult>;
+  updateClass: (classId: string, input: ClassSetupInput) => Promise<ActionResult>;
+  archiveClass: (classId: string) => Promise<ActionResult>;
+  restoreClass: (classId: string) => Promise<ActionResult>;
+  createSessions: (classId: string, input: SessionScheduleInput) => Promise<ActionResult>;
+  rescheduleSession: (sessionId: string, input: SessionRescheduleInput) => Promise<ActionResult>;
+  cancelSession: (sessionId: string, reason: string) => Promise<ActionResult>;
+  restoreSession: (sessionId: string) => Promise<ActionResult>;
 }
 
 const EduquenchContext = createContext<EduquenchContextValue | null>(null);
@@ -104,7 +125,18 @@ function loadState(): AppState {
     if (raw) {
       const parsed = JSON.parse(raw) as AppState;
       if (parsed && Array.isArray(parsed.organizations) && Array.isArray(parsed.profiles)) {
-        return parsed;
+        const normalizedClasses: ClassCourse[] = (parsed.classes || []).map((cls) => ({
+          ...cls,
+          subject: cls.subject || (cls.title.includes('—') ? cls.title.split('—')[1].trim() : 'General'),
+          academicLevel: cls.academicLevel || (cls.title.match(/(Grade\s+\d+|Form\s+\d+)/i)?.[0] ?? 'Grade 9'),
+          teacherIds:
+            Array.isArray(cls.teacherIds) && cls.teacherIds.length > 0
+              ? cls.teacherIds
+              : cls.teacherId
+                ? [cls.teacherId]
+                : [],
+        }));
+        return { ...parsed, classes: normalizedClasses };
       }
     }
   } catch {
@@ -1460,6 +1492,694 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setState(INITIAL_STATE);
   }, []);
 
+  const switchActiveOrg = useCallback((orgId: string) => {
+    setSession((prev) => (prev ? { ...prev, activeOrgId: orgId } : prev));
+  }, []);
+
+  const createSchool = useCallback(
+    async (input: SchoolSetupInput): Promise<ActionResult> => {
+      if (!session || !currentUser) {
+        return { ok: false, message: 'Sign in before creating a school.' };
+      }
+      const isSystemAdmin =
+        session.activeRole === 'system_admin' ||
+        currentUser.roles.some((r) => r.role === 'system_admin');
+      const isFirstSchool = state.organizations.length === 0;
+
+      if (!isSystemAdmin && !isFirstSchool) {
+        return {
+          ok: false,
+          message: 'Only a System Admin or the very first user can create a new school.',
+        };
+      }
+
+      const duplicate = state.organizations.some(
+        (o) => o.shortCode === input.shortCode.trim()
+      );
+      if (duplicate) {
+        return {
+          ok: false,
+          message: `Paybill / Till ${input.shortCode.trim()} is already registered.`,
+        };
+      }
+
+      let newId = `org-${Date.now()}`;
+      let status: Organization['status'] = isSystemAdmin ? 'approved' : 'pending';
+
+      // Attempt real Supabase atomic RPC when connected; fall back gracefully if migration is pending
+      if (supabase && isSupabaseConfigured()) {
+        const { data, error } = await supabase.rpc('create_school_with_admin', {
+          p_name: input.name.trim(),
+          p_county: input.county.trim(),
+          p_short_code: input.shortCode.trim(),
+          p_short_code_type: input.shortCodeType,
+          p_logo_url: input.logoUrl?.trim() || null,
+          p_brand_label: input.brandLabel?.trim() || input.name.trim(),
+        });
+        if (!error && data && typeof data === 'object' && 'id' in data) {
+          const row = data as { id: string; status?: Organization['status'] };
+          newId = row.id;
+          if (row.status) status = row.status;
+        }
+      }
+
+      const newOrg: Organization = {
+        id: newId,
+        name: input.name.trim(),
+        county: input.county.trim(),
+        shortCode: input.shortCode.trim(),
+        shortCodeType: input.shortCodeType,
+        status,
+        brandLabel: input.brandLabel?.trim() || input.name.trim(),
+        logoUrl: input.logoUrl?.trim() || undefined,
+        accentHex: '#0B3D91',
+        commissionPct: 4.5,
+        smsBudgetKES: 12000,
+        smsSpentKES: 0,
+        whatsappEnabled: false,
+        createdAt: new Date().toISOString(),
+      };
+
+      setState((prev) => ({
+        ...prev,
+        organizations: [...prev.organizations, newOrg],
+        profiles: prev.profiles.map((p) =>
+          p.id === currentUser.id
+            ? {
+                ...p,
+                roles: p.roles.some((r) => r.orgId === newOrg.id && r.role === 'school_admin')
+                  ? p.roles
+                  : [...p.roles, { orgId: newOrg.id, role: 'school_admin' }],
+              }
+            : p
+        ),
+        auditLog: appendAudit(prev, {
+          orgId: newOrg.id,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'school.created',
+          target: `${newOrg.name} (${newOrg.shortCodeType} ${newOrg.shortCode})`,
+          newValue: `${status}; creator granted school_admin`,
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+
+      setSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              activeOrgId: newOrg.id,
+              activeRole: isSystemAdmin ? 'system_admin' : 'school_admin',
+            }
+          : prev
+      );
+
+      return {
+        ok: true,
+        message: `${newOrg.name} created. You are assigned as School Admin.`,
+      };
+    },
+    [currentUser, session, state.organizations]
+  );
+
+  const updateSchool = useCallback(
+    async (orgId: string, input: SchoolSetupInput): Promise<ActionResult> => {
+      if (!session || !currentUser) {
+        return { ok: false, message: 'Sign in required.' };
+      }
+      const canManage =
+        session.activeRole === 'school_admin' || session.activeRole === 'system_admin';
+      if (!canManage) {
+        return { ok: false, message: 'Only School Admins can update school details.' };
+      }
+      const existing = state.organizations.find((o) => o.id === orgId);
+      if (!existing) return { ok: false, message: 'School not found.' };
+
+      const duplicate = state.organizations.some(
+        (o) => o.id !== orgId && o.shortCode === input.shortCode.trim()
+      );
+      if (duplicate) {
+        return {
+          ok: false,
+          message: `Paybill / Till ${input.shortCode.trim()} is already used by another school.`,
+        };
+      }
+
+      if (supabase && isSupabaseConfigured()) {
+        await supabase
+          .from('organizations')
+          .update({
+            name: input.name.trim(),
+            county: input.county.trim(),
+            short_code: input.shortCode.trim(),
+            short_code_type: input.shortCodeType,
+            brand_label: input.brandLabel?.trim() || input.name.trim(),
+            logo_url: input.logoUrl?.trim() || null,
+          })
+          .eq('id', orgId);
+      }
+
+      setState((prev) => ({
+        ...prev,
+        organizations: prev.organizations.map((o) =>
+          o.id === orgId
+            ? {
+                ...o,
+                name: input.name.trim(),
+                county: input.county.trim(),
+                shortCode: input.shortCode.trim(),
+                shortCodeType: input.shortCodeType,
+                brandLabel: input.brandLabel?.trim() || input.name.trim(),
+                logoUrl: input.logoUrl?.trim() || undefined,
+              }
+            : o
+        ),
+        auditLog: appendAudit(prev, {
+          orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'school.updated',
+          target: input.name.trim(),
+          oldValue: `${existing.name} (${existing.shortCode})`,
+          newValue: `${input.name.trim()} (${input.shortCode.trim()})`,
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+
+      return { ok: true, message: 'School details saved.' };
+    },
+    [currentUser, session, state.organizations]
+  );
+
+  const createClass = useCallback(
+    async (input: ClassSetupInput): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const canCreate =
+        session.activeRole === 'school_admin' || session.activeRole === 'system_admin';
+      if (!canCreate) {
+        return { ok: false, message: 'Only School Admins can create new classes.' };
+      }
+      const org = state.organizations.find((o) => o.id === session.activeOrgId) ?? state.organizations[0];
+      if (!org) return { ok: false, message: 'Create a school before adding classes.' };
+
+      const prefix = org.shortCode.slice(0, 3) || 'EDU';
+      const inviteCode = `${prefix}-${generateToken(4)}`;
+      const fullTitle = input.title.includes('—')
+        ? input.title.trim()
+        : `${input.title.trim()} — ${input.subject.trim()}`;
+
+      let newId = `cls-${Date.now()}`;
+
+      if (supabase && isSupabaseConfigured()) {
+        const { data, error } = await supabase
+          .from('classes')
+          .insert({
+            org_id: org.id,
+            period_name: input.periodName.trim(),
+            program_name: input.programName?.trim() || null,
+            title: fullTitle,
+            subject: input.subject.trim(),
+            academic_level: input.academicLevel.trim(),
+            cohort: `${input.academicLevel.trim()} · ${input.subject.trim()}`,
+            type: input.type,
+            teacher_id: input.teacherIds[0] || null,
+            schedule_summary: input.scheduleSummary?.trim() || 'Schedule sessions in EAT',
+            fee_full_kes: input.feeFullKES,
+            fee_per_session_kes: Math.round(input.feeFullKES / 10),
+            fee_monthly_kes: Math.round(input.feeFullKES / 3),
+            fee_installment_kes: Math.round(input.feeFullKES / 2),
+            invite_code: inviteCode,
+            meeting_platform: input.meetingPlatform,
+            meeting_url: input.meetingUrl?.trim() || null,
+          })
+          .select('id')
+          .single();
+        if (!error && data?.id) {
+          newId = data.id;
+          const staffRows = input.teacherIds.map((uid) => ({
+            org_id: org.id,
+            class_id: newId,
+            user_id: uid,
+            staff_role: 'teacher',
+          }));
+          await supabase.from('class_staff').upsert(staffRows, {
+            onConflict: 'class_id,user_id',
+          });
+        }
+      }
+
+      const newClass: ClassCourse = {
+        id: newId,
+        orgId: org.id,
+        periodName: input.periodName.trim(),
+        programName: input.programName?.trim() || '',
+        title: fullTitle,
+        subject: input.subject.trim(),
+        academicLevel: input.academicLevel.trim(),
+        cohort: `${input.academicLevel.trim()} · ${input.subject.trim()}`,
+        type: input.type,
+        teacherId: input.teacherIds[0],
+        teacherIds: [...new Set(input.teacherIds)],
+        scheduleSummary: input.scheduleSummary?.trim() || 'Schedule sessions in EAT',
+        feeFullKES: input.feeFullKES,
+        feePerSessionKES: Math.round(input.feeFullKES / 10),
+        feeMonthlyKES: Math.round(input.feeFullKES / 3),
+        feeInstallmentKES: Math.round(input.feeFullKES / 2),
+        inviteCode,
+        meetingPlatform: input.meetingPlatform,
+        meetingUrl: input.meetingUrl?.trim() || '',
+        rules: {
+          minPresencePct: 75,
+          lateThresholdMinutes: 20,
+          earlyDepartureMinutes: 20,
+          disconnectGraceMinutes: 10,
+          requiredChecksPassed: 2,
+          rotatingCodeSeconds: 30,
+          strictMode: true,
+          optionalSelfieCheck: false,
+          recordingCountsAsAttendance: true,
+        },
+      };
+
+      setState((prev) => ({
+        ...prev,
+        classes: [newClass, ...prev.classes],
+        auditLog: appendAudit(prev, {
+          orgId: org.id,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'class.created',
+          target: `${newClass.title} (${newClass.inviteCode})`,
+          newValue: `${newClass.teacherIds.length} teacher(s) assigned`,
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+
+      return { ok: true, message: `Class “${newClass.title}” created.`, code: inviteCode };
+    },
+    [currentUser, session, state.organizations]
+  );
+
+  const updateClass = useCallback(
+    async (classId: string, input: ClassSetupInput): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const existing = state.classes.find((c) => c.id === classId);
+      if (!existing) return { ok: false, message: 'Class not found.' };
+
+      const isAdmin =
+        session.activeRole === 'school_admin' || session.activeRole === 'system_admin';
+      const isAssignedTeacher =
+        session.activeRole === 'teacher' &&
+        (existing.teacherId === currentUser.id ||
+          (existing.teacherIds ?? []).includes(currentUser.id));
+
+      if (!isAdmin && !isAssignedTeacher) {
+        return { ok: false, message: 'You can only edit classes assigned to you.' };
+      }
+
+      const fullTitle = input.title.trim();
+      const uniqueTeachers = [...new Set(input.teacherIds)];
+
+      if (supabase && isSupabaseConfigured()) {
+        await supabase
+          .from('classes')
+          .update({
+            period_name: input.periodName.trim(),
+            program_name: input.programName?.trim() || null,
+            title: fullTitle,
+            subject: input.subject.trim(),
+            academic_level: input.academicLevel.trim(),
+            cohort: `${input.academicLevel.trim()} · ${input.subject.trim()}`,
+            type: input.type,
+            teacher_id: uniqueTeachers[0] || existing.teacherId,
+            schedule_summary: input.scheduleSummary?.trim() || existing.scheduleSummary,
+            fee_full_kes: input.feeFullKES,
+            meeting_platform: input.meetingPlatform,
+            meeting_url: input.meetingUrl?.trim() || null,
+          })
+          .eq('id', classId);
+      }
+
+      setState((prev) => ({
+        ...prev,
+        classes: prev.classes.map((c) =>
+          c.id === classId
+            ? {
+                ...c,
+                periodName: input.periodName.trim(),
+                programName: input.programName?.trim() || '',
+                title: fullTitle,
+                subject: input.subject.trim(),
+                academicLevel: input.academicLevel.trim(),
+                cohort: `${input.academicLevel.trim()} · ${input.subject.trim()}`,
+                type: input.type,
+                teacherId: uniqueTeachers[0] || c.teacherId,
+                teacherIds: uniqueTeachers,
+                scheduleSummary: input.scheduleSummary?.trim() || c.scheduleSummary,
+                feeFullKES: input.feeFullKES,
+                meetingPlatform: input.meetingPlatform,
+                meetingUrl: input.meetingUrl?.trim() || '',
+              }
+            : c
+        ),
+        auditLog: appendAudit(prev, {
+          orgId: existing.orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'class.updated',
+          target: fullTitle,
+          oldValue: existing.title,
+          newValue: `${fullTitle} · ${uniqueTeachers.length} teacher(s)`,
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+
+      return { ok: true, message: `Saved changes to “${fullTitle}”.` };
+    },
+    [currentUser, session, state.classes]
+  );
+
+  const archiveClass = useCallback(
+    async (classId: string): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const existing = state.classes.find((c) => c.id === classId);
+      if (!existing) return { ok: false, message: 'Class not found.' };
+
+      const isAdmin =
+        session.activeRole === 'school_admin' || session.activeRole === 'system_admin';
+      if (!isAdmin) {
+        return { ok: false, message: 'Only School Admins can archive classes.' };
+      }
+
+      const archivedAt = new Date().toISOString();
+      if (supabase && isSupabaseConfigured()) {
+        await supabase.from('classes').update({ archived_at: archivedAt }).eq('id', classId);
+      }
+
+      setState((prev) => ({
+        ...prev,
+        classes: prev.classes.map((c) => (c.id === classId ? { ...c, archivedAt } : c)),
+        auditLog: appendAudit(prev, {
+          orgId: existing.orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'class.archived',
+          target: existing.title,
+          oldValue: 'active',
+          newValue: 'archived',
+        }),
+        lastUpdatedAt: archivedAt,
+      }));
+
+      return { ok: true, message: `“${existing.title}” moved to archive.` };
+    },
+    [currentUser, session, state.classes]
+  );
+
+  const restoreClass = useCallback(
+    async (classId: string): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const existing = state.classes.find((c) => c.id === classId);
+      if (!existing) return { ok: false, message: 'Class not found.' };
+
+      const isAdmin =
+        session.activeRole === 'school_admin' || session.activeRole === 'system_admin';
+      if (!isAdmin) {
+        return { ok: false, message: 'Only School Admins can restore archived classes.' };
+      }
+
+      if (supabase && isSupabaseConfigured()) {
+        await supabase.from('classes').update({ archived_at: null }).eq('id', classId);
+      }
+
+      setState((prev) => ({
+        ...prev,
+        classes: prev.classes.map((c) =>
+          c.id === classId ? { ...c, archivedAt: undefined } : c
+        ),
+        auditLog: appendAudit(prev, {
+          orgId: existing.orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'class.restored',
+          target: existing.title,
+          oldValue: 'archived',
+          newValue: 'active',
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+
+      return { ok: true, message: `“${existing.title}” restored.` };
+    },
+    [currentUser, session, state.classes]
+  );
+
+  const createSessions = useCallback(
+    async (classId: string, input: SessionScheduleInput): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const cls = state.classes.find((c) => c.id === classId);
+      if (!cls) return { ok: false, message: 'Class not found.' };
+
+      const isAdmin =
+        session.activeRole === 'school_admin' || session.activeRole === 'system_admin';
+      const isAssignedTeacher =
+        session.activeRole === 'teacher' &&
+        (cls.teacherId === currentUser.id || (cls.teacherIds ?? []).includes(currentUser.id));
+
+      if (!isAdmin && !isAssignedTeacher) {
+        return { ok: false, message: 'You can only schedule sessions for classes assigned to you.' };
+      }
+
+      const slots = generateSessionSlots({
+        date: input.date,
+        startTime: input.startTime,
+        endTime: input.endTime,
+        isRecurring: input.isRecurring,
+        daysOfWeek: input.daysOfWeek,
+        weeksCount: input.weeksCount,
+      });
+
+      if (slots.length === 0) {
+        return { ok: false, message: 'No matching lesson dates found for the selected weekdays.' };
+      }
+
+      const baseTitle = input.title?.trim() || `${cls.subject || cls.title} Lesson`;
+      const meetingUrl = input.meetingUrl?.trim() || cls.meetingUrl || '';
+
+      const newSessions: ClassSession[] = slots.map((slot, idx) => ({
+        id: `ses-${Date.now()}-${idx}`,
+        classId: cls.id,
+        title: slots.length > 1 ? `${baseTitle} (${idx + 1})` : baseTitle,
+        topic: input.topic?.trim() || '',
+        startsAt: slot.startsAt,
+        endsAt: slot.endsAt,
+        durationMinutes: slot.durationMinutes,
+        status: 'scheduled',
+        windowOpen: false,
+        sessionSecret: `eduq-${generateToken(16).toLowerCase()}`,
+        meetingPlatform: input.meetingPlatform,
+        meetingUrl,
+        checksSent: 0,
+      }));
+
+      if (supabase && isSupabaseConfigured()) {
+        const rows = newSessions.map((s) => ({
+          org_id: cls.orgId,
+          class_id: cls.id,
+          title: s.title,
+          topic: s.topic || null,
+          starts_at: s.startsAt,
+          ends_at: s.endsAt,
+          duration_minutes: s.durationMinutes,
+          status: 'scheduled',
+          meeting_platform: s.meetingPlatform,
+          meeting_url: s.meetingUrl || null,
+        }));
+        await supabase.from('sessions').insert(rows);
+      }
+
+      setState((prev) => ({
+        ...prev,
+        sessions: [...newSessions, ...prev.sessions].sort((a, b) =>
+          b.startsAt.localeCompare(a.startsAt)
+        ),
+        auditLog: appendAudit(prev, {
+          orgId: cls.orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: newSessions.length > 1 ? 'sessions.batch_scheduled' : 'session.scheduled',
+          target: `${cls.title} · ${baseTitle}`,
+          newValue: `${newSessions.length} session(s) scheduled in EAT`,
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+
+      return {
+        ok: true,
+        message:
+          newSessions.length === 1
+            ? `Scheduled “${newSessions[0].title}”.`
+            : `Scheduled ${newSessions.length} weekly sessions.`,
+      };
+    },
+    [currentUser, session, state.classes]
+  );
+
+  const rescheduleSession = useCallback(
+    async (sessionId: string, input: SessionRescheduleInput): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const existing = state.sessions.find((s) => s.id === sessionId);
+      if (!existing) return { ok: false, message: 'Session not found.' };
+      const cls = state.classes.find((c) => c.id === existing.classId);
+      if (!cls) return { ok: false, message: 'Class not found.' };
+
+      const isAdmin =
+        session.activeRole === 'school_admin' || session.activeRole === 'system_admin';
+      const isAssignedTeacher =
+        session.activeRole === 'teacher' &&
+        (cls.teacherId === currentUser.id || (cls.teacherIds ?? []).includes(currentUser.id));
+      if (!isAdmin && !isAssignedTeacher) {
+        return { ok: false, message: 'You can only reschedule sessions for classes assigned to you.' };
+      }
+
+      const startsAt = eatDateTimeToIso(input.date, input.startTime);
+      const endsAt = eatDateTimeToIso(input.date, input.endTime);
+      const durationMinutes = Math.max(
+        1,
+        Math.round((new Date(endsAt).getTime() - new Date(startsAt).getTime()) / 60000)
+      );
+      const nextTitle = input.title?.trim() || existing.title;
+
+      if (supabase && isSupabaseConfigured()) {
+        await supabase
+          .from('sessions')
+          .update({
+            title: nextTitle,
+            starts_at: startsAt,
+            ends_at: endsAt,
+            duration_minutes: durationMinutes,
+            status: 'rescheduled',
+            meeting_platform: input.meetingPlatform,
+            meeting_url: input.meetingUrl?.trim() || null,
+          })
+          .eq('id', sessionId);
+      }
+
+      setState((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((s) =>
+          s.id === sessionId
+            ? {
+                ...s,
+                title: nextTitle,
+                startsAt,
+                endsAt,
+                durationMinutes,
+                status: 'rescheduled',
+                meetingPlatform: input.meetingPlatform,
+                meetingUrl: input.meetingUrl?.trim() || s.meetingUrl,
+              }
+            : s
+        ),
+        auditLog: appendAudit(prev, {
+          orgId: cls.orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'session.rescheduled',
+          target: nextTitle,
+          oldValue: existing.startsAt,
+          newValue: `${input.date} ${input.startTime}–${input.endTime} EAT`,
+          reason: input.reason?.trim() || undefined,
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+
+      return { ok: true, message: `Rescheduled “${nextTitle}” to ${input.date} (${input.startTime} EAT).` };
+    },
+    [currentUser, session, state.classes, state.sessions]
+  );
+
+  const cancelSession = useCallback(
+    async (sessionId: string, reason: string): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const existing = state.sessions.find((s) => s.id === sessionId);
+      if (!existing) return { ok: false, message: 'Session not found.' };
+      const cls = state.classes.find((c) => c.id === existing.classId);
+      if (!cls) return { ok: false, message: 'Class not found.' };
+
+      const isAdmin =
+        session.activeRole === 'school_admin' || session.activeRole === 'system_admin';
+      const isAssignedTeacher =
+        session.activeRole === 'teacher' &&
+        (cls.teacherId === currentUser.id || (cls.teacherIds ?? []).includes(currentUser.id));
+      if (!isAdmin && !isAssignedTeacher) {
+        return { ok: false, message: 'You can only cancel sessions for classes assigned to you.' };
+      }
+
+      if (supabase && isSupabaseConfigured()) {
+        await supabase
+          .from('sessions')
+          .update({ status: 'cancelled', window_open: false })
+          .eq('id', sessionId);
+      }
+
+      setState((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((s) =>
+          s.id === sessionId ? { ...s, status: 'cancelled', windowOpen: false } : s
+        ),
+        auditLog: appendAudit(prev, {
+          orgId: cls.orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'session.cancelled',
+          target: existing.title,
+          oldValue: existing.status,
+          newValue: 'cancelled',
+          reason: reason.trim() || 'Cancelled by staff',
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+
+      return { ok: true, message: `Session “${existing.title}” cancelled. It will not count against attendance.` };
+    },
+    [currentUser, session, state.classes, state.sessions]
+  );
+
+  const restoreSession = useCallback(
+    async (sessionId: string): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const existing = state.sessions.find((s) => s.id === sessionId);
+      if (!existing) return { ok: false, message: 'Session not found.' };
+      const cls = state.classes.find((c) => c.id === existing.classId);
+      if (!cls) return { ok: false, message: 'Class not found.' };
+
+      if (supabase && isSupabaseConfigured()) {
+        await supabase.from('sessions').update({ status: 'scheduled' }).eq('id', sessionId);
+      }
+
+      setState((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((s) =>
+          s.id === sessionId ? { ...s, status: 'scheduled' } : s
+        ),
+        auditLog: appendAudit(prev, {
+          orgId: cls.orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'session.restored',
+          target: existing.title,
+          oldValue: 'cancelled',
+          newValue: 'scheduled',
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+
+      return { ok: true, message: `Session “${existing.title}” restored.` };
+    },
+    [currentUser, session, state.classes, state.sessions]
+  );
+
   return (
     <EduquenchContext.Provider
       value={{
@@ -1500,6 +2220,17 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         toggleNotificationPref,
         markNotificationsRead,
         resetDemoData,
+        switchActiveOrg,
+        createSchool,
+        updateSchool,
+        createClass,
+        updateClass,
+        archiveClass,
+        restoreClass,
+        createSessions,
+        rescheduleSession,
+        cancelSession,
+        restoreSession,
       }}
     >
       {children}

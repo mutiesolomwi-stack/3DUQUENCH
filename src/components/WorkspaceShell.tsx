@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Building2,
   FileSpreadsheet,
   Home,
   LogOut,
@@ -18,12 +19,13 @@ import { AdminView } from './views/AdminView';
 import { ParentView } from './views/ParentView';
 import { ChatView } from './views/ChatView';
 import { ReportsAndCertsView } from './views/ReportsAndCertsView';
+import { SetupWorkspace } from './setup/SetupWorkspace';
 import { useEduquench } from '../store/useEduquenchStore';
 import { useTheme } from '../lib/theme';
 import { iosSpringSheet } from '../lib/motion';
 import type { UserRole } from '../types/eduquench';
 
-type WorkspaceTab = 'dashboard' | 'chat' | 'reports';
+type WorkspaceTab = 'dashboard' | 'setup' | 'chat' | 'reports';
 
 interface WorkspaceShellProps {
   onGoLanding: () => void;
@@ -49,15 +51,31 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [accountOpen, setAccountOpen] = useState(false);
 
   const activeRole = session?.activeRole || 'student';
+  const canAccessSetup =
+    activeRole === 'system_admin' ||
+    activeRole === 'school_admin' ||
+    activeRole === 'teacher' ||
+    activeRole === 'assistant';
 
   const navItems: GlassNavItem[] = [
     {
       id: 'dashboard',
       label: 'Home',
       icon: Home,
-      active: tab === 'dashboard',
+      active: tab === 'dashboard' || (tab === 'setup' && !canAccessSetup),
       onClick: () => setTab('dashboard'),
     },
+    ...(canAccessSetup
+      ? [
+          {
+            id: 'setup',
+            label: 'Setup',
+            icon: Building2,
+            active: tab === 'setup',
+            onClick: () => setTab('setup'),
+          },
+        ]
+      : []),
     {
       id: 'chat',
       label: 'Chat',
@@ -81,6 +99,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   ];
 
   const renderMain = () => {
+    if (tab === 'setup' && canAccessSetup) return <SetupWorkspace />;
     if (tab === 'chat') return <ChatView />;
     if (tab === 'reports') return <ReportsAndCertsView onVerifyCert={(c) => onOpenCertVerify(c)} />;
     if (activeRole === 'student') return <StudentView />;
@@ -105,7 +124,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         {renderMain()}
       </main>
 
-      {/* Mobile Bottom Navigation (<= 4 items, >= 44px touch targets) */}
+      {/* Mobile Bottom Navigation (<= 5 items, >= 44px touch targets) */}
       <nav
         aria-label="Mobile workspace navigation"
         className="no-print fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-[var(--tone-border)] bg-[var(--tone-paper)] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5 backdrop-blur-md md:hidden"
@@ -117,7 +136,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               key={item.id}
               type="button"
               onClick={item.onClick}
-              className={`flex min-h-[44px] min-w-[60px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 text-[11px] font-medium transition-colors ${
+              className={`flex min-h-[44px] min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 text-[11px] font-medium transition-colors ${
                 item.active ? 'text-[var(--tone-accent)]' : 'text-[var(--tone-ink-subtle)]'
               }`}
             >
