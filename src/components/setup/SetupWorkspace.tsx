@@ -5,9 +5,14 @@ import { useEduquench } from '../../store/useEduquenchStore';
 import { SchoolSetupScreen } from './SchoolSetupScreen';
 import { ClassSetupScreen } from './ClassSetupScreen';
 import { SessionScheduleScreen } from './SessionScheduleScreen';
+import { ApprovalQueueScreen } from './ApprovalQueueScreen';
 import { iosSpringSnappy } from '../../lib/motion';
 
-type SetupSubRoute = 'school' | 'classes' | 'sessions';
+type SetupSubRoute = 'school' | 'classes' | 'sessions' | 'approvals';
+
+interface SetupWorkspaceProps {
+  onOpenInvitePreview: (token: string) => void;
+}
 
 interface ToastMessage {
   id: number;
@@ -15,7 +20,7 @@ interface ToastMessage {
   text: string;
 }
 
-export const SetupWorkspace: React.FC = () => {
+export const SetupWorkspace: React.FC<SetupWorkspaceProps> = ({ onOpenInvitePreview }) => {
   const { state, session } = useEduquench();
   const role = session?.activeRole ?? 'student';
   const canAccess =
@@ -63,55 +68,102 @@ export const SetupWorkspace: React.FC = () => {
     ? state.classes.find((c) => c.id === selectedClassId) ?? null
     : null;
 
+  const orgPendingCount = state.enrollments.filter((e) => {
+    if (e.status !== 'pending') return false;
+    const cls = state.classes.find((c) => c.id === e.classId);
+    if (!cls || cls.orgId !== (session?.activeOrgId || cls.orgId)) return false;
+    if (isAdmin) return true;
+    const uid = session?.userId;
+    return (
+      cls.teacherId === uid ||
+      cls.assistantId === uid ||
+      (cls.teacherIds ?? []).includes(uid || '')
+    );
+  }).length;
+
   return (
     <div className="space-y-6">
-      {/* Breadcrumb navigation: School -> Classes -> Sessions */}
-      <nav aria-label="Setup navigation breadcrumbs" className="flex flex-wrap items-center gap-1.5 text-[13.5px]">
+      {/* Breadcrumb navigation: School -> Classes -> Sessions / Approvals */}
+      <nav aria-label="Setup navigation breadcrumbs" className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5 text-[13.5px]">
+          <button
+            type="button"
+            onClick={() => {
+              setSubRoute('school');
+              setSelectedClassId(null);
+            }}
+            aria-current={subRoute === 'school' ? 'page' : undefined}
+            className={`rounded-md px-1.5 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)] ${
+              subRoute === 'school'
+                ? 'text-[var(--tone-ink)]'
+                : 'text-[var(--tone-ink-subtle)] hover:text-[var(--tone-accent)]'
+            }`}
+          >
+            School
+          </button>
+
+          <ChevronRight className="h-4 w-4 shrink-0 text-[var(--tone-ink-subtle)]" strokeWidth={1.6} />
+
+          <button
+            type="button"
+            onClick={() => {
+              setSubRoute('classes');
+              setSelectedClassId(null);
+            }}
+            aria-current={subRoute === 'classes' ? 'page' : undefined}
+            className={`rounded-md px-1.5 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)] ${
+              subRoute === 'classes'
+                ? 'text-[var(--tone-ink)]'
+                : 'text-[var(--tone-ink-subtle)] hover:text-[var(--tone-accent)]'
+            }`}
+          >
+            Classes
+          </button>
+
+          {subRoute === 'sessions' && selectedClass && (
+            <>
+              <ChevronRight
+                className="h-4 w-4 shrink-0 text-[var(--tone-ink-subtle)]"
+                strokeWidth={1.6}
+              />
+              <span aria-current="page" className="px-1.5 py-0.5 font-medium text-[var(--tone-ink)]">
+                {selectedClass.title} · Sessions
+              </span>
+            </>
+          )}
+
+          {subRoute === 'approvals' && (
+            <>
+              <ChevronRight
+                className="h-4 w-4 shrink-0 text-[var(--tone-ink-subtle)]"
+                strokeWidth={1.6}
+              />
+              <span aria-current="page" className="px-1.5 py-0.5 font-medium text-[var(--tone-ink)]">
+                {selectedClass ? `${selectedClass.title} · Approvals` : 'Approval queue'}
+              </span>
+            </>
+          )}
+        </div>
+
         <button
           type="button"
           onClick={() => {
-            setSubRoute('school');
             setSelectedClassId(null);
+            setSubRoute('approvals');
           }}
-          aria-current={subRoute === 'school' ? 'page' : undefined}
-          className={`rounded-md px-1.5 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)] ${
-            subRoute === 'school'
-              ? 'text-[var(--tone-ink)]'
-              : 'text-[var(--tone-ink-subtle)] hover:text-[var(--tone-accent)]'
+          className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-colors ${
+            subRoute === 'approvals' && !selectedClassId
+              ? 'border-[var(--tone-accent)] bg-[var(--tone-accent-wash)] text-[var(--tone-accent)]'
+              : 'border-[var(--tone-border)] bg-[var(--tone-paper)] text-[var(--tone-ink-muted)] hover:border-[var(--tone-accent-border)] hover:text-[var(--tone-ink)]'
           }`}
         >
-          School
-        </button>
-
-        <ChevronRight className="h-4 w-4 shrink-0 text-[var(--tone-ink-subtle)]" strokeWidth={1.6} />
-
-        <button
-          type="button"
-          onClick={() => {
-            setSubRoute('classes');
-            setSelectedClassId(null);
-          }}
-          aria-current={subRoute === 'classes' ? 'page' : undefined}
-          className={`rounded-md px-1.5 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)] ${
-            subRoute === 'classes'
-              ? 'text-[var(--tone-ink)]'
-              : 'text-[var(--tone-ink-subtle)] hover:text-[var(--tone-accent)]'
-          }`}
-        >
-          Classes
-        </button>
-
-        {subRoute === 'sessions' && selectedClass && (
-          <>
-            <ChevronRight
-              className="h-4 w-4 shrink-0 text-[var(--tone-ink-subtle)]"
-              strokeWidth={1.6}
-            />
-            <span aria-current="page" className="px-1.5 py-0.5 font-medium text-[var(--tone-ink)]">
-              {selectedClass.title} · Sessions
+          <span>Approval queue</span>
+          {orgPendingCount > 0 && (
+            <span className="tabular-nums rounded-full bg-[var(--tone-warning-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--tone-warning)]">
+              {orgPendingCount}
             </span>
-          </>
-        )}
+          )}
+        </button>
       </nav>
 
       {/* Inline Toast Feedback */}
@@ -166,12 +218,22 @@ export const SetupWorkspace: React.FC = () => {
             setSubRoute('sessions');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
+          onSelectClassApprovals={(classId) => {
+            setSelectedClassId(classId);
+            setSubRoute('approvals');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onOpenInvitePreview={onOpenInvitePreview}
           onNotify={notify}
         />
       )}
 
       {subRoute === 'sessions' && selectedClassId && (
         <SessionScheduleScreen classId={selectedClassId} onNotify={notify} />
+      )}
+
+      {subRoute === 'approvals' && (
+        <ApprovalQueueScreen classId={selectedClassId} onNotify={notify} />
       )}
     </div>
   );

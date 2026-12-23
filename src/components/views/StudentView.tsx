@@ -338,7 +338,11 @@ export const StudentView: React.FC = () => {
         <div className="grid gap-4 md:grid-cols-2">
           {state.classes.map((cls) => {
             const enrollment = myEnrollments.find((e) => e.classId === cls.id);
+            const isApproved = enrollment?.status === 'approved';
+            const isPending = enrollment?.status === 'pending';
+            const isRejected = enrollment?.status === 'rejected';
             const paid =
+              isApproved &&
               enrollment &&
               ['paid', 'partial', 'exempt'].includes(enrollment.entitlementStatus);
             return (
@@ -362,18 +366,28 @@ export const StudentView: React.FC = () => {
                 <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--tone-border)] pt-4">
                   <span
                     className={`inline-flex items-center gap-1.5 text-[13px] font-medium ${
-                      paid ? 'text-[var(--tone-success)]' : 'text-[var(--tone-warning)]'
+                      paid
+                        ? 'text-[var(--tone-success)]'
+                        : isRejected
+                          ? 'text-[var(--tone-danger)]'
+                          : 'text-[var(--tone-warning)]'
                     }`}
                   >
                     <ShieldCheck className="h-4 w-4" strokeWidth={1.7} />
                     <span>
-                      {enrollment?.entitlementStatus === 'exempt'
-                        ? 'Scholarship exempt'
-                        : enrollment?.entitlementStatus === 'partial'
-                          ? 'Partial access'
-                          : enrollment?.entitlementStatus === 'paid'
-                            ? 'Paid & unlocked'
-                            : 'Payment required'}
+                      {isPending
+                        ? 'Pending approval'
+                        : isRejected
+                          ? 'Request rejected'
+                          : !isApproved
+                            ? 'Approval required'
+                            : enrollment?.entitlementStatus === 'exempt'
+                              ? 'Scholarship exempt'
+                              : enrollment?.entitlementStatus === 'partial'
+                                ? 'Partial access'
+                                : enrollment?.entitlementStatus === 'paid'
+                                  ? 'Paid & unlocked'
+                                  : 'Payment required'}
                     </span>
                   </span>
 
@@ -394,14 +408,24 @@ export const StudentView: React.FC = () => {
                         <span>QR pass</span>
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => openPayment(cls)}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-[var(--tone-ink-on-accent)] hover:bg-[var(--tone-accent-hover)]"
-                    >
-                      <Wallet className="h-3.5 w-3.5" strokeWidth={1.7} />
-                      <span>{paid ? 'Pay balance' : 'Pay with M-Pesa'}</span>
-                    </button>
+                    {isApproved ? (
+                      <button
+                        type="button"
+                        onClick={() => openPayment(cls)}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-[var(--tone-ink-on-accent)] hover:bg-[var(--tone-accent-hover)]"
+                      >
+                        <Wallet className="h-3.5 w-3.5" strokeWidth={1.7} />
+                        <span>{paid ? 'Pay balance' : 'Pay with M-Pesa'}</span>
+                      </button>
+                    ) : (
+                      <span className="text-[12.5px] text-[var(--tone-ink-subtle)]">
+                        {isPending
+                          ? 'Payment unlocks after approval'
+                          : isRejected
+                            ? 'Contact your teacher'
+                            : 'Join via class invite link'}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>

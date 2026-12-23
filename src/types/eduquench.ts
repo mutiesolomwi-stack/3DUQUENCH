@@ -159,17 +159,42 @@ export interface AttendanceRecord {
 
 export interface Enrollment {
   id: string;
+  orgId?: string;
   classId: string;
   studentId: string;
   studentName: string;
+  phone?: string;
+  email?: string;
   admissionNo: string;
-  status: 'approved' | 'pending';
+  status: 'pending' | 'approved' | 'rejected';
   requestedAt: string;
+  invitationLinkId?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  rejectionReason?: string;
   entitlementStatus: 'paid' | 'partial' | 'exempt' | 'unpaid' | 'late_pending';
   entitlementExpiresAt?: string;
   accessCode?: string;
   joinTokenHash?: string;
   exemptionReason?: string;
+}
+
+export interface InvitationLink {
+  id: string;
+  orgId: string;
+  classId: string;
+  tokenHash: string;
+  tokenPreview: string;
+  /** Optional full URL kept in local session memory so staff can re-copy right after creating. Never persisted in Postgres. */
+  shareToken?: string;
+  label?: string;
+  expiresAt: string;
+  maxUses?: number;
+  usesCount: number;
+  revokedAt?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
 }
 
 export interface PaymentRecord {
@@ -276,6 +301,7 @@ export interface AppState {
   sessions: ClassSession[];
   challenges: RandomChallenge[];
   enrollments: Enrollment[];
+  invitationLinks: InvitationLink[];
   attendance: AttendanceRecord[];
   payments: PaymentRecord[];
   reviews: ReviewRequest[];

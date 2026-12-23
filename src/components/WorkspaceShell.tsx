@@ -30,6 +30,7 @@ type WorkspaceTab = 'dashboard' | 'setup' | 'chat' | 'reports';
 interface WorkspaceShellProps {
   onGoLanding: () => void;
   onOpenCertVerify: (code?: string) => void;
+  onOpenInvitePreview: (token: string) => void;
 }
 
 const ROLE_OPTIONS: { role: UserRole; label: string }[] = [
@@ -44,6 +45,7 @@ const ROLE_OPTIONS: { role: UserRole; label: string }[] = [
 export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   onGoLanding,
   onOpenCertVerify,
+  onOpenInvitePreview,
 }) => {
   const { session, currentUser, switchRole, signOut, resetDemoData } = useEduquench();
   const { fontPref, setFontPref, fontScale, setFontScale } = useTheme();
@@ -99,7 +101,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   ];
 
   const renderMain = () => {
-    if (tab === 'setup' && canAccessSetup) return <SetupWorkspace />;
+    if (tab === 'setup' && canAccessSetup) {
+      return <SetupWorkspace onOpenInvitePreview={onOpenInvitePreview} />;
+    }
     if (tab === 'chat') return <ChatView />;
     if (tab === 'reports') return <ReportsAndCertsView onVerifyCert={(c) => onOpenCertVerify(c)} />;
     if (activeRole === 'student') return <StudentView />;

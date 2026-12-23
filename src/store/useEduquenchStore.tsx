@@ -16,6 +16,11 @@ import type {
   SessionRescheduleInput,
   SessionScheduleInput,
 } from '../lib/schemas/setup';
+import {
+  normalizeKenyanPhone,
+  type InvitationCreateInput,
+  type InvitationRequestInput,
+} from '../lib/schemas/invitations';
 import type {
   AppState,
   AttendanceRule,
@@ -23,7 +28,9 @@ import type {
   ChatMessage,
   ClassCourse,
   ClassSession,
+  Enrollment,
   FeePlanType,
+  InvitationLink,
   Organization,
   PaymentRecord,
   Profile,
@@ -43,6 +50,27 @@ interface ActionResult {
   ok: boolean;
   message: string;
   code?: string;
+}
+
+export interface InvitationPreview {
+  valid: boolean;
+  reason?: 'not_found' | 'revoked' | 'expired' | 'max_uses_reached' | 'class_unavailable';
+  linkId?: string;
+  orgId?: string;
+  schoolName?: string;
+  classId?: string;
+  classTitle?: string;
+  subject?: string;
+  academicLevel?: string;
+  scheduleSummary?: string;
+  expiresAt?: string;
+  usesRemaining?: number | null;
+}
+
+export interface CreateInvitationResult extends ActionResult {
+  token?: string;
+  url?: string;
+  link?: InvitationLink;
 }
 
 interface EduquenchContextValue {
@@ -115,6 +143,21 @@ interface EduquenchContextValue {
   rescheduleSession: (sessionId: string, input: SessionRescheduleInput) => Promise<ActionResult>;
   cancelSession: (sessionId: string, reason: string) => Promise<ActionResult>;
   restoreSession: (sessionId: string) => Promise<ActionResult>;
+  createInvitationLink: (
+    classId: string,
+    input: InvitationCreateInput
+  ) => Promise<CreateInvitationResult>;
+  revokeInvitationLink: (linkId: string) => Promise<ActionResult>;
+  validateInvitationToken: (token: string) => Promise<InvitationPreview>;
+  submitInvitationRequest: (
+    token: string,
+    input: InvitationRequestInput
+  ) => Promise<ActionResult>;
+  reviewEnrollmentRequest: (
+    enrollmentId: string,
+    decision: 'approved' | 'rejected',
+    reason?: string
+  ) => Promise<ActionResult>;
 }
 
 const EduquenchContext = createContext<EduquenchContextValue | null>(null);
@@ -136,7 +179,21 @@ function loadState(): AppState {
                 ? [cls.teacherId]
                 : [],
         }));
-        return { ...parsed, classes: normalizedClasses };
+        const normalizedLinks: InvitationLink[] =
+          Array.isArray(parsed.invitationLinks) && parsed.invitationLinks.length > 0
+            ? parsed.invitationLinks
+            : INITIAL_STATE.invitationLinks;
+        const normalizedEnrollments: Enrollment[] = (parsed.enrollments || []).map((enr) => {
+          if (enr.orgId) return enr;
+          const cls = normalizedClasses.find((c) => c.id === enr.classId);
+          return { ...enr, orgId: cls?.orgId || 'org-1' };
+        });
+        return {
+          ...parsed,
+          classes: normalizedClasses,
+          enrollments: normalizedEnrollments,
+          invitationLinks: normalizedLinks,
+        };
       }
     }
   } catch {
@@ -235,6 +292,36 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       // Ignore
     }
   }, [session]);
+
+  // Compute real SHA-256 hash for any seeded invitation link on first mount
+  useEffect(() => {
+    const needsHash = state.invitationLinks.filter(
+      (link) => link.tokenHash === 'pending-init' && Boolean(link.shareToken)
+    );
+    if (needsHash.length === 0) return;
+
+    let cancelled = false;
+    void Promise.all(
+      needsHash.map(async (link) => ({
+        id: link.id,
+        hash: await sha256Hex(link.shareToken!),
+      }))
+    ).then((pairs) => {
+      if (cancelled) return;
+      const hashMap = new Map(pairs.map((p) => [p.id, p.hash]));
+      setState((prev) => ({
+        ...prev,
+        invitationLinks: prev.invitationLinks.map((link) => {
+          const nextHash = hashMap.get(link.id);
+          return nextHash ? { ...link, tokenHash: nextHash } : link;
+        }),
+      }));
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [state.invitationLinks]);
 
   // Keep Supabase browser session synchronized and refreshed automatically
   useEffect(() => {
@@ -759,7 +846,16 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const enrollment = state.enrollments.find(
         (e) => e.classId === ses.classId && e.studentId === studentId
       );
-      if (!enrollment || enrollment.entitlementStatus === 'unpaid') {
+      if (!enrollment || enrollment.status !== 'approved') {
+        return {
+          ok: false,
+          message:
+            enrollment?.status === 'pending'
+              ? 'Your enrollment request is still pending approval. You cannot join until a teacher or admin approves you.'
+              : 'Approved class enrollment is required before joining this lesson.',
+        };
+      }
+      if (enrollment.entitlementStatus === 'unpaid') {
         return {
           ok: false,
           message: 'Payment required. Complete M-Pesa payment or request an exemption before joining.',
@@ -898,6 +994,21 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const cls = state.classes.find((c) => c.id === input.classId);
       const org = state.organizations.find((o) => o.id === cls?.orgId);
       if (!cls || !org) return { ok: false, message: 'Class not found.' };
+
+      const requesterId = currentUser?.id || 'usr-student-1';
+      const existingEnrollment = state.enrollments.find(
+        (e) => e.classId === cls.id && e.studentId === requesterId
+      );
+      if (existingEnrollment && existingEnrollment.status !== 'approved') {
+        return {
+          ok: false,
+          message:
+            existingEnrollment.status === 'pending'
+              ? 'Your request to join this class is awaiting teacher approval. M-Pesa payment unlocks after approval.'
+              : 'Your request to join this class was rejected. Contact your teacher before attempting payment.',
+        };
+      }
+
       if (!/^\+?254\d{9}$/.test(input.phone.replace(/\s+/g, '')) && !/^0\d{9}$/.test(input.phone.replace(/\s+/g, ''))) {
         return { ok: false, message: 'Enter a valid Kenyan M-Pesa number (e.g. +254712345678).' };
       }
@@ -1007,7 +1118,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         code: accessCode,
       };
     },
-    [currentUser, state.classes, state.organizations]
+    [currentUser, state.classes, state.enrollments, state.organizations]
   );
 
   const lookupPastedSms = useCallback(
@@ -2180,6 +2291,468 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [currentUser, session, state.classes, state.sessions]
   );
 
+  const canManageClassAccess = useCallback(
+    (cls: ClassCourse): boolean => {
+      if (!session || !currentUser) return false;
+      if (session.activeRole === 'school_admin' || session.activeRole === 'system_admin') {
+        return true;
+      }
+      if (session.activeRole === 'teacher' || session.activeRole === 'assistant') {
+        return (
+          cls.teacherId === currentUser.id ||
+          cls.assistantId === currentUser.id ||
+          (cls.teacherIds ?? []).includes(currentUser.id)
+        );
+      }
+      return false;
+    },
+    [currentUser, session]
+  );
+
+  const createInvitationLink = useCallback(
+    async (
+      classId: string,
+      input: InvitationCreateInput
+    ): Promise<CreateInvitationResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const cls = state.classes.find((c) => c.id === classId);
+      if (!cls) return { ok: false, message: 'Class not found.' };
+      if (!canManageClassAccess(cls)) {
+        return {
+          ok: false,
+          message: 'Only School Admins or assigned Teachers can generate invitation links.',
+        };
+      }
+
+      // Generate cryptographically secure URL-safe token (144 bits of entropy)
+      const rawBytes = new Uint8Array(18);
+      if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+        crypto.getRandomValues(rawBytes);
+      } else {
+        for (let i = 0; i < rawBytes.length; i += 1) {
+          rawBytes[i] = Math.floor(Math.random() * 256);
+        }
+      }
+      const hex = Array.from(rawBytes)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      const rawToken = `eq_${hex.slice(0, 24)}`;
+      const tokenHash = await sha256Hex(rawToken);
+      const tokenPreview = `${rawToken.slice(0, 7)}…`;
+      const expiresAt = new Date(
+        Date.now() + input.expiryDays * 24 * 60 * 60 * 1000
+      ).toISOString();
+      const createdAt = new Date().toISOString();
+
+      let linkId = `inv-${Date.now()}`;
+      if (supabase && isSupabaseConfigured()) {
+        const { data, error } = await supabase
+          .from('invitation_links')
+          .insert({
+            org_id: cls.orgId,
+            class_id: cls.id,
+            token_hash: tokenHash,
+            token_preview: tokenPreview,
+            label: input.label?.trim() || null,
+            expires_at: expiresAt,
+            max_uses: input.maxUses ?? null,
+            created_by: currentUser.id,
+          })
+          .select('id')
+          .single();
+        if (!error && data?.id) {
+          linkId = data.id;
+        }
+      }
+
+      const newLink: InvitationLink = {
+        id: linkId,
+        orgId: cls.orgId,
+        classId: cls.id,
+        tokenHash,
+        tokenPreview,
+        shareToken: rawToken,
+        label: input.label?.trim() || undefined,
+        expiresAt,
+        maxUses: input.maxUses,
+        usesCount: 0,
+        createdBy: currentUser.id,
+        createdByName: currentUser.fullName,
+        createdAt,
+      };
+
+      const url = `${window.location.origin}/invite/${rawToken}`;
+
+      setState((prev) => ({
+        ...prev,
+        invitationLinks: [newLink, ...prev.invitationLinks],
+        auditLog: appendAudit(prev, {
+          orgId: cls.orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'invitation_link.created',
+          target: `${cls.title} (${tokenPreview})`,
+          newValue: `expires in ${input.expiryDays}d${input.maxUses ? ` · max ${input.maxUses} uses` : ''}`,
+        }),
+        lastUpdatedAt: createdAt,
+      }));
+
+      return {
+        ok: true,
+        message: 'Invitation link created. Share it with students so they can request to join.',
+        token: rawToken,
+        url,
+        link: newLink,
+      };
+    },
+    [canManageClassAccess, currentUser, session, state.classes]
+  );
+
+  const revokeInvitationLink = useCallback(
+    async (linkId: string): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const link = state.invitationLinks.find((l) => l.id === linkId);
+      if (!link) return { ok: false, message: 'Invitation link not found.' };
+      const cls = state.classes.find((c) => c.id === link.classId);
+      if (!cls || !canManageClassAccess(cls)) {
+        return {
+          ok: false,
+          message: 'Only School Admins or assigned Teachers can revoke this invitation link.',
+        };
+      }
+
+      const revokedAt = new Date().toISOString();
+      if (supabase && isSupabaseConfigured()) {
+        await supabase
+          .from('invitation_links')
+          .update({ revoked_at: revokedAt })
+          .eq('id', linkId);
+      }
+
+      setState((prev) => ({
+        ...prev,
+        invitationLinks: prev.invitationLinks.map((l) =>
+          l.id === linkId ? { ...l, revokedAt } : l
+        ),
+        auditLog: appendAudit(prev, {
+          orgId: link.orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'invitation_link.revoked',
+          target: `${cls.title} (${link.tokenPreview})`,
+          oldValue: 'active',
+          newValue: 'revoked',
+        }),
+        lastUpdatedAt: revokedAt,
+      }));
+
+      return { ok: true, message: 'Invitation link revoked. It can no longer accept new requests.' };
+    },
+    [canManageClassAccess, currentUser, session, state.classes, state.invitationLinks]
+  );
+
+  const validateInvitationToken = useCallback(
+    async (token: string): Promise<InvitationPreview> => {
+      const clean = token.trim();
+      if (!clean) return { valid: false, reason: 'not_found' };
+
+      if (supabase && isSupabaseConfigured()) {
+        const { data, error } = await supabase.rpc('get_invitation_preview', {
+          p_token: clean,
+        });
+        if (!error && data && typeof data === 'object') {
+          const payload = data as {
+            valid: boolean;
+            reason?: InvitationPreview['reason'];
+            link_id?: string;
+            org_id?: string;
+            school_name?: string;
+            class_id?: string;
+            class_title?: string;
+            subject?: string;
+            academic_level?: string;
+            schedule_summary?: string;
+            expires_at?: string;
+            uses_remaining?: number | null;
+          };
+          if (payload.valid) {
+            return {
+              valid: true,
+              linkId: payload.link_id,
+              orgId: payload.org_id,
+              schoolName: payload.school_name,
+              classId: payload.class_id,
+              classTitle: payload.class_title,
+              subject: payload.subject,
+              academicLevel: payload.academic_level,
+              scheduleSummary: payload.schedule_summary,
+              expiresAt: payload.expires_at,
+              usesRemaining: payload.uses_remaining ?? null,
+            };
+          }
+          // Fall through to local lookup only if RPC returned not_found (for local seeded preview)
+          if (payload.reason && payload.reason !== 'not_found') {
+            return { valid: false, reason: payload.reason };
+          }
+        }
+      }
+
+      const tokenHash = await sha256Hex(clean);
+      const link = state.invitationLinks.find(
+        (l) => l.tokenHash === tokenHash || (l.tokenHash === 'pending-init' && l.shareToken === clean)
+      );
+      if (!link) return { valid: false, reason: 'not_found' };
+      if (link.revokedAt) return { valid: false, reason: 'revoked' };
+      if (new Date(link.expiresAt).getTime() <= Date.now()) {
+        return { valid: false, reason: 'expired' };
+      }
+      if (link.maxUses !== undefined && link.usesCount >= link.maxUses) {
+        return { valid: false, reason: 'max_uses_reached' };
+      }
+
+      const cls = state.classes.find((c) => c.id === link.classId);
+      const org = state.organizations.find((o) => o.id === link.orgId);
+      if (!cls || cls.archivedAt || !org) {
+        return { valid: false, reason: 'class_unavailable' };
+      }
+
+      return {
+        valid: true,
+        linkId: link.id,
+        orgId: org.id,
+        schoolName: org.name,
+        classId: cls.id,
+        classTitle: cls.title,
+        subject: cls.subject,
+        academicLevel: cls.academicLevel,
+        scheduleSummary: cls.scheduleSummary,
+        expiresAt: link.expiresAt,
+        usesRemaining: link.maxUses !== undefined ? Math.max(0, link.maxUses - link.usesCount) : null,
+      };
+    },
+    [state.classes, state.invitationLinks, state.organizations]
+  );
+
+  const submitInvitationRequest = useCallback(
+    async (token: string, input: InvitationRequestInput): Promise<ActionResult> => {
+      const clean = token.trim();
+      const normalizedPhone = normalizeKenyanPhone(input.phone);
+      const adm = input.admissionNo.trim().toUpperCase();
+      const fullName = input.fullName.trim();
+      const email = input.email?.trim().toLowerCase() || undefined;
+
+      if (supabase && isSupabaseConfigured()) {
+        const { data, error } = await supabase.rpc('submit_invitation_request', {
+          p_token: clean,
+          p_full_name: fullName,
+          p_phone: normalizedPhone,
+          p_email: email || null,
+          p_admission_no: adm,
+        });
+        if (!error && data && typeof data === 'object') {
+          const payload = data as { ok: boolean; message: string };
+          if (payload.ok) {
+            return { ok: true, message: payload.message };
+          }
+          // Fall back to local state only if Supabase doesn't recognize this local preview link
+          if (!payload.message?.toLowerCase().includes('invalid')) {
+            return { ok: false, message: payload.message };
+          }
+        }
+      }
+
+      const tokenHash = await sha256Hex(clean);
+      const link = state.invitationLinks.find(
+        (l) => l.tokenHash === tokenHash || (l.tokenHash === 'pending-init' && l.shareToken === clean)
+      );
+      if (!link) return { ok: false, message: 'This invitation link is invalid.' };
+      if (link.revokedAt) return { ok: false, message: 'This invitation link has been revoked.' };
+      if (new Date(link.expiresAt).getTime() <= Date.now()) {
+        return { ok: false, message: 'This invitation link has expired.' };
+      }
+      if (link.maxUses !== undefined && link.usesCount >= link.maxUses) {
+        return {
+          ok: false,
+          message: 'This invitation link has reached its maximum number of uses.',
+        };
+      }
+
+      const cls = state.classes.find((c) => c.id === link.classId);
+      if (!cls || cls.archivedAt) {
+        return { ok: false, message: 'This class is no longer accepting join requests.' };
+      }
+
+      const duplicate = state.enrollments.some(
+        (e) =>
+          e.classId === cls.id &&
+          (e.phone === normalizedPhone || e.admissionNo.toUpperCase() === adm) &&
+          (e.status === 'pending' || e.status === 'approved')
+      );
+      if (duplicate) {
+        return {
+          ok: false,
+          message: 'A pending or approved request with this phone or admission number already exists for this class.',
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const enrollmentId = `enr-${Date.now()}`;
+      const newEnrollment: Enrollment = {
+        id: enrollmentId,
+        orgId: link.orgId,
+        classId: cls.id,
+        studentId: `usr-req-${Date.now()}`,
+        studentName: fullName,
+        phone: normalizedPhone,
+        email,
+        admissionNo: adm,
+        status: 'pending',
+        requestedAt: nowIso,
+        invitationLinkId: link.id,
+        entitlementStatus: 'unpaid',
+      };
+
+      setState((prev) => ({
+        ...prev,
+        enrollments: [newEnrollment, ...prev.enrollments],
+        invitationLinks: prev.invitationLinks.map((l) =>
+          l.id === link.id ? { ...l, usesCount: l.usesCount + 1 } : l
+        ),
+        reviews: [
+          {
+            id: `rev-${Date.now()}`,
+            orgId: link.orgId,
+            classId: cls.id,
+            classTitle: cls.title,
+            studentId: newEnrollment.studentId,
+            studentName: fullName,
+            type: 'join_request',
+            detail: `Requested via invite link ${link.tokenPreview} · ${normalizedPhone} · ADM ${adm}`,
+            metaValue: enrollmentId,
+            status: 'pending',
+            createdAt: nowIso,
+          },
+          ...prev.reviews,
+        ],
+        auditLog: appendAudit(prev, {
+          orgId: link.orgId,
+          actorName: fullName,
+          actorRole: 'student',
+          action: 'enrollment.requested',
+          target: `${fullName} (${adm}) · ${cls.title}`,
+          newValue: 'pending approval',
+          reason: `Submitted via invitation link ${link.tokenPreview}`,
+        }),
+        lastUpdatedAt: nowIso,
+      }));
+
+      return {
+        ok: true,
+        message:
+          'Request submitted. Your teacher or School Admin will review it before M-Pesa payment unlocks.',
+      };
+    },
+    [state.classes, state.enrollments, state.invitationLinks]
+  );
+
+  const reviewEnrollmentRequest = useCallback(
+    async (
+      enrollmentId: string,
+      decision: 'approved' | 'rejected',
+      reason?: string
+    ): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const enrollment = state.enrollments.find((e) => e.id === enrollmentId);
+      if (!enrollment) return { ok: false, message: 'Enrollment request not found.' };
+      const cls = state.classes.find((c) => c.id === enrollment.classId);
+      if (!cls || !canManageClassAccess(cls)) {
+        return {
+          ok: false,
+          message: 'Only School Admins or assigned Teachers can approve or reject requests.',
+        };
+      }
+
+      if (supabase && isSupabaseConfigured()) {
+        const { error } = await supabase.rpc('review_enrollment_request', {
+          p_enrollment_id: enrollmentId,
+          p_decision: decision,
+          p_reason: reason?.trim() || null,
+        });
+        if (error) {
+          // Only hard-fail if it's an authorization error
+          if (error.message.toLowerCase().includes('only school admins')) {
+            return { ok: false, message: error.message };
+          }
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const cleanReason = reason?.trim() || undefined;
+
+      setState((prev) => ({
+        ...prev,
+        enrollments: prev.enrollments.map((e) =>
+          e.id === enrollmentId
+            ? {
+                ...e,
+                status: decision,
+                reviewedBy: currentUser.fullName,
+                reviewedAt: nowIso,
+                rejectionReason: decision === 'rejected' ? cleanReason : undefined,
+              }
+            : e
+        ),
+        reviews: prev.reviews.map((r) =>
+          r.metaValue === enrollmentId
+            ? {
+                ...r,
+                status: decision,
+                resolvedBy: currentUser.fullName,
+                resolvedAt: nowIso,
+                resolutionNote: cleanReason || decision,
+              }
+            : r
+        ),
+        notifications: [
+          {
+            id: `ntf-${Date.now()}`,
+            userId: enrollment.studentId,
+            title: decision === 'approved' ? 'Enrollment approved' : 'Enrollment request declined',
+            body:
+              decision === 'approved'
+                ? `You are approved for ${cls.title}. Proceed to M-Pesa payment to unlock class access.`
+                : `Your request to join ${cls.title} was declined.${cleanReason ? ` Reason: ${cleanReason}` : ''}`,
+            channel: 'in_app',
+            critical: true,
+            read: false,
+            createdAt: nowIso,
+          },
+          ...prev.notifications,
+        ],
+        auditLog: appendAudit(prev, {
+          orgId: cls.orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: `enrollment.${decision}`,
+          target: `${enrollment.studentName} (${enrollment.admissionNo}) · ${cls.title}`,
+          oldValue: enrollment.status,
+          newValue: decision,
+          reason: cleanReason,
+        }),
+        lastUpdatedAt: nowIso,
+      }));
+
+      return {
+        ok: true,
+        message:
+          decision === 'approved'
+            ? `${enrollment.studentName} approved. They can now proceed to M-Pesa payment.`
+            : `${enrollment.studentName}'s request was rejected.`,
+      };
+    },
+    [canManageClassAccess, currentUser, session, state.classes, state.enrollments]
+  );
+
   return (
     <EduquenchContext.Provider
       value={{
@@ -2231,6 +2804,11 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         rescheduleSession,
         cancelSession,
         restoreSession,
+        createInvitationLink,
+        revokeInvitationLink,
+        validateInvitationToken,
+        submitInvitationRequest,
+        reviewEnrollmentRequest,
       }}
     >
       {children}

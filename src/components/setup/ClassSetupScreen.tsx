@@ -4,20 +4,25 @@ import {
   Archive,
   BookOpen,
   CalendarClock,
+  Link2,
   Pencil,
   Plus,
   RotateCcw,
   Search,
+  UserCheck,
   X,
 } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
 import { classSetupSchema } from '../../lib/schemas/setup';
 import { formatKES } from '../../lib/verification';
 import { iosSpringSheet } from '../../lib/motion';
+import { InviteLinkModal } from './InviteLinkModal';
 import type { ClassCourse, MeetingPlatform } from '../../types/eduquench';
 
 interface ClassSetupScreenProps {
   onSelectClassSessions: (classId: string) => void;
+  onSelectClassApprovals: (classId: string) => void;
+  onOpenInvitePreview: (token: string) => void;
   onNotify: (kind: 'success' | 'error', text: string) => void;
 }
 
@@ -66,6 +71,8 @@ function mapIssues(issues: { path: PropertyKey[]; message: string }[]): ClassFie
 
 export const ClassSetupScreen: React.FC<ClassSetupScreenProps> = ({
   onSelectClassSessions,
+  onSelectClassApprovals,
+  onOpenInvitePreview,
   onNotify,
 }) => {
   const { state, session, currentUser, createClass, updateClass, archiveClass, restoreClass } =
@@ -108,6 +115,7 @@ export const ClassSetupScreen: React.FC<ClassSetupScreenProps> = ({
   const [saving, setSaving] = useState(false);
 
   const [archiveTarget, setArchiveTarget] = useState<ClassCourse | null>(null);
+  const [inviteTarget, setInviteTarget] = useState<ClassCourse | null>(null);
 
   useEffect(() => {
     if (!modalOpen && !archiveTarget) return;
@@ -251,6 +259,9 @@ export const ClassSetupScreen: React.FC<ClassSetupScreenProps> = ({
 
   const sessionCount = (classId: string) =>
     state.sessions.filter((s) => s.classId === classId && s.status !== 'cancelled').length;
+
+  const pendingApprovalsCount = (classId: string) =>
+    state.enrollments.filter((e) => e.classId === classId && e.status === 'pending').length;
 
   return (
     <div className="space-y-6">
@@ -416,14 +427,39 @@ export const ClassSetupScreen: React.FC<ClassSetupScreenProps> = ({
                 </button>
 
                 {!cls.archivedAt && (
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(cls)}
-                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[var(--tone-border)] px-3.5 text-[13px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-border-strong)]"
-                  >
-                    <Pencil className="h-3.5 w-3.5" strokeWidth={1.7} />
-                    <span>Edit</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setInviteTarget(cls)}
+                      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[var(--tone-accent-border)] bg-[var(--tone-accent-wash)] px-3.5 text-[13px] font-medium whitespace-nowrap text-[var(--tone-accent)] transition-colors hover:border-[var(--tone-accent)]"
+                    >
+                      <Link2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                      <span>Generate Invitation Link</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onSelectClassApprovals(cls.id)}
+                      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[var(--tone-border)] px-3.5 text-[13px] font-medium whitespace-nowrap text-[var(--tone-ink)] hover:border-[var(--tone-border-strong)]"
+                    >
+                      <UserCheck className="h-3.5 w-3.5 text-[var(--tone-accent)]" strokeWidth={1.7} />
+                      <span>Approvals</span>
+                      {pendingApprovalsCount(cls.id) > 0 && (
+                        <span className="tabular-nums rounded-full bg-[var(--tone-warning-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--tone-warning)]">
+                          {pendingApprovalsCount(cls.id)}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(cls)}
+                      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[var(--tone-border)] px-3.5 text-[13px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-border-strong)]"
+                    >
+                      <Pencil className="h-3.5 w-3.5" strokeWidth={1.7} />
+                      <span>Edit</span>
+                    </button>
+                  </>
                 )}
 
                 {isAdmin && !cls.archivedAt && (
@@ -738,6 +774,17 @@ export const ClassSetupScreen: React.FC<ClassSetupScreenProps> = ({
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Generate Invitation Link Dialog */}
+      <InviteLinkModal
+        classItem={inviteTarget}
+        onClose={() => setInviteTarget(null)}
+        onOpenPreview={(token) => {
+          setInviteTarget(null);
+          onOpenInvitePreview(token);
+        }}
+        onNotify={onNotify}
+      />
     </div>
   );
 };
