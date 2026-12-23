@@ -1,58 +1,132 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  BookOpen,
   Check,
-  PenLine,
+  KeyRound,
+  Percent,
+  Radio,
   Settings2,
+  ShieldAlert,
+  Users,
   X,
 } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
-import { EffectiveStatusBadge } from '../StatusBadge';
+import { SummaryStatCard } from '../dashboard/SummaryStatCard';
+import { TeacherLiveAttendancePanel } from '../dashboard/TeacherLiveAttendancePanel';
 import { TeacherLiveCodePanel } from '../attendance/TeacherLiveCodePanel';
 import { AttendanceEventsFeed } from '../attendance/AttendanceEventsFeed';
 import { OverrideDialog } from '../attendance/OverrideDialog';
 import { DeviceApprovalQueue } from '../device/DeviceApprovalQueue';
-import { subscribeToLiveSession } from '../../lib/attendance/liveChannel';
 import {
-  getAttendanceStatusDetails,
-  getEffectiveAttendanceStatus,
-  isCountedAsPresent,
-} from '../../lib/attendance/effectiveStatus';
+  buildLiveRosterRows,
+  computeSessionSummary,
+  filterClassesForRole,
+  subscribeToDashboardRealtime,
+} from '../../lib/dashboard/dashboardService';
+import { formatEAT } from '../../lib/verification';
 import type { AttendanceRecord } from '../../types/eduquench';
 
 export const TeacherView: React.FC = () => {
   const {
     state,
     session,
+    currentUser,
+    toggleSessionWindow,
     overrideAttendance,
     resolveReview,
     updateClassRules,
     approveRefundStage,
   } = useEduquench();
 
+  const activeOrgId = session?.activeOrgId || state.organizations[0]?.id || 'org-1';
   const isAssistant = session?.activeRole === 'assistant';
-  const liveSession = state.sessions.find((s) => s.id === 'ses-live-1') ?? state.sessions[0];
-  const activeClass = state.classes.find((c) => c.id === liveSession.classId) ?? state.classes[0];
-  const liveAttendance = state.attendance.filter((r) => r.sessionId === liveSession.id);
-  const pendingReviews = state.reviews.filter((r) => r.status === 'pending');
-  const pendingRefunds = state.payments.filter((p) => p.status === 'refund_requested');
+  const myClasses = useMemo(
+    () =>
+      filterClassesForRole(
+        state.classes,
+        currentUser?.id,
+        session?.activeRole,
+        activeOrgId
+      ),
+    [state.classes, currentUser?.id, session?.activeRole, activeOrgId]
+  );
+
+  const [selectedClassId, setSelectedClassId] = useState<string>('');
+  const activeClass =
+    myClasses.find((c) => c.id === selectedClassId) ?? myClasses[0] ?? state.classes[0];
+
+  const classSessions = useMemo(
+    () =>
+      activeClass
+        ? state.sessions
+            .filter((s) => s.classId === activeClass.id)
+            .sort((a, b) => {
+              if (a.windowOpen !== b.windowOpen) return a.windowOpen ? -1 : 1;
+              if (a.status === 'live' && b.status !== 'live') return -1;
+              if (b.status === 'live' && a.status !== 'live') return 1;
+              return new Date(b.startsAt).getTime() - new Date(a.startsAt).getTime();
+            })
+        : [],
+    [state.sessions, activeClass]
+  );
+
+  const liveSession =
+    classSessions.find((s) => s.windowOpen || s.status === 'live') ??
+    classSessions[0] ??
+    state.sessions[0];
 
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [overrideTarget, setOverrideTarget] = useState<AttendanceRecord | null>(null);
   const [overrideNotice, setOverrideNotice] = useState('');
-
   const [showRules, setShowRules] = useState(false);
 
-  // Subscribe to Realtime Broadcast / cross-tab updates for instant live stats refresh
+  // Subscribe to Supabase Realtime Postgres Changes + Broadcast channel for live attendance
   useEffect(() => {
-    return subscribeToLiveSession(liveSession.id, () => {
+    if (!liveSession) return;
+    return subscribeToDashboardRealtime(liveSession.id, () => {
       setRefreshNonce((n) => n + 1);
     });
-  }, [liveSession.id]);
+  }, [liveSession?.id]);
 
-  const verifiedCount = liveAttendance.filter((r) =>
-    isCountedAsPresent(getEffectiveAttendanceStatus(r, state.overrides))
-  ).length;
+  const liveRosterRows = useMemo(
+    () =>
+      liveSession
+        ? buildLiveRosterRows({
+            session: liveSession,
+            enrollments: state.enrollments,
+            attendance: state.attendance,
+            overrides: state.overrides || [],
+            attendanceEvents: state.attendanceEvents || [],
+            challenges: state.challenges || [],
+          })
+        : [],
+    [
+      liveSession,
+      state.enrollments,
+      state.attendance,
+      state.overrides,
+      state.attendanceEvents,
+      state.challenges,
+      refreshNonce,
+    ]
+  );
+
+  const summary = useMemo(() => computeSessionSummary(liveRosterRows), [liveRosterRows]);
+  const pendingReviews = state.reviews.filter(
+    (r) =>
+      r.status === 'pending' &&
+      (session?.activeRole === 'system_admin' ||
+        session?.activeRole === 'school_admin' ||
+        myClasses.some((c) => c.id === r.classId))
+  );
+  const pendingRefunds = state.payments.filter(
+    (p) =>
+      p.status === 'refund_requested' &&
+      (session?.activeRole === 'system_admin' ||
+        session?.activeRole === 'school_admin' ||
+        myClasses.some((c) => c.id === p.classId))
+  );
 
   const handleOverrideSubmit = async (
     recordId: string,
@@ -67,15 +141,45 @@ export const TeacherView: React.FC = () => {
     return res;
   };
 
+  if (myClasses.length === 0) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <p className="text-[13px] font-medium text-[var(--tone-ink-subtle)]">
+            {isAssistant ? 'Teaching assistant view' : 'Teacher dashboard'}
+          </p>
+          <h1 className="font-greeting mt-1 text-[38px] leading-tight text-[var(--tone-ink)] sm:text-[44px]">
+            My classes
+          </h1>
+        </div>
+        <section className="tone-paper flex flex-col items-center justify-center px-6 py-14 text-center">
+          <BookOpen className="h-7 w-7 text-[var(--tone-ink-subtle)]" strokeWidth={1.6} />
+          <h2 className="mt-3 text-[17px] font-semibold text-[var(--tone-ink)]">
+            No classes assigned yet
+          </h2>
+          <p className="mt-1 max-w-md text-[13.5px] text-[var(--tone-ink-muted)]">
+            Once a school admin assigns you to a class (or you create one in Class Setup), its live
+            attendance monitor will appear here automatically.
+          </p>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-8">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-[13px] font-medium text-[var(--tone-ink-subtle)]">
-            {isAssistant ? 'Teaching assistant view' : 'Teacher dashboard'} · {activeClass.title}
+            {isAssistant
+              ? 'Teaching assistant view'
+              : session?.activeRole === 'school_admin' || session?.activeRole === 'system_admin'
+                ? 'Admin live monitor'
+                : 'Teacher dashboard'}{' '}
+            · {activeClass.title}
           </p>
           <h1 className="font-greeting mt-1 text-[38px] leading-tight text-[var(--tone-ink)] sm:text-[44px]">
-            Live monitor &amp; review queue
+            Live attendance &amp; classes
           </h1>
         </div>
 
@@ -83,7 +187,7 @@ export const TeacherView: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowRules((prev) => !prev)}
-            className="inline-flex h-10 items-center gap-2 self-start rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper)] px-4 text-[13px] font-medium text-[var(--tone-ink)] sm:self-auto"
+            className="inline-flex min-h-[40px] items-center gap-2 self-start rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper)] px-4 text-[13px] font-medium text-[var(--tone-ink)] sm:self-auto"
           >
             <Settings2 className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
             <span>Class rules</span>
@@ -91,14 +195,113 @@ export const TeacherView: React.FC = () => {
         )}
       </div>
 
+      {/* Summary Stat Cards */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <SummaryStatCard
+          label="Students present"
+          value={`${summary.presentCount} / ${summary.totalEnrolled}`}
+          hint="Includes verified, late, joined & excused"
+          icon={Users}
+          tone="accent"
+        />
+        <SummaryStatCard
+          label="Attendance rate"
+          value={`${summary.attendanceRate}%`}
+          hint="Current session live ratio"
+          icon={Percent}
+          tone={summary.attendanceRate >= 75 ? 'success' : 'warning'}
+        />
+        <SummaryStatCard
+          label="Codes submitted"
+          value={summary.codeSubmittedCount}
+          hint={`${summary.missedCheckCount} missed check${summary.missedCheckCount === 1 ? '' : 's'}`}
+          icon={KeyRound}
+          tone={summary.missedCheckCount > 0 ? 'warning' : 'success'}
+        />
+        <SummaryStatCard
+          label="Pending reviews"
+          value={pendingReviews.length}
+          hint="Connection claims & device requests"
+          icon={ShieldAlert}
+          tone={pendingReviews.length > 0 ? 'warning' : 'default'}
+        />
+      </div>
+
+      {/* Role-Scoped My Classes Selector */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
+            My classes ({myClasses.length})
+          </h2>
+          <span className="text-[12.5px] text-[var(--tone-ink-subtle)]">
+            All times in EAT (Africa/Nairobi)
+          </span>
+        </div>
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+          {myClasses.map((cls) => {
+            const clsSelected = cls.id === activeClass.id;
+            const clsEnrolled = state.enrollments.filter(
+              (e) => e.classId === cls.id && e.status === 'approved'
+            ).length;
+            const clsLive = state.sessions.find(
+              (s) => s.classId === cls.id && (s.windowOpen || s.status === 'live')
+            );
+            const clsNext =
+              clsLive ??
+              state.sessions.find((s) => s.classId === cls.id && s.status === 'scheduled');
+
+            return (
+              <button
+                key={cls.id}
+                type="button"
+                onClick={() => setSelectedClassId(cls.id)}
+                className={`tone-paper flex flex-col justify-between p-4 text-left transition-colors ${
+                  clsSelected
+                    ? 'border-[var(--tone-accent)] ring-1 ring-[var(--tone-accent)]'
+                    : 'hover:border-[var(--tone-border-strong)]'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-medium text-[var(--tone-accent)]">
+                      {cls.subject} · {cls.academicLevel}
+                    </span>
+                    {clsLive && (
+                      <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--tone-success)]">
+                        <Radio className="h-3 w-3" strokeWidth={2} />
+                        <span>Live</span>
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[15.5px] font-semibold text-[var(--tone-ink)]">
+                    {cls.title}
+                  </p>
+                  <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-muted)]">
+                    {cls.scheduleSummary}
+                  </p>
+                </div>
+                <div className="mt-3 flex items-center justify-between border-t border-[var(--tone-border)] pt-2.5 text-[12px] text-[var(--tone-ink-subtle)]">
+                  <span className="tabular-nums">{clsEnrolled} enrolled</span>
+                  <span className="tabular-nums">
+                    {clsNext ? formatEAT(clsNext.startsAt) : 'No session'}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Live Attendance Window, Rotating Code & Pop-Up Check Dispatcher */}
-      <TeacherLiveCodePanel
-        liveSession={liveSession}
-        rosterCount={liveAttendance.length}
-        verifiedCount={verifiedCount}
-        pendingReviewCount={pendingReviews.length}
-        refreshNonce={refreshNonce}
-      />
+      {liveSession && (
+        <TeacherLiveCodePanel
+          liveSession={liveSession}
+          rosterCount={summary.totalEnrolled}
+          verifiedCount={summary.verifiedCount}
+          pendingReviewCount={pendingReviews.length}
+          refreshNonce={refreshNonce}
+        />
+      )}
 
       {/* Expandable Class Rules Editor */}
       <AnimatePresence initial={false}>
@@ -207,81 +410,18 @@ export const TeacherView: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Live Roster Table */}
-      <section className="tone-paper overflow-hidden">
-        <div className="border-b border-[var(--tone-border)] px-5 py-4 sm:px-6">
-          <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-            Live session evidence
-          </h2>
-        </div>
-        {overrideNotice && (
-          <div className="border-b border-[var(--tone-border)] bg-[var(--tone-success)]/5 px-5 py-2.5 text-[12.5px] font-medium text-[var(--tone-success)] sm:px-6">
-            {overrideNotice}
-          </div>
-        )}
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[700px] text-left text-[13.5px]">
-            <thead className="border-b border-[var(--tone-border)] text-[12px] font-medium text-[var(--tone-ink-subtle)]">
-              <tr>
-                <th className="px-5 py-3 sm:px-6">Learner</th>
-                <th className="px-4 py-3">Device / Code</th>
-                <th className="px-4 py-3">Present</th>
-                <th className="px-4 py-3">Checks</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-5 py-3 text-right sm:px-6">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--tone-border)]">
-              {liveAttendance.map((rec) => {
-                const statusInfo = getAttendanceStatusDetails(rec, state.overrides);
-                return (
-                  <tr key={rec.id} className="hover:bg-[var(--tone-paper-muted)]/40">
-                    <td className="px-5 py-3.5 sm:px-6">
-                      <p className="font-medium text-[var(--tone-ink)]">{rec.studentName}</p>
-                      <p className="font-mono-code text-[11.5px] text-[var(--tone-ink-subtle)]">
-                        {rec.admissionNo}
-                      </p>
-                    </td>
-                    <td className="px-4 py-3.5 text-[12.5px] text-[var(--tone-ink-muted)]">
-                      {rec.deviceMatched ? 'Bound' : 'Unseen'} ·{' '}
-                      {rec.codeVerified ? 'Code ok' : 'No code'}
-                    </td>
-                    <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
-                      {rec.minutesPresent} min
-                    </td>
-                    <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
-                      {rec.checksPassed} / {rec.checksSent}
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <EffectiveStatusBadge
-                        effectiveStatus={statusInfo.effectiveStatus}
-                        originalStatus={statusInfo.originalStatus}
-                        isOverridden={statusInfo.isOverridden}
-                        overrideReason={statusInfo.latestReason}
-                        compact
-                      />
-                    </td>
-                    <td className="px-5 py-3.5 text-right sm:px-6">
-                      {!isAssistant ? (
-                        <button
-                          type="button"
-                          onClick={() => setOverrideTarget(rec)}
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[var(--tone-border)] px-3.5 text-[12px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)]"
-                        >
-                          <PenLine className="h-3 w-3" strokeWidth={1.7} />
-                          <span>Override</span>
-                        </button>
-                      ) : (
-                        <span className="text-[12px] text-[var(--tone-ink-subtle)]">Read-only</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      {/* Real-Time Live Attendance Panel (All Enrolled Students) */}
+      {liveSession && (
+        <TeacherLiveAttendancePanel
+          session={liveSession}
+          classTitle={activeClass.title}
+          rows={liveRosterRows}
+          isAssistant={isAssistant}
+          notice={overrideNotice}
+          onToggleWindow={(sid) => toggleSessionWindow(sid, !liveSession.windowOpen)}
+          onOverride={(rec) => setOverrideTarget(rec)}
+        />
+      )}
 
       {/* Append-Only Live Attendance Events Feed */}
       <AttendanceEventsFeed events={state.attendanceEvents || []} sessionId={liveSession.id} />

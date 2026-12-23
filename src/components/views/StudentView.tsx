@@ -2,9 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
+  CalendarClock,
   CheckCircle2,
   ExternalLink,
   KeyRound,
+  Lock,
   QrCode,
   Receipt,
   ShieldCheck,
@@ -15,10 +17,23 @@ import {
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useEduquench } from '../../store/useEduquenchStore';
-import { StatusBadge } from '../StatusBadge';
+import { EffectiveStatusBadge } from '../StatusBadge';
+import { SummaryStatCard } from '../dashboard/SummaryStatCard';
+import { PaymentStatusBadge } from '../dashboard/PaymentStatusBadge';
 import { StudentChallengeModal } from '../attendance/StudentChallengeModal';
 import { StudentDeviceStatusCard } from '../device/StudentDeviceStatusCard';
-import { subscribeToLiveSession } from '../../lib/attendance/liveChannel';
+import {
+  computeStudentPaymentStatus,
+  hasActiveClassAccess,
+  isSessionTodayEat,
+  isUpcomingOrLiveSession,
+  subscribeToDashboardRealtime,
+} from '../../lib/dashboard/dashboardService';
+import {
+  getAttendanceStatusDetails,
+  getEffectiveAttendanceStatus,
+  isCountedAsPresent,
+} from '../../lib/attendance/effectiveStatus';
 import { formatDateShort, formatEAT, formatKES } from '../../lib/verification';
 import { iosSpringSheet, playSoftChime } from '../../lib/motion';
 import type { ClassCourse, FeePlanType } from '../../types/eduquench';
@@ -46,16 +61,33 @@ export const StudentView: React.FC = () => {
   const myEnrollments = state.enrollments.filter((e) => e.studentId === studentId);
   const myAttendance = state.attendance.filter((r) => r.studentId === studentId);
   const myPayments = state.payments.filter((p) => p.studentId === studentId);
-  const liveSession = state.sessions.find((s) => s.windowOpen) ?? state.sessions[0];
-  const liveClass = state.classes.find((c) => c.id === liveSession?.classId);
+  const upcomingSessions = state.sessions
+    .filter((s) => isUpcomingOrLiveSession(s))
+    .sort((a, b) => {
+      if (a.windowOpen !== b.windowOpen) return a.windowOpen ? -1 : 1;
+      return new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime();
+    });
+  const liveSession =
+    upcomingSessions.find((s) => s.windowOpen) ?? upcomingSessions[0] ?? null;
+  const liveClass = liveSession
+    ? state.classes.find((c) => c.id === liveSession.classId)
+    : undefined;
+  const liveEnrollment = liveClass
+    ? myEnrollments.find((e) => e.classId === liveClass.id)
+    : undefined;
+  const primaryAccessEnrollment =
+    myEnrollments.find((e) => hasActiveClassAccess(e) && e.accessCode) ?? null;
+  const primaryAccessClass = primaryAccessEnrollment
+    ? state.classes.find((c) => c.id === primaryAccessEnrollment.classId)
+    : undefined;
 
   const [challengeTick, setChallengeTick] = useState(0);
   useEffect(() => {
     if (!liveSession) return;
-    return subscribeToLiveSession(liveSession.id, () => {
+    return subscribeToDashboardRealtime(liveSession.id, () => {
       setChallengeTick((t) => t + 1);
     });
-  }, [liveSession]);
+  }, [liveSession?.id]);
 
   // Show the newest active challenge for this session not yet answered, missed, or expired
   const activeChallenge =
@@ -98,7 +130,7 @@ export const StudentView: React.FC = () => {
   const [deviceSent, setDeviceSent] = useState(false);
 
   const verifiedCount = myAttendance.filter((r) =>
-    ['verified_present', 'excused', 'overridden'].includes(r.status)
+    isCountedAsPresent(getEffectiveAttendanceStatus(r, state.overrides))
   ).length;
   const attendancePct = myAttendance.length
     ? Math.round((verifiedCount / myAttendance.length) * 100)
@@ -198,34 +230,51 @@ export const StudentView: React.FC = () => {
 
       {/* Summary Row */}
       <div className="grid gap-4 sm:grid-cols-3">
-        <div className="tone-paper p-5">
-          <p className="text-[13px] text-[var(--tone-ink-subtle)]">Overall attendance</p>
-          <p className="mt-1 tabular-nums text-[32px] font-semibold tracking-[-0.02em] text-[var(--tone-ink)]">
-            {attendancePct}%
-          </p>
-          <p className="mt-1 tabular-nums text-[12.5px] text-[var(--tone-ink-muted)]">
-            {verifiedCount} of {myAttendance.length} recorded sessions verified
-          </p>
-        </div>
+        <SummaryStatCard
+          label="Overall attendance"
+          value={`${attendancePct}%`}
+          hint={`${verifiedCount} of ${myAttendance.length} recorded sessions verified`}
+          icon={CheckCircle2}
+          tone={attendancePct >= 75 ? 'success' : 'warning'}
+        />
 
-        <div className="tone-paper p-5">
-          <p className="text-[13px] text-[var(--tone-ink-subtle)]">Registered device</p>
-          <p className="mt-1.5 text-[15px] font-semibold text-[var(--tone-ink)]">
-            {currentUser?.registeredDevice || 'Samsung Galaxy A14 · Chrome'}
-          </p>
-          <p className="mt-1 text-[12.5px] text-[var(--tone-ink-muted)]">
-            One active device allowed at a time
-          </p>
-        </div>
+        <SummaryStatCard
+          label="Registered device"
+          value={isDeviceBlocked ? 'Pending' : 'Bound'}
+          hint={currentUser?.registeredDevice || 'One active device allowed at a time'}
+          icon={Smartphone}
+          tone={isDeviceBlocked ? 'warning' : 'accent'}
+        />
 
-        <div className="tone-paper p-5">
-          <p className="text-[13px] text-[var(--tone-ink-subtle)]">Payments &amp; access</p>
-          <p className="mt-1 tabular-nums text-[32px] font-semibold tracking-[-0.02em] text-[var(--tone-ink)]">
-            {myEnrollments.filter((e) => e.entitlementStatus !== 'unpaid').length} / {myEnrollments.length}
-          </p>
-          <p className="mt-1 text-[12.5px] text-[var(--tone-ink-muted)]">
-            Classes unlocked by M-Pesa or scholarship
-          </p>
+        <div className="tone-paper flex flex-col justify-between p-5">
+          <div>
+            <div className="flex items-start justify-between gap-2">
+              <p className="text-[13px] text-[var(--tone-ink-subtle)]">Personal access code</p>
+              <QrCode className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
+            </div>
+            <p className="font-mono-code mt-1 text-[24px] font-semibold tracking-[0.08em] text-[var(--tone-ink)]">
+              {primaryAccessEnrollment?.accessCode || '—'}
+            </p>
+            <p className="mt-0.5 truncate text-[12px] text-[var(--tone-ink-muted)]">
+              {primaryAccessClass?.title || 'Unlocks once payment is confirmed'}
+            </p>
+          </div>
+          {primaryAccessEnrollment?.accessCode && primaryAccessClass && (
+            <button
+              type="button"
+              onClick={() =>
+                setQrModal({
+                  code: primaryAccessEnrollment.accessCode!,
+                  link: `https://eduquench.app/join/${primaryAccessEnrollment.joinTokenHash || primaryAccessEnrollment.accessCode}`,
+                  classTitle: primaryAccessClass.title,
+                })
+              }
+              className="mt-3 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-full border border-[var(--tone-border)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)]"
+            >
+              <QrCode className="h-3.5 w-3.5" strokeWidth={1.7} />
+              <span>View QR pass</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -239,43 +288,93 @@ export const StudentView: React.FC = () => {
         onExpired={markChallengeMissed}
       />
 
-      {/* Live Lesson Join & Rotating Code Verification */}
-      {liveSession && liveClass && (
+      {/* Today's / Upcoming Classes & Live Rotating Code */}
+      {liveSession && liveClass ? (
         <section className="tone-paper p-5 sm:p-7">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
             <div className="max-w-xl">
-              <p className="text-[12.5px] font-medium text-[var(--tone-accent)]">
-                {liveSession.windowOpen ? 'Live session · Attendance window open' : 'Next session'} ·{' '}
-                {liveClass.title}
-              </p>
-              <h2 className="mt-1 text-[22px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-                {liveSession.title}
-              </h2>
-              <p className="mt-1 text-[14.5px] text-[var(--tone-ink-muted)]">{liveSession.topic}</p>
-              <p className="tabular-nums mt-2 text-[13px] text-[var(--tone-ink-subtle)]">
-                {formatEAT(liveSession.startsAt)} – {formatEAT(liveSession.endsAt)} · Google Meet
-              </p>
+              {(() => {
+                const payStatus = computeStudentPaymentStatus(liveEnrollment);
+                const canJoinLive = hasActiveClassAccess(liveEnrollment) && !isDeviceBlocked;
+                const lockReason = isDeviceBlocked
+                  ? 'New device awaiting teacher approval'
+                  : payStatus === 'approval_pending'
+                    ? 'Waiting for teacher enrollment approval'
+                    : payStatus === 'rejected'
+                      ? 'Enrollment request was declined'
+                      : payStatus === 'expired'
+                        ? 'Payment expired — renew with M-Pesa to join'
+                        : !hasActiveClassAccess(liveEnrollment)
+                          ? 'Complete M-Pesa payment to unlock Join'
+                          : null;
 
-              <div className="mt-5 flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleJoin(liveSession.id, liveSession.meetingUrl, liveSession.title)
-                  }
-                  className={`inline-flex min-h-[48px] items-center gap-2 rounded-full px-6 text-[14.5px] font-medium transition-transform active:scale-[0.98] ${
-                    isDeviceBlocked
-                      ? 'border border-[var(--tone-warning-border)] bg-[var(--tone-warning-soft)] text-[var(--tone-warning)]'
-                      : 'bg-[var(--tone-accent)] text-[var(--tone-ink-on-accent)] hover:bg-[var(--tone-accent-hover)]'
-                  }`}
-                >
-                  <ExternalLink className="h-4 w-4" strokeWidth={1.8} />
-                  <span>
-                    {isDeviceBlocked
-                      ? 'Join locked (new device pending)'
-                      : 'Join class via Eduquench'}
-                  </span>
-                </button>
-              </div>
+                return (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="text-[12.5px] font-medium text-[var(--tone-accent)]">
+                        {liveSession.windowOpen
+                          ? 'Live now · Attendance window open'
+                          : isSessionTodayEat(liveSession.startsAt)
+                            ? 'Today'
+                            : 'Upcoming session'}{' '}
+                        · {liveClass.subject}
+                      </span>
+                      <PaymentStatusBadge status={payStatus} />
+                    </div>
+                    <h2 className="mt-1.5 text-[22px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
+                      {liveClass.title}
+                    </h2>
+                    <p className="mt-0.5 text-[14.5px] font-medium text-[var(--tone-ink-muted)]">
+                      {liveSession.title}
+                    </p>
+                    <p className="tabular-nums mt-1.5 text-[13px] text-[var(--tone-ink-subtle)]">
+                      {formatDateShort(liveSession.startsAt)} · {formatEAT(liveSession.startsAt)} –{' '}
+                      {formatEAT(liveSession.endsAt)} ·{' '}
+                      {liveSession.meetingPlatform === 'microsoft_teams'
+                        ? 'Microsoft Teams'
+                        : liveSession.meetingPlatform === 'zoom'
+                          ? 'Zoom'
+                          : 'Google Meet'}
+                    </p>
+
+                    <div className="mt-5 flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={!canJoinLive}
+                        onClick={() =>
+                          void handleJoin(liveSession.id, liveSession.meetingUrl, liveSession.title)
+                        }
+                        className={`inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-full px-7 text-[15px] font-medium transition-transform sm:w-auto ${
+                          canJoinLive
+                            ? 'bg-[var(--tone-accent)] text-[var(--tone-ink-on-accent)] hover:bg-[var(--tone-accent-hover)] active:scale-[0.98]'
+                            : 'cursor-not-allowed border border-[var(--tone-border)] bg-[var(--tone-paper-muted)] text-[var(--tone-ink-subtle)]'
+                        }`}
+                      >
+                        {canJoinLive ? (
+                          <ExternalLink className="h-4 w-4" strokeWidth={1.85} />
+                        ) : (
+                          <Lock className="h-4 w-4" strokeWidth={1.8} />
+                        )}
+                        <span>{canJoinLive ? 'Join Class' : 'Join locked'}</span>
+                      </button>
+                      {!hasActiveClassAccess(liveEnrollment) &&
+                        liveEnrollment?.status === 'approved' && (
+                          <button
+                            type="button"
+                            onClick={() => openPayment(liveClass)}
+                            className="inline-flex min-h-[50px] items-center justify-center gap-2 rounded-full border border-[var(--tone-accent)] px-5 text-[14px] font-medium text-[var(--tone-accent)] hover:bg-[var(--tone-accent-soft)]"
+                          >
+                            <Wallet className="h-4 w-4" strokeWidth={1.8} />
+                            <span>Pay with M-Pesa</span>
+                          </button>
+                        )}
+                    </div>
+                    {lockReason && (
+                      <p className="mt-2 text-[12.5px] text-[var(--tone-ink-subtle)]">{lockReason}</p>
+                    )}
+                  </>
+                );
+              })()}
             </div>
 
             <form
@@ -325,6 +424,85 @@ export const StudentView: React.FC = () => {
                 </div>
               )}
             </form>
+          </div>
+        </section>
+      ) : (
+        <section className="tone-paper flex flex-col items-center justify-center px-6 py-12 text-center">
+          <CalendarClock className="h-7 w-7 text-[var(--tone-ink-subtle)]" strokeWidth={1.6} />
+          <h2 className="mt-3 text-[17px] font-semibold text-[var(--tone-ink)]">
+            No upcoming classes scheduled
+          </h2>
+          <p className="mt-1 max-w-md text-[13.5px] text-[var(--tone-ink-muted)]">
+            Your next live lessons will appear here automatically with East Africa Time schedules
+            and M-Pesa access status.
+          </p>
+        </section>
+      )}
+
+      {/* Additional Upcoming Classes List */}
+      {upcomingSessions.length > 1 && (
+        <section className="space-y-3">
+          <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
+            More upcoming classes
+          </h2>
+          <div className="grid gap-3 md:grid-cols-2">
+            {upcomingSessions.slice(1, 5).map((ses) => {
+              const cls = state.classes.find((c) => c.id === ses.classId);
+              if (!cls) return null;
+              const enr = myEnrollments.find((e) => e.classId === cls.id);
+              const payStatus = computeStudentPaymentStatus(enr);
+              const canJoin = hasActiveClassAccess(enr) && !isDeviceBlocked;
+              return (
+                <div
+                  key={ses.id}
+                  className="tone-paper flex flex-col justify-between gap-4 p-5"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[12px] font-medium text-[var(--tone-accent)]">
+                        {cls.subject} · {isSessionTodayEat(ses.startsAt) ? 'Today' : formatDateShort(ses.startsAt)}
+                      </span>
+                      <PaymentStatusBadge status={payStatus} />
+                    </div>
+                    <h3 className="mt-1 text-[16px] font-semibold text-[var(--tone-ink)]">
+                      {cls.title}
+                    </h3>
+                    <p className="text-[13px] text-[var(--tone-ink-muted)]">{ses.title}</p>
+                    <p className="tabular-nums mt-1 text-[12.5px] text-[var(--tone-ink-subtle)]">
+                      {formatEAT(ses.startsAt)} – {formatEAT(ses.endsAt)}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-[var(--tone-border)] pt-3">
+                    <button
+                      type="button"
+                      disabled={!canJoin}
+                      onClick={() => void handleJoin(ses.id, ses.meetingUrl, ses.title)}
+                      className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-4 text-[12.5px] font-medium ${
+                        canJoin
+                          ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
+                          : 'cursor-not-allowed bg-[var(--tone-paper-muted)] text-[var(--tone-ink-subtle)]'
+                      }`}
+                    >
+                      {canJoin ? (
+                        <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.8} />
+                      ) : (
+                        <Lock className="h-3.5 w-3.5" strokeWidth={1.8} />
+                      )}
+                      <span>{canJoin ? 'Join class' : 'Locked'}</span>
+                    </button>
+                    {!hasActiveClassAccess(enr) && enr?.status === 'approved' && (
+                      <button
+                        type="button"
+                        onClick={() => openPayment(cls)}
+                        className="text-[12.5px] font-medium text-[var(--tone-accent)] hover:underline"
+                      >
+                        Pay now
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}
@@ -533,28 +711,47 @@ export const StudentView: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--tone-border)]">
-              {myAttendance.map((rec) => {
-                const ses = state.sessions.find((s) => s.id === rec.sessionId);
-                return (
-                  <tr key={rec.id} className="hover:bg-[var(--tone-paper-muted)]/40">
-                    <td className="px-5 py-3.5 font-medium text-[var(--tone-ink)] sm:px-6">
-                      {ses?.title || rec.sessionId}
-                    </td>
-                    <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
-                      {rec.minutesPresent} min
-                    </td>
-                    <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
-                      {rec.checksPassed} / {rec.checksSent}
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <StatusBadge status={rec.status} compact />
-                    </td>
-                    <td className="tabular-nums px-5 py-3.5 text-right text-[var(--tone-ink-subtle)] sm:px-6">
-                      {rec.joinedAt ? formatEAT(rec.joinedAt) : '—'}
-                    </td>
-                  </tr>
-                );
-              })}
+              {myAttendance.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={5}
+                    className="px-6 py-8 text-center text-[13.5px] text-[var(--tone-ink-subtle)]"
+                  >
+                    No sessions recorded yet. Your verified attendance history will appear after
+                    your first lesson.
+                  </td>
+                </tr>
+              ) : (
+                myAttendance.map((rec) => {
+                  const ses = state.sessions.find((s) => s.id === rec.sessionId);
+                  const details = getAttendanceStatusDetails(rec, state.overrides);
+                  return (
+                    <tr key={rec.id} className="hover:bg-[var(--tone-paper-muted)]/40">
+                      <td className="px-5 py-3.5 font-medium text-[var(--tone-ink)] sm:px-6">
+                        {ses?.title || rec.sessionId}
+                      </td>
+                      <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
+                        {rec.minutesPresent} min
+                      </td>
+                      <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
+                        {rec.checksPassed} / {rec.checksSent}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <EffectiveStatusBadge
+                          effectiveStatus={details.effectiveStatus}
+                          originalStatus={details.originalStatus}
+                          isOverridden={details.isOverridden}
+                          overrideReason={details.latestReason}
+                          compact
+                        />
+                      </td>
+                      <td className="tabular-nums px-5 py-3.5 text-right text-[var(--tone-ink-subtle)] sm:px-6">
+                        {rec.joinedAt ? formatEAT(rec.joinedAt) : '—'}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>
