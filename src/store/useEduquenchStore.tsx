@@ -43,6 +43,15 @@ import {
 } from '../lib/schemas/invitations';
 import { createOverrideSchema } from '../lib/schemas/override';
 import { getEffectiveAttendanceStatus } from '../lib/attendance/effectiveStatus';
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  announcementSchema,
+  buildNotificationIdempotencyKey,
+  reminderScheduleSchema,
+  sendEmailViaBackend,
+  shouldDeliverInApp,
+  type AnnouncementInput,
+} from '../lib/notifications/notificationService';
 import type {
   AppState,
   AttendanceEvent,
@@ -58,9 +67,14 @@ import type {
   Enrollment,
   FeePlanType,
   InvitationLink,
+  NotificationDeliveryLog,
+  NotificationItem,
+  NotificationPreferences,
+  NotificationSchedule,
   Organization,
   PaymentRecord,
   Profile,
+  ReportExportRecord,
   UserRole,
 } from '../types/eduquench';
 
@@ -199,9 +213,28 @@ interface EduquenchContextValue {
   issueCertificate: (studentId: string, classId: string) => ActionResult;
   revokeCertificate: (certId: string) => void;
   logExport: (reportName: string, format: 'CSV' | 'PDF') => void;
+  recordReportExport: (input: {
+    reportType: string;
+    reportName: string;
+    format: 'CSV' | 'PDF';
+    classId?: string;
+    classTitle?: string;
+    programName?: string;
+    periodLabel?: string;
+    rowCount: number;
+    filename: string;
+  }) => Promise<void>;
   verifyAuditChain: () => Promise<{ valid: boolean; checked: number; brokenAtSeq?: number }>;
   toggleNotificationPref: (channel: keyof Profile['notificationsEnabled']) => void;
+  updateNotificationPreferences: (patch: Partial<NotificationPreferences>) => void;
+  markNotificationRead: (notificationId: string) => void;
   markNotificationsRead: () => void;
+  sendAnnouncement: (input: AnnouncementInput) => Promise<ActionResult>;
+  scheduleSessionReminders: (
+    sessionId: string,
+    offsets: number[],
+    includeEmail: boolean
+  ) => Promise<ActionResult>;
   resetDemoData: () => void;
   switchActiveOrg: (orgId: string) => void;
   createSchool: (input: SchoolSetupInput) => Promise<ActionResult>;
@@ -272,6 +305,19 @@ function loadState(): AppState {
           deviceChangeRequests: Array.isArray(parsed.deviceChangeRequests)
             ? parsed.deviceChangeRequests
             : INITIAL_STATE.deviceChangeRequests,
+          reportExports: Array.isArray(parsed.reportExports)
+            ? parsed.reportExports
+            : INITIAL_STATE.reportExports,
+          notificationPreferences:
+            parsed.notificationPreferences && typeof parsed.notificationPreferences === 'object'
+              ? parsed.notificationPreferences
+              : INITIAL_STATE.notificationPreferences,
+          notificationDeliveryLogs: Array.isArray(parsed.notificationDeliveryLogs)
+            ? parsed.notificationDeliveryLogs
+            : INITIAL_STATE.notificationDeliveryLogs,
+          notificationSchedules: Array.isArray(parsed.notificationSchedules)
+            ? parsed.notificationSchedules
+            : INITIAL_STATE.notificationSchedules,
         };
       }
     }
@@ -2359,10 +2405,18 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           notifications: [
             {
               id: `ntf-${Date.now()}`,
+              orgId: org.id,
               userId: studentId,
               title: 'M-Pesa payment confirmed',
               body: `Receipt ${receipt} · Access code ${accessCode} issued for ${cls.title}.`,
-              channel: 'sms',
+              channel: 'in_app',
+              category: 'payments',
+              eventType: 'payment_confirmed',
+              actionLabel: 'View reports',
+              actionTarget: 'reports',
+              classId: cls.id,
+              paymentId: newPayment.id,
+              idempotencyKey: buildNotificationIdempotencyKey(['payment_confirmed', receipt]),
               critical: true,
               read: false,
               createdAt: new Date().toISOString(),
@@ -2607,6 +2661,26 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             newValue: parsed.data.newStatus,
             reason: parsed.data.reason,
           }),
+          notifications: [
+            {
+              id: `ntf-ovr-${Date.now()}`,
+              orgId,
+              userId: currentRec.studentId,
+              title: 'Attendance status updated',
+              body: `Your attendance for ${cls?.title || 'a class session'} was updated from ${oldEffectiveStatus.replace(/_/g, ' ')} to ${parsed.data.newStatus.replace(/_/g, ' ')} by ${actorName}. Reason: ${parsed.data.reason}`,
+              channel: 'in_app',
+              category: 'attendance',
+              eventType: 'attendance_override',
+              actionLabel: 'View attendance',
+              actionTarget: 'reports',
+              classId: currentRec.classId,
+              sessionId: currentRec.sessionId,
+              critical: true,
+              read: false,
+              createdAt: nowIso,
+            },
+            ...prev.notifications,
+          ],
           lastUpdatedAt: nowIso,
         };
       });
@@ -2924,6 +2998,79 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [currentUser, session]
   );
 
+  const recordReportExport = useCallback(
+    async (input: {
+      reportType: string;
+      reportName: string;
+      format: 'CSV' | 'PDF';
+      classId?: string;
+      classTitle?: string;
+      programName?: string;
+      periodLabel?: string;
+      rowCount: number;
+      filename: string;
+    }) => {
+      const nowIso = new Date().toISOString();
+      const orgId = session?.activeOrgId || 'org-1';
+      const actorId = currentUser?.id || 'usr-staff';
+      const actorName = currentUser?.fullName || 'Staff';
+      const actorRole = session?.activeRole || 'teacher';
+
+      const exportRecord: ReportExportRecord = {
+        id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        orgId,
+        reportType: input.reportType,
+        reportName: input.reportName,
+        classId: input.classId,
+        classTitle: input.classTitle,
+        programName: input.programName,
+        periodLabel: input.periodLabel,
+        format: input.format,
+        rowCount: input.rowCount,
+        filename: input.filename,
+        generatedBy: actorId,
+        generatedByName: actorName,
+        generatedByRole: actorRole,
+        createdAt: nowIso,
+      };
+
+      const uuidPattern =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      if (isSupabaseConfigured() && supabase && uuidPattern.test(orgId) && uuidPattern.test(actorId)) {
+        await supabase.from('report_exports').insert({
+          org_id: orgId,
+          report_type: input.reportType,
+          report_name: input.reportName,
+          class_id: input.classId && uuidPattern.test(input.classId) ? input.classId : null,
+          format: input.format,
+          row_count: input.rowCount,
+          filename: input.filename,
+          generated_by: actorId,
+          generated_by_name: actorName,
+          generated_by_role: actorRole,
+          filters: { periodLabel: input.periodLabel || '', programName: input.programName || '' },
+        });
+      }
+
+      setState((prev) => ({
+        ...prev,
+        reportExports: [exportRecord, ...(prev.reportExports || [])].slice(0, 100),
+        auditLog: appendAudit(prev, {
+          orgId,
+          actorId,
+          actorName,
+          actorRole,
+          action: `report.exported_${input.format.toLowerCase()}`,
+          target: `${input.reportName} (${input.rowCount} rows)`,
+          classId: input.classId,
+          newValue: `${input.format} · ${input.filename}`,
+        }),
+        lastUpdatedAt: nowIso,
+      }));
+    },
+    [currentUser, session]
+  );
+
   const verifyAuditChain = useCallback(async () => {
     let expectedPrev = '000000000000000000000000';
     for (const entry of state.auditLog) {
@@ -2951,9 +3098,8 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const toggleNotificationPref = useCallback(
     (channel: keyof Profile['notificationsEnabled']) => {
       if (!currentUser) return;
-      setState((prev) => ({
-        ...prev,
-        profiles: prev.profiles.map((p) =>
+      setState((prev) => {
+        const nextProfiles = prev.profiles.map((p) =>
           p.id === currentUser.id
             ? {
                 ...p,
@@ -2963,6 +3109,82 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 },
               }
             : p
+        );
+        const existingPrefs =
+          prev.notificationPreferences?.[currentUser.id] || DEFAULT_NOTIFICATION_PREFERENCES;
+        const mappedKey: keyof NotificationPreferences =
+          channel === 'push'
+            ? 'pushEnabled'
+            : channel === 'email'
+              ? 'emailEnabled'
+              : channel === 'sms'
+                ? 'smsEnabled'
+                : 'whatsappEnabled';
+        return {
+          ...prev,
+          profiles: nextProfiles,
+          notificationPreferences: {
+            ...(prev.notificationPreferences || {}),
+            [currentUser.id]: {
+              ...existingPrefs,
+              [mappedKey]: !existingPrefs[mappedKey],
+            },
+          },
+        };
+      });
+    },
+    [currentUser]
+  );
+
+  const updateNotificationPreferences = useCallback(
+    (patch: Partial<NotificationPreferences>) => {
+      if (!currentUser) return;
+      setState((prev) => {
+        const currentPrefs =
+          prev.notificationPreferences?.[currentUser.id] || {
+            ...DEFAULT_NOTIFICATION_PREFERENCES,
+            pushEnabled: currentUser.notificationsEnabled.push,
+            emailEnabled: currentUser.notificationsEnabled.email,
+            smsEnabled: currentUser.notificationsEnabled.sms,
+            whatsappEnabled: currentUser.notificationsEnabled.whatsapp,
+          };
+        const merged: NotificationPreferences = { ...currentPrefs, ...patch };
+        return {
+          ...prev,
+          notificationPreferences: {
+            ...(prev.notificationPreferences || {}),
+            [currentUser.id]: merged,
+          },
+          profiles: prev.profiles.map((p) =>
+            p.id === currentUser.id
+              ? {
+                  ...p,
+                  notificationsEnabled: {
+                    push: merged.pushEnabled,
+                    email: merged.emailEnabled,
+                    sms: merged.smsEnabled,
+                    whatsapp: merged.whatsappEnabled,
+                  },
+                }
+              : p
+          ),
+          lastUpdatedAt: new Date().toISOString(),
+        };
+      });
+    },
+    [currentUser]
+  );
+
+  const markNotificationRead = useCallback(
+    (notificationId: string) => {
+      if (!currentUser) return;
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        notifications: prev.notifications.map((n) =>
+          n.id === notificationId && n.userId === currentUser.id
+            ? { ...n, read: true, readAt: n.readAt || nowIso }
+            : n
         ),
       }));
     },
@@ -2971,13 +3193,301 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const markNotificationsRead = useCallback(() => {
     if (!currentUser) return;
+    const nowIso = new Date().toISOString();
     setState((prev) => ({
       ...prev,
       notifications: prev.notifications.map((n) =>
-        n.userId === currentUser.id ? { ...n, read: true } : n
+        n.userId === currentUser.id ? { ...n, read: true, readAt: n.readAt || nowIso } : n
       ),
     }));
   }, [currentUser]);
+
+  const sendAnnouncement = useCallback(
+    async (input: AnnouncementInput): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const parsed = announcementSchema.safeParse(input);
+      if (!parsed.success) {
+        return {
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Check your announcement details.',
+        };
+      }
+      const data = parsed.data;
+      const role = session.activeRole;
+      if (role !== 'teacher' && role !== 'school_admin' && role !== 'system_admin') {
+        return { ok: false, message: 'Only teachers and administrators can send announcements.' };
+      }
+      if (data.scope === 'institution' && role === 'teacher') {
+        return {
+          ok: false,
+          message: 'Teachers may announce to assigned classes or students. Only admins can send institution-wide notices.',
+        };
+      }
+
+      const orgId = session.activeOrgId || 'org-1';
+      let recipientProfiles: Profile[] = [];
+
+      if (data.scope === 'institution') {
+        recipientProfiles = state.profiles.filter((p) =>
+          p.roles.some((r) => r.orgId === orgId)
+        );
+      } else if (data.scope === 'program') {
+        const progClassIds = new Set(
+          state.classes
+            .filter((c) => c.orgId === orgId && c.programName === data.programName)
+            .map((c) => c.id)
+        );
+        const studentIds = new Set(
+          state.enrollments.filter((e) => progClassIds.has(e.classId)).map((e) => e.studentId)
+        );
+        recipientProfiles = state.profiles.filter((p) => studentIds.has(p.id));
+      } else if (data.scope === 'class') {
+        const cls = state.classes.find((c) => c.id === data.classId);
+        if (!cls) return { ok: false, message: 'Select a valid class.' };
+        if (
+          role === 'teacher' &&
+          cls.teacherId !== currentUser.id &&
+          !(cls.teacherIds || []).includes(currentUser.id)
+        ) {
+          return { ok: false, message: 'You can only announce to classes assigned to you.' };
+        }
+        const studentIds = new Set(
+          state.enrollments
+            .filter((e) => e.classId === cls.id && e.status === 'approved')
+            .map((e) => e.studentId)
+        );
+        recipientProfiles = state.profiles.filter((p) => studentIds.has(p.id));
+      } else if (data.scope === 'parents') {
+        recipientProfiles = state.profiles.filter(
+          (p) =>
+            p.roles.some((r) => r.orgId === orgId && r.role === 'parent') &&
+            (!data.recipientIds?.length || data.recipientIds.includes(p.id))
+        );
+      } else if (data.scope === 'students') {
+        const chosen = new Set(data.recipientIds || []);
+        recipientProfiles = state.profiles.filter((p) => chosen.has(p.id));
+      }
+
+      if (recipientProfiles.length === 0) {
+        return {
+          ok: false,
+          message: 'No matching recipients found for the selected audience.',
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const createdInApp: NotificationItem[] = [];
+      const deliveryLogs: NotificationDeliveryLog[] = [];
+      let emailSentCount = 0;
+      let emailNotConfiguredCount = 0;
+      let emailFailedCount = 0;
+
+      for (const recipient of recipientProfiles) {
+        const prefs = state.notificationPreferences?.[recipient.id];
+        const allowInApp = shouldDeliverInApp('general', false, prefs);
+        const idemKey = buildNotificationIdempotencyKey([
+          'announcement',
+          orgId,
+          data.scope,
+          data.classId || data.programName || 'all',
+          recipient.id,
+          data.title.slice(0, 40),
+          nowIso.slice(0, 13),
+        ]);
+
+        const alreadyExists = state.notifications.some((n) => n.idempotencyKey === idemKey);
+        if (allowInApp && !alreadyExists) {
+          const ntfId = `ntf-ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          createdInApp.push({
+            id: ntfId,
+            orgId,
+            userId: recipient.id,
+            title: data.title,
+            body: data.body,
+            channel: 'in_app',
+            category: 'general',
+            eventType: 'announcement',
+            actionLabel: data.actionLabel || 'Open notifications',
+            actionTarget: data.actionTarget || 'notifications',
+            classId: data.classId,
+            idempotencyKey: idemKey,
+            critical: false,
+            read: false,
+            createdAt: nowIso,
+          });
+          deliveryLogs.push({
+            id: `log-inapp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            orgId,
+            notificationId: ntfId,
+            userId: recipient.id,
+            channel: 'in_app',
+            provider: 'eduquench_app',
+            status: 'delivered',
+            subject: data.title,
+            createdAt: nowIso,
+          });
+        }
+
+        if (data.sendEmail && recipient.email) {
+          const emailAllowed = prefs?.emailEnabled !== false && recipient.notificationsEnabled.email;
+          if (!emailAllowed) continue;
+          const res = await sendEmailViaBackend({
+            to: recipient.email,
+            recipientName: recipient.fullName,
+            subject: data.title,
+            body: data.body,
+            category: 'general',
+            actionLabel: data.actionLabel || 'Open Eduquench',
+          });
+          if (res.status === 'sent') emailSentCount += 1;
+          else if (res.status === 'not_configured') emailNotConfiguredCount += 1;
+          else emailFailedCount += 1;
+
+          deliveryLogs.push({
+            id: `log-email-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            orgId,
+            userId: recipient.id,
+            recipientEmail: recipient.email,
+            channel: 'email',
+            provider: res.provider,
+            status: res.status,
+            subject: data.title,
+            providerMessageId: res.providerMessageId,
+            errorMessage: res.ok ? undefined : res.message,
+            createdAt: nowIso,
+          });
+        }
+      }
+
+      setState((prev) => ({
+        ...prev,
+        notifications: [...createdInApp, ...prev.notifications],
+        notificationDeliveryLogs: [
+          ...deliveryLogs,
+          ...(prev.notificationDeliveryLogs || []),
+        ].slice(0, 200),
+        auditLog: appendAudit(prev, {
+          orgId,
+          actorId: currentUser.id,
+          actorName: currentUser.fullName,
+          actorRole: role,
+          action: 'announcement.sent',
+          target: `${data.title} (${data.scope})`,
+          classId: data.classId,
+          newValue: `${createdInApp.length} in-app${data.sendEmail ? ` · ${emailSentCount} emails sent` : ''}`,
+        }),
+        lastUpdatedAt: nowIso,
+      }));
+
+      if (data.sendEmail && emailNotConfiguredCount > 0 && emailSentCount === 0) {
+        return {
+          ok: true,
+          message: `Saved ${createdInApp.length} in-app announcement(s). Email was NOT sent because the email provider (RESEND_API_KEY) is not configured on the backend.`,
+        };
+      }
+      if (data.sendEmail && emailFailedCount > 0) {
+        return {
+          ok: true,
+          message: `Saved ${createdInApp.length} in-app announcement(s). ${emailSentCount} email(s) sent; ${emailFailedCount} failed (see Delivery log).`,
+        };
+      }
+      return {
+        ok: true,
+        message: `Announcement sent to ${createdInApp.length} recipient(s)${data.sendEmail ? ` (${emailSentCount} email(s) delivered)` : ''}.`,
+      };
+    },
+    [currentUser, session, state.classes, state.enrollments, state.notificationPreferences, state.notifications, state.profiles]
+  );
+
+  const scheduleSessionReminders = useCallback(
+    async (
+      sessionId: string,
+      offsets: number[],
+      includeEmail: boolean
+    ): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      if (!['teacher', 'school_admin', 'system_admin'].includes(session.activeRole)) {
+        return { ok: false, message: 'Only teachers or administrators can configure reminders.' };
+      }
+      const parsed = reminderScheduleSchema.safeParse({ offsets, includeEmail });
+      if (!parsed.success) {
+        return {
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Select at least one reminder offset.',
+        };
+      }
+      const ses = state.sessions.find((s) => s.id === sessionId);
+      if (!ses) return { ok: false, message: 'Session not found.' };
+      if (ses.status === 'cancelled') {
+        return {
+          ok: false,
+          message: 'Reminders cannot be scheduled for a cancelled session.',
+        };
+      }
+      const cls = state.classes.find((c) => c.id === ses.classId);
+      if (!cls) return { ok: false, message: 'Class not found.' };
+
+      const nowIso = new Date().toISOString();
+      const startMs = new Date(ses.startsAt).getTime();
+      const newSchedules: NotificationSchedule[] = [];
+      let skippedDuplicates = 0;
+
+      for (const offset of parsed.data.offsets) {
+        const key = buildNotificationIdempotencyKey(['session_reminder', ses.id, offset]);
+        const exists = (state.notificationSchedules || []).some(
+          (sc) => sc.idempotencyKey === key && sc.status !== 'cancelled'
+        );
+        if (exists) {
+          skippedDuplicates += 1;
+          continue;
+        }
+        newSchedules.push({
+          id: `sch-${Date.now()}-${offset}-${Math.random().toString(36).slice(2, 5)}`,
+          orgId: cls.orgId,
+          classId: cls.id,
+          sessionId: ses.id,
+          sessionTitle: ses.title,
+          offsetMinutes: offset,
+          scheduledFor: new Date(startMs - offset * 60 * 1000).toISOString(),
+          includeEmail: parsed.data.includeEmail,
+          status: 'scheduled',
+          idempotencyKey: key,
+          createdByName: currentUser.fullName,
+          createdAt: nowIso,
+        });
+      }
+
+      if (newSchedules.length === 0) {
+        return {
+          ok: false,
+          message: 'Those reminder schedules already exist for this session (duplicates prevented).',
+        };
+      }
+
+      setState((prev) => ({
+        ...prev,
+        notificationSchedules: [...newSchedules, ...(prev.notificationSchedules || [])],
+        auditLog: appendAudit(prev, {
+          orgId: cls.orgId,
+          actorId: currentUser.id,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'reminders.scheduled',
+          target: ses.title,
+          classId: cls.id,
+          sessionId: ses.id,
+          newValue: parsed.data.offsets.map((m) => `${m}m`).join(', '),
+        }),
+        lastUpdatedAt: nowIso,
+      }));
+
+      return {
+        ok: true,
+        message: `Scheduled ${newSchedules.length} reminder(s) for “${ses.title}”${skippedDuplicates ? ` (${skippedDuplicates} duplicate skipped)` : ''}.`,
+      };
+    },
+    [currentUser, session, state.classes, state.notificationSchedules, state.sessions]
+  );
 
   const resetDemoData = useCallback(() => {
     localStorage.removeItem(STORAGE_KEY);
@@ -3615,25 +4125,59 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           .eq('id', sessionId);
       }
 
-      setState((prev) => ({
-        ...prev,
-        sessions: prev.sessions.map((s) =>
-          s.id === sessionId ? { ...s, status: 'cancelled', windowOpen: false } : s
-        ),
-        auditLog: appendAudit(prev, {
+      const nowIso = new Date().toISOString();
+      setState((prev) => {
+        const affectedStudents = prev.enrollments
+          .filter((e) => e.classId === cls.id && e.status === 'approved')
+          .map((e) => e.studentId);
+        const cancelNotifs: NotificationItem[] = affectedStudents.map((sid) => ({
+          id: `ntf-cancel-${Date.now()}-${sid}`,
           orgId: cls.orgId,
-          actorName: currentUser.fullName,
-          actorRole: session.activeRole,
-          action: 'session.cancelled',
-          target: existing.title,
-          oldValue: existing.status,
-          newValue: 'cancelled',
-          reason: reason.trim() || 'Cancelled by staff',
-        }),
-        lastUpdatedAt: new Date().toISOString(),
-      }));
+          userId: sid,
+          title: 'Class session cancelled',
+          body: `“${existing.title}” (${cls.title}) has been cancelled. ${reason.trim() ? `Note: ${reason.trim()}` : 'Pending reminders have been cancelled.'}`,
+          channel: 'in_app',
+          category: 'classes',
+          eventType: 'session_cancelled',
+          actionLabel: 'View schedule',
+          actionTarget: 'dashboard',
+          classId: cls.id,
+          sessionId,
+          idempotencyKey: buildNotificationIdempotencyKey(['session_cancelled', sessionId, sid]),
+          critical: true,
+          read: false,
+          createdAt: nowIso,
+        }));
+        return {
+          ...prev,
+          sessions: prev.sessions.map((s) =>
+            s.id === sessionId ? { ...s, status: 'cancelled', windowOpen: false } : s
+          ),
+          // Automatically cancel pending reminders for cancelled sessions
+          notificationSchedules: (prev.notificationSchedules || []).map((sc) =>
+            sc.sessionId === sessionId && sc.status === 'scheduled'
+              ? { ...sc, status: 'cancelled' }
+              : sc
+          ),
+          notifications: [...cancelNotifs, ...prev.notifications],
+          auditLog: appendAudit(prev, {
+            orgId: cls.orgId,
+            actorName: currentUser.fullName,
+            actorRole: session.activeRole,
+            action: 'session.cancelled',
+            target: existing.title,
+            oldValue: existing.status,
+            newValue: 'cancelled',
+            reason: reason.trim() || 'Cancelled by staff',
+          }),
+          lastUpdatedAt: nowIso,
+        };
+      });
 
-      return { ok: true, message: `Session “${existing.title}” cancelled. It will not count against attendance.` };
+      return {
+        ok: true,
+        message: `Session “${existing.title}” cancelled. Pending reminders were stopped and students notified.`,
+      };
     },
     [currentUser, session, state.classes, state.sessions]
   );
@@ -4178,9 +4722,14 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         issueCertificate,
         revokeCertificate,
         logExport,
+        recordReportExport,
         verifyAuditChain,
         toggleNotificationPref,
+        updateNotificationPreferences,
+        markNotificationRead,
         markNotificationsRead,
+        sendAnnouncement,
+        scheduleSessionReminders,
         resetDemoData,
         switchActiveOrg,
         createSchool,

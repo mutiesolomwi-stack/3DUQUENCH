@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Bell,
   Building2,
   FileSpreadsheet,
   Home,
@@ -20,12 +21,14 @@ import { ParentView } from './views/ParentView';
 import { ChatView } from './views/ChatView';
 import { ReportsAndCertsView } from './views/ReportsAndCertsView';
 import { SetupWorkspace } from './setup/SetupWorkspace';
+import { NotificationBell } from './notifications/NotificationBell';
+import { NotificationsView } from './notifications/NotificationsView';
 import { useEduquench } from '../store/useEduquenchStore';
 import { useTheme } from '../lib/theme';
 import { iosSpringSheet } from '../lib/motion';
 import type { UserRole } from '../types/eduquench';
 
-type WorkspaceTab = 'dashboard' | 'setup' | 'chat' | 'reports';
+type WorkspaceTab = 'dashboard' | 'setup' | 'chat' | 'reports' | 'notifications';
 
 interface WorkspaceShellProps {
   onGoLanding: () => void;
@@ -93,12 +96,25 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       onClick: () => setTab('reports'),
     },
     {
-      id: 'verify',
-      label: 'Verify',
-      icon: ShieldCheck,
-      onClick: () => onOpenCertVerify('EQ-2027-K9M2'),
+      id: 'notifications',
+      label: 'Alerts',
+      icon: Bell,
+      active: tab === 'notifications',
+      onClick: () => setTab('notifications'),
     },
+    ...(canAccessSetup
+      ? []
+      : [
+          {
+            id: 'verify',
+            label: 'Verify',
+            icon: ShieldCheck,
+            onClick: () => onOpenCertVerify('EQ-2027-K9M2'),
+          },
+        ]),
   ];
+
+  const mobileNavItems = navItems.slice(0, 5);
 
   const renderMain = () => {
     if (tab === 'setup' && canAccessSetup) {
@@ -106,6 +122,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
     if (tab === 'chat') return <ChatView />;
     if (tab === 'reports') return <ReportsAndCertsView onVerifyCert={(c) => onOpenCertVerify(c)} />;
+    if (tab === 'notifications') {
+      return <NotificationsView onNavigateTab={(next) => setTab(next)} />;
+    }
     if (activeRole === 'student') return <StudentView />;
     if (activeRole === 'teacher' || activeRole === 'assistant') return <TeacherView />;
     if (activeRole === 'school_admin' || activeRole === 'system_admin') return <AdminView />;
@@ -122,6 +141,12 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         actionVariant="contrast"
         userInitials={currentUser?.avatarInitials || 'EQ'}
         onUserClick={() => setAccountOpen(true)}
+        rightSlot={
+          <NotificationBell
+            onOpenCentre={() => setTab('notifications')}
+            onNavigate={(next) => setTab(next)}
+          />
+        }
       />
 
       <main className="mx-auto max-w-6xl px-5 pt-24 sm:px-6 sm:pt-28">
@@ -133,7 +158,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         aria-label="Mobile workspace navigation"
         className="no-print fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-[var(--tone-border)] bg-[var(--tone-paper)] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5 backdrop-blur-md md:hidden"
       >
-        {navItems.map((item) => {
+        {mobileNavItems.map((item) => {
           const Icon = item.icon;
           return (
             <button

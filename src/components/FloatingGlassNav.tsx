@@ -22,6 +22,7 @@ interface FloatingGlassNavProps {
   actionVariant?: 'accent' | 'contrast';
   userInitials?: string;
   onUserClick?: () => void;
+  rightSlot?: React.ReactNode;
 }
 
 export const FloatingGlassNav: React.FC<FloatingGlassNavProps> = ({
@@ -33,6 +34,7 @@ export const FloatingGlassNav: React.FC<FloatingGlassNavProps> = ({
   actionVariant = 'accent',
   userInitials,
   onUserClick,
+  rightSlot,
 }) => {
   const { theme, toggleTheme } = useTheme();
   const [hidden, setHidden] = useState(false);
@@ -138,6 +140,7 @@ export const FloatingGlassNav: React.FC<FloatingGlassNavProps> = ({
 
         {/* Zone 3: Utilities */}
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {rightSlot}
           <button
             type="button"
             onClick={toggleTheme}

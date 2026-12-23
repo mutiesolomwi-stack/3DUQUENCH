@@ -1,161 +1,315 @@
-import React, { useState } from 'react';
-import { Award, Download, ExternalLink, PenLine, Printer } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  Award,
+  BookOpen,
+  CalendarDays,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  FileDown,
+  FileSpreadsheet,
+  FilterX,
+  PenLine,
+  Printer,
+  RotateCcw,
+  Users,
+  Wallet,
+} from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useEduquench } from '../../store/useEduquenchStore';
-import { EffectiveStatusBadge } from '../StatusBadge';
+import { SummaryStatCard } from '../dashboard/SummaryStatCard';
 import { OverrideDialog } from '../attendance/OverrideDialog';
 import {
-  getAttendanceStatusDetails,
-  getEffectiveAttendanceStatus,
-  isCountedAsPresent,
-} from '../../lib/attendance/effectiveStatus';
-import { formatDateShort, formatKES } from '../../lib/verification';
-import type { AttendanceRecord } from '../../types/eduquench';
+  REPORT_TYPE_META,
+  buildReportDataset,
+  canRoleAccessReportType,
+  computeReportsOverviewMetrics,
+  getAuthorizedOrganizations,
+  type ReportFilterState,
+  type ReportTypeKey,
+} from '../../lib/reports/reportEngine';
+import {
+  buildReportFilename,
+  downloadSafeCsv,
+  downloadSchoolPdf,
+} from '../../lib/reports/exportUtils';
+import { getEffectiveAttendanceStatus } from '../../lib/attendance/effectiveStatus';
+import { formatDateShort, formatEAT, formatKES } from '../../lib/verification';
+import type { AttendanceRecord, AttendanceStatus } from '../../types/eduquench';
 
 interface ReportsAndCertsViewProps {
   onVerifyCert: (code: string) => void;
 }
 
-type ReportKey =
-  | 'attendance_sheet'
-  | 'student_summary'
-  | 'late_early'
-  | 'payment_vs_attendance'
-  | 'overrides'
-  | 'reconciliation';
-
-const REPORT_TABS: { key: ReportKey; label: string }[] = [
-  { key: 'attendance_sheet', label: 'Class attendance sheet' },
-  { key: 'student_summary', label: 'Student summary' },
-  { key: 'late_early', label: 'Late & early' },
-  { key: 'payment_vs_attendance', label: 'Payment vs attendance' },
-  { key: 'overrides', label: 'Overrides & exceptions' },
-  { key: 'reconciliation', label: 'Payments reconciliation' },
+const STATUS_FILTER_OPTIONS: { value: AttendanceStatus | 'all'; label: string }[] = [
+  { value: 'all', label: 'All statuses' },
+  { value: 'verified_present', label: 'Verified present' },
+  { value: 'late', label: 'Late' },
+  { value: 'left_early', label: 'Left early' },
+  { value: 'partial', label: 'Partial' },
+  { value: 'excused', label: 'Excused' },
+  { value: 'pending_review', label: 'Pending review' },
+  { value: 'absent', label: 'Absent' },
 ];
 
 export const ReportsAndCertsView: React.FC<ReportsAndCertsViewProps> = ({ onVerifyCert }) => {
   const {
     state,
     session,
+    currentUser,
     overrideAttendance,
     issueCertificate,
     revokeCertificate,
-    logExport,
+    recordReportExport,
   } = useEduquench();
-  const [activeReport, setActiveReport] = useState<ReportKey>('attendance_sheet');
-  const [exportNote, setExportNote] = useState('');
+
+  const activeRole = session?.activeRole || 'student';
+  const activeOrgId = session?.activeOrgId || 'org-1';
+
+  const authorizedOrgs = useMemo(
+    () => getAuthorizedOrganizations(state, activeRole, activeOrgId),
+    [activeOrgId, activeRole, state]
+  );
+
+  const allowedReports = useMemo(
+    () => REPORT_TYPE_META.filter((meta) => canRoleAccessReportType(activeRole, meta.key)),
+    [activeRole]
+  );
+
+  const [activeReport, setActiveReport] = useState<ReportTypeKey>('class_attendance');
+  const [filters, setFilters] = useState<ReportFilterState>({
+    orgId: authorizedOrgs[0]?.id || activeOrgId,
+    programName: 'all',
+    classId: 'all',
+    teacherId: 'all',
+    studentId: 'all',
+    dateFrom: '',
+    dateTo: '',
+    attendanceStatus: 'all',
+  });
+
+  const effectiveReportType: ReportTypeKey = canRoleAccessReportType(activeRole, activeReport)
+    ? activeReport
+    : allowedReports[0]?.key || 'class_attendance';
+
+  const [exportNotice, setExportNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [selectedStudentId, setSelectedStudentId] = useState('usr-student-1');
   const [certMsg, setCertMsg] = useState('');
   const [overrideTarget, setOverrideTarget] = useState<AttendanceRecord | null>(null);
   const [overrideNotice, setOverrideNotice] = useState('');
 
   const canIssueCert =
-    session?.activeRole === 'school_admin' ||
-    session?.activeRole === 'system_admin' ||
-    session?.activeRole === 'teacher';
-
+    activeRole === 'school_admin' ||
+    activeRole === 'system_admin' ||
+    activeRole === 'teacher';
   const canOverride = canIssueCert;
 
-  const students = state.profiles.filter((p) => p.roles.some((r) => r.role === 'student'));
-
-  const buildCsvRows = (): string[][] => {
-    if (activeReport === 'attendance_sheet') {
-      return [
-        [
-          'Student',
-          'Admission No',
-          'Minutes Present',
-          'Checks Passed',
-          'Original Computed Status',
-          'Effective Status',
-          'Override Reason',
-        ],
-        ...state.attendance.map((r) => {
-          const info = getAttendanceStatusDetails(r, state.overrides);
-          return [
-            r.studentName,
-            r.admissionNo,
-            String(r.minutesPresent),
-            `${r.checksPassed}/${r.checksSent}`,
-            info.originalStatus,
-            info.effectiveStatus,
-            info.latestReason || '',
-          ];
-        }),
-      ];
-    }
-    if (activeReport === 'reconciliation') {
-      return [
-        ['Receipt', 'Student', 'Plan', 'Amount KES', 'Commission KES', 'School Share KES', 'Status'],
-        ...state.payments.map((p) => [
-          p.mpesaReceipt,
-          p.studentName,
-          p.planType,
-          String(p.amountKES),
-          String(p.commissionKES),
-          String(p.schoolShareKES),
-          p.status,
-        ]),
-      ];
-    }
-    return [
-      [
-        'Student',
-        'Admission No',
-        'Late Min',
-        'Early Exit Min',
-        'Original Computed Status',
-        'Effective Status',
-        'Override Reason',
-      ],
-      ...state.attendance.map((r) => {
-        const info = getAttendanceStatusDetails(r, state.overrides);
-        return [
-          r.studentName,
-          r.admissionNo,
-          String(r.lateMinutes),
-          String(r.leftEarlyMinutes),
-          info.originalStatus,
-          info.effectiveStatus,
-          info.latestReason || '',
-        ];
+  const overview = useMemo(
+    () =>
+      computeReportsOverviewMetrics({
+        state,
+        currentUser,
+        activeRole,
+        filters,
       }),
-    ];
+    [activeRole, currentUser, filters, state]
+  );
+
+  const dataset = useMemo(
+    () =>
+      buildReportDataset({
+        reportType: effectiveReportType,
+        state,
+        currentUser,
+        activeRole,
+        filters,
+      }),
+    [activeRole, currentUser, effectiveReportType, filters, state]
+  );
+
+  const uniquePrograms = useMemo(
+    () => Array.from(new Set(overview.authorizedClasses.map((c) => c.programName))).filter(Boolean),
+    [overview.authorizedClasses]
+  );
+
+  const teachers = useMemo(
+    () =>
+      state.profiles.filter((p) =>
+        p.roles.some((r) => r.role === 'teacher' && (r.orgId === filters.orgId || activeRole === 'system_admin'))
+      ),
+    [activeRole, filters.orgId, state.profiles]
+  );
+
+  const visibleStudents = useMemo(
+    () => state.profiles.filter((p) => overview.authorizedStudentIds.has(p.id)),
+    [overview.authorizedStudentIds, state.profiles]
+  );
+
+  const allStudentsForCert = useMemo(
+    () => state.profiles.filter((p) => p.roles.some((r) => r.role === 'student')),
+    [state.profiles]
+  );
+
+  const selectedOrg =
+    state.organizations.find((o) => o.id === filters.orgId) || state.organizations[0];
+
+  const handleResetFilters = () => {
+    setFilters({
+      orgId: authorizedOrgs[0]?.id || activeOrgId,
+      programName: 'all',
+      classId: 'all',
+      teacherId: 'all',
+      studentId: 'all',
+      dateFrom: '',
+      dateTo: '',
+      attendanceStatus: 'all',
+    });
   };
 
-  const handleExportCsv = () => {
-    const rows = buildCsvRows();
-    const csv = rows
-      .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
-      .join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `eduquench-${activeReport}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    logExport(activeReport, 'CSV');
-    setExportNote('CSV downloaded and recorded in the audit log.');
-    window.setTimeout(() => setExportNote(''), 3500);
+  const hasActiveFilters =
+    filters.programName !== 'all' ||
+    filters.classId !== 'all' ||
+    filters.teacherId !== 'all' ||
+    filters.studentId !== 'all' ||
+    Boolean(filters.dateFrom) ||
+    Boolean(filters.dateTo) ||
+    filters.attendanceStatus !== 'all';
+
+  const handleExportCsv = async () => {
+    if (!dataset.canExport) {
+      setExportNotice({
+        ok: false,
+        text: 'Your role does not have permission to export this financial report.',
+      });
+      return;
+    }
+    const filename = buildReportFilename(dataset.title, 'csv');
+    downloadSafeCsv({
+      filename,
+      headers: dataset.headers,
+      rows: dataset.rows,
+    });
+    const cls =
+      filters.classId !== 'all'
+        ? state.classes.find((c) => c.id === filters.classId)
+        : undefined;
+    await recordReportExport({
+      reportType: dataset.type,
+      reportName: dataset.title,
+      format: 'CSV',
+      classId: cls?.id,
+      classTitle: cls?.title,
+      programName: filters.programName !== 'all' ? filters.programName : undefined,
+      periodLabel: dataset.periodLabel,
+      rowCount: dataset.rows.length,
+      filename,
+    });
+    setExportNotice({
+      ok: true,
+      text: `Downloaded ${filename} (${dataset.rows.length} rows) and logged to audit trail.`,
+    });
+    window.setTimeout(() => setExportNotice(null), 5000);
   };
 
-  const handlePrintPdf = () => {
-    logExport(activeReport, 'PDF');
+  const handleDownloadPdf = async () => {
+    if (!dataset.canExport) {
+      setExportNotice({
+        ok: false,
+        text: 'Your role does not have permission to download this financial report.',
+      });
+      return;
+    }
+    const filename = buildReportFilename(dataset.title, 'pdf');
+    downloadSchoolPdf({
+      filename,
+      institutionName: selectedOrg?.name || 'Eduquench School',
+      institutionCounty: selectedOrg?.county,
+      reportTitle: dataset.title,
+      subtitle: dataset.subtitle,
+      periodLabel: dataset.periodLabel,
+      generatedBy: currentUser?.fullName || 'Staff Member',
+      generatedByRole: activeRole,
+      metaPairs: dataset.metaPairs,
+      headers: dataset.headers,
+      rows: dataset.rows,
+      emptyMessage: dataset.emptyMessage,
+    });
+    const cls =
+      filters.classId !== 'all'
+        ? state.classes.find((c) => c.id === filters.classId)
+        : undefined;
+    await recordReportExport({
+      reportType: dataset.type,
+      reportName: dataset.title,
+      format: 'PDF',
+      classId: cls?.id,
+      classTitle: cls?.title,
+      programName: filters.programName !== 'all' ? filters.programName : undefined,
+      periodLabel: dataset.periodLabel,
+      rowCount: dataset.rows.length,
+      filename,
+    });
+    setExportNotice({
+      ok: true,
+      text: `Downloaded branded A4 PDF ${filename} and logged to audit trail.`,
+    });
+    window.setTimeout(() => setExportNotice(null), 5000);
+  };
+
+  const handlePrint = () => {
     window.print();
   };
 
   const handleIssue = () => {
-    const res = issueCertificate(selectedStudentId, 'cls-math-9e');
+    const targetClassId =
+      filters.classId !== 'all'
+        ? filters.classId
+        : overview.authorizedClasses[0]?.id || 'cls-math-9e';
+    const res = issueCertificate(selectedStudentId, targetClassId);
     setCertMsg(res.message);
   };
 
+  const exportHistory = useMemo(
+    () =>
+      (state.reportExports || []).filter(
+        (exp) => activeRole === 'system_admin' || exp.orgId === activeOrgId
+      ),
+    [activeOrgId, activeRole, state.reportExports]
+  );
+
+  // Lookup attendance records by row index when viewing class_attendance for Override button
+  const scopedAttendanceForOverride = useMemo(() => {
+    if (effectiveReportType !== 'class_attendance') return [];
+    const classIds = new Set(overview.filteredClasses.map((c) => c.id));
+    const sessionMap = new Map(state.sessions.map((s) => [s.id, s]));
+    return state.attendance.filter((r) => {
+      if (!classIds.has(r.classId)) return false;
+      if (!overview.authorizedStudentIds.has(r.studentId)) return false;
+      if (filters.studentId !== 'all' && r.studentId !== filters.studentId) return false;
+      const ses = sessionMap.get(r.sessionId);
+      if (ses) {
+        const ts = new Date(ses.startsAt).getTime();
+        if (filters.dateFrom && ts < new Date(`${filters.dateFrom}T00:00:00+03:00`).getTime()) {
+          return false;
+        }
+        if (filters.dateTo && ts > new Date(`${filters.dateTo}T23:59:59+03:00`).getTime()) {
+          return false;
+        }
+      }
+      const eff = getEffectiveAttendanceStatus(r, state.overrides);
+      if (filters.attendanceStatus !== 'all' && eff !== filters.attendanceStatus) return false;
+      return true;
+    });
+  }, [effectiveReportType, filters, overview.authorizedStudentIds, overview.filteredClasses, state.attendance, state.overrides, state.sessions]);
+
   return (
     <div className="space-y-8">
+      {/* Header + Export Actions */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-[13px] font-medium text-[var(--tone-ink-subtle)]">
-            Every export is written to the immutable audit log
+            Daraja-verified data · Formula-safe CSV &amp; A4 PDF exports · Logged to audit trail
           </p>
           <h1 className="font-greeting mt-1 text-[38px] leading-tight text-[var(--tone-ink)] sm:text-[44px]">
             Reports &amp; certificates
@@ -166,195 +320,415 @@ export const ReportsAndCertsView: React.FC<ReportsAndCertsViewProps> = ({ onVeri
           <button
             type="button"
             onClick={handleExportCsv}
-            className="inline-flex h-10 items-center gap-2 rounded-full bg-[var(--tone-accent)] px-5 text-[13px] font-medium text-white"
+            disabled={!dataset.canExport}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-[var(--tone-accent)] px-5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--tone-accent-hover)] disabled:opacity-50"
           >
             <Download className="h-4 w-4" strokeWidth={1.8} />
             <span>Export CSV</span>
           </button>
           <button
             type="button"
-            onClick={handlePrintPdf}
-            className="inline-flex h-10 items-center gap-2 rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper)] px-5 text-[13px] font-medium text-[var(--tone-ink)]"
+            onClick={handleDownloadPdf}
+            disabled={!dataset.canExport}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-[var(--tone-pill-bg)] px-5 text-[13px] font-medium text-[var(--tone-pill-ink)] transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            <FileDown className="h-4 w-4" strokeWidth={1.8} />
+            <span>Download PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={handlePrint}
+            aria-label="Print current report"
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper)] px-4 text-[13px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)]"
           >
             <Printer className="h-4 w-4" strokeWidth={1.7} />
-            <span>Print PDF</span>
+            <span className="hidden sm:inline">Print</span>
           </button>
         </div>
       </div>
 
-      {exportNote && (
-        <p className="text-[13px] font-medium text-[var(--tone-success)]">{exportNote}</p>
+      {exportNotice && (
+        <div
+          className={`flex items-center gap-2 rounded-xl border px-4 py-2.5 text-[13px] font-medium ${
+            exportNotice.ok
+              ? 'border-[var(--tone-success)]/30 bg-[var(--tone-success)]/5 text-[var(--tone-success)]'
+              : 'border-[var(--tone-danger)]/30 bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
+          }`}
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <span>{exportNotice.text}</span>
+        </div>
       )}
+
+      {/* Overview KPI Cards */}
+      <section aria-label="Reports overview metrics" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <SummaryStatCard
+          label="Students"
+          value={overview.totalStudents}
+          icon={Users}
+          tone="accent"
+        />
+        <SummaryStatCard
+          label="Classes"
+          value={overview.totalClasses}
+          icon={BookOpen}
+        />
+        <SummaryStatCard
+          label="Sessions"
+          value={overview.totalSessions}
+          icon={CalendarDays}
+        />
+        <SummaryStatCard
+          label="Attendance"
+          value={`${overview.overallAttendancePct}%`}
+          icon={CheckCircle2}
+          tone={overview.overallAttendancePct >= 75 ? 'success' : 'warning'}
+        />
+        <SummaryStatCard
+          label="Below 75%"
+          value={overview.lowAttendanceStudents}
+          icon={AlertCircle}
+          tone={overview.lowAttendanceStudents > 0 ? 'warning' : 'success'}
+        />
+        {overview.canViewFinancials && (
+          <SummaryStatCard
+            label="Verified paid"
+            value={formatKES(overview.totalConfirmedKES)}
+            hint="Daraja only"
+            icon={Wallet}
+            tone="accent"
+          />
+        )}
+      </section>
+
+      {/* Filters Panel */}
+      <section className="no-print tone-paper p-4 sm:p-5">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <p className="text-[13px] font-semibold text-[var(--tone-ink)]">Filter report data</p>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--tone-accent)] hover:underline"
+            >
+              <FilterX className="h-3.5 w-3.5" />
+              <span>Clear filters</span>
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="block">
+            <span className="mb-1 block text-[11.5px] font-medium text-[var(--tone-ink-subtle)]">
+              Institution
+            </span>
+            <select
+              value={filters.orgId}
+              onChange={(e) =>
+                setFilters((prev) => ({
+                  ...prev,
+                  orgId: e.target.value,
+                  programName: 'all',
+                  classId: 'all',
+                }))
+              }
+              className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3 text-[13px] text-[var(--tone-ink)]"
+            >
+              {authorizedOrgs.map((org) => (
+                <option key={org.id} value={org.id}>
+                  {org.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-[11.5px] font-medium text-[var(--tone-ink-subtle)]">
+              Programme
+            </span>
+            <select
+              value={filters.programName}
+              onChange={(e) =>
+                setFilters((prev) => ({ ...prev, programName: e.target.value, classId: 'all' }))
+              }
+              className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3 text-[13px] text-[var(--tone-ink)]"
+            >
+              <option value="all">All programmes</option>
+              {uniquePrograms.map((prog) => (
+                <option key={prog} value={prog}>
+                  {prog}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-[11.5px] font-medium text-[var(--tone-ink-subtle)]">
+              Class / Cohort
+            </span>
+            <select
+              value={filters.classId}
+              onChange={(e) => setFilters((prev) => ({ ...prev, classId: e.target.value }))}
+              className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3 text-[13px] text-[var(--tone-ink)]"
+            >
+              <option value="all">All authorized classes</option>
+              {overview.authorizedClasses.map((cls) => (
+                <option key={cls.id} value={cls.id}>
+                  {cls.title}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-[11.5px] font-medium text-[var(--tone-ink-subtle)]">
+              Teacher
+            </span>
+            <select
+              value={filters.teacherId}
+              onChange={(e) => setFilters((prev) => ({ ...prev, teacherId: e.target.value }))}
+              className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3 text-[13px] text-[var(--tone-ink)]"
+            >
+              <option value="all">All teachers</option>
+              {teachers.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.fullName}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-[11.5px] font-medium text-[var(--tone-ink-subtle)]">
+              Student
+            </span>
+            <select
+              value={filters.studentId}
+              onChange={(e) => setFilters((prev) => ({ ...prev, studentId: e.target.value }))}
+              className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3 text-[13px] text-[var(--tone-ink)]"
+            >
+              <option value="all">All learners</option>
+              {visibleStudents.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.fullName} {st.admissionNo ? `(${st.admissionNo})` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-[11.5px] font-medium text-[var(--tone-ink-subtle)]">
+              Attendance status
+            </span>
+            <select
+              value={filters.attendanceStatus}
+              onChange={(e) =>
+                setFilters((prev) => ({
+                  ...prev,
+                  attendanceStatus: e.target.value as ReportFilterState['attendanceStatus'],
+                }))
+              }
+              className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3 text-[13px] text-[var(--tone-ink)]"
+            >
+              {STATUS_FILTER_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-[11.5px] font-medium text-[var(--tone-ink-subtle)]">
+              Date from (EAT)
+            </span>
+            <input
+              type="date"
+              value={filters.dateFrom}
+              onChange={(e) => setFilters((prev) => ({ ...prev, dateFrom: e.target.value }))}
+              className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3 text-[13px] text-[var(--tone-ink)]"
+            />
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-[11.5px] font-medium text-[var(--tone-ink-subtle)]">
+              Date to (EAT)
+            </span>
+            <input
+              type="date"
+              value={filters.dateTo}
+              onChange={(e) => setFilters((prev) => ({ ...prev, dateTo: e.target.value }))}
+              className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3 text-[13px] text-[var(--tone-ink)]"
+            />
+          </label>
+        </div>
+      </section>
 
       {/* Report Selector Tabs */}
       <div className="no-print flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-        {REPORT_TABS.map((tab) => (
+        {allowedReports.map((meta) => (
           <button
-            key={tab.key}
+            key={meta.key}
             type="button"
-            onClick={() => setActiveReport(tab.key)}
-            className={`shrink-0 rounded-full px-4 py-2 text-[13px] font-medium whitespace-nowrap transition-colors ${
-              activeReport === tab.key
+            onClick={() => setActiveReport(meta.key)}
+            className={`min-h-[40px] shrink-0 rounded-full px-4 text-[13px] font-medium whitespace-nowrap transition-colors ${
+              effectiveReportType === meta.key
                 ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
-                : 'border border-[var(--tone-border)] bg-[var(--tone-paper)] text-[var(--tone-ink-muted)]'
+                : 'border border-[var(--tone-border)] bg-[var(--tone-paper)] text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]'
             }`}
           >
-            {tab.label}
+            {meta.label}
           </button>
         ))}
       </div>
 
-      {/* Report Table */}
+      {/* Report Data Table */}
       <section className="tone-paper overflow-hidden">
-        <div className="border-b border-[var(--tone-border)] px-5 py-4 sm:px-6">
-          <h2 className="text-[16px] font-semibold text-[var(--tone-ink)]">
-            {REPORT_TABS.find((t) => t.key === activeReport)?.label}
-          </h2>
+        <div className="flex flex-col gap-2 border-b border-[var(--tone-border)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <div>
+            <h2 className="text-[16.5px] font-semibold text-[var(--tone-ink)]">
+              {dataset.title}
+            </h2>
+            <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
+              {dataset.subtitle} · {dataset.periodLabel}
+            </p>
+          </div>
+          <span className="tabular-nums text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+            {dataset.rows.length} row{dataset.rows.length === 1 ? '' : 's'}
+          </span>
         </div>
+
         {overrideNotice && (
           <div className="border-b border-[var(--tone-border)] bg-[var(--tone-success)]/5 px-5 py-2.5 text-[12.5px] font-medium text-[var(--tone-success)] sm:px-6">
             {overrideNotice}
           </div>
         )}
+
         <div className="overflow-x-auto">
-          {(activeReport === 'attendance_sheet' || activeReport === 'late_early' || activeReport === 'overrides') && (
-            <table className="w-full min-w-[760px] text-left text-[13.5px]">
-              <thead className="border-b border-[var(--tone-border)] text-[12px] font-medium text-[var(--tone-ink-subtle)]">
+          {dataset.rows.length === 0 ? (
+            <div className="px-6 py-12 text-center">
+              <FileSpreadsheet className="mx-auto h-6 w-6 text-[var(--tone-ink-subtle)]" strokeWidth={1.5} />
+              <p className="mt-2.5 text-[14.5px] font-semibold text-[var(--tone-ink)]">
+                No matching records
+              </p>
+              <p className="mt-1 text-[13px] text-[var(--tone-ink-subtle)]">
+                {dataset.emptyMessage}
+              </p>
+            </div>
+          ) : (
+            <table className="w-full min-w-[760px] text-left text-[13px]">
+              <thead className="border-b border-[var(--tone-border)] text-[11.5px] font-semibold uppercase tracking-[0.02em] text-[var(--tone-ink-subtle)]">
                 <tr>
-                  <th className="px-5 py-3">Learner</th>
-                  <th className="px-4 py-3">Time present</th>
-                  <th className="px-4 py-3">Late / Early</th>
-                  <th className="px-4 py-3">Effective status</th>
-                  <th className="px-4 py-3">Note / Reason</th>
-                  {canOverride && <th className="no-print px-5 py-3 text-right">Action</th>}
+                  {dataset.headers.map((header) => (
+                    <th key={header} className="whitespace-nowrap px-4 py-3 first:pl-5 last:pr-5">
+                      {header}
+                    </th>
+                  ))}
+                  {canOverride && effectiveReportType === 'class_attendance' && (
+                    <th className="no-print px-5 py-3 text-right">Override</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--tone-border)]">
-                {state.attendance
-                  .filter((r) => {
-                    const info = getAttendanceStatusDetails(r, state.overrides);
-                    if (activeReport === 'overrides') return info.isOverridden;
-                    if (activeReport === 'late_early') {
-                      return r.lateMinutes > 0 || r.leftEarlyMinutes > 0;
-                    }
-                    return true;
-                  })
-                  .map((r) => {
-                    const info = getAttendanceStatusDetails(r, state.overrides);
-                    return (
-                      <tr key={r.id} className="hover:bg-[var(--tone-paper-muted)]/35">
-                        <td className="px-5 py-3.5 font-medium text-[var(--tone-ink)]">
-                          {r.studentName}{' '}
-                          <span className="font-mono-code block text-[11.5px] font-normal text-[var(--tone-ink-subtle)]">
-                            {r.admissionNo}
-                          </span>
+                {dataset.rows.map((row, rowIdx) => {
+                  const rawRecord =
+                    canOverride && effectiveReportType === 'class_attendance'
+                      ? scopedAttendanceForOverride[rowIdx]
+                      : undefined;
+                  return (
+                    <tr key={`row-${rowIdx}`} className="hover:bg-[var(--tone-paper-muted)]/35">
+                      {row.map((cell, cellIdx) => (
+                        <td
+                          key={`cell-${rowIdx}-${cellIdx}`}
+                          className="tabular-nums px-4 py-3 text-[var(--tone-ink-muted)] first:pl-5 first:font-medium first:text-[var(--tone-ink)] last:pr-5"
+                        >
+                          {cell}
                         </td>
-                        <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
-                          {r.minutesPresent} min
-                        </td>
-                        <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
-                          +{r.lateMinutes}m / -{r.leftEarlyMinutes}m
-                        </td>
-                        <td className="px-4 py-3.5">
-                          <EffectiveStatusBadge
-                            effectiveStatus={info.effectiveStatus}
-                            originalStatus={info.originalStatus}
-                            isOverridden={info.isOverridden}
-                            overrideReason={info.latestReason}
-                            compact
-                          />
-                        </td>
-                        <td className="px-4 py-3.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
-                          {info.latestReason ? (
-                            <>
-                              <span>{info.latestReason}</span>
-                              {info.latestByName && (
-                                <span className="block text-[11px] opacity-80">
-                                  By {info.latestByName}
-                                </span>
-                              )}
-                            </>
-                          ) : (
-                            `Checks ${r.checksPassed}/${r.checksSent}`
-                          )}
-                        </td>
-                        {canOverride && (
-                          <td className="no-print px-5 py-3.5 text-right">
+                      ))}
+                      {canOverride && effectiveReportType === 'class_attendance' && (
+                        <td className="no-print px-5 py-3 text-right">
+                          {rawRecord && (
                             <button
                               type="button"
-                              onClick={() => setOverrideTarget(r)}
-                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[var(--tone-border)] px-3.5 text-[12px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)]"
+                              onClick={() => setOverrideTarget(rawRecord)}
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-[var(--tone-border)] px-3 text-[12px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)]"
                             >
                               <PenLine className="h-3 w-3" strokeWidth={1.7} />
                               <span>Override</span>
                             </button>
-                          </td>
-                        )}
-                      </tr>
-                    );
-                  })}
-              </tbody>
-            </table>
-          )}
-
-          {activeReport === 'student_summary' && (
-            <table className="w-full min-w-[600px] text-left text-[13.5px]">
-              <thead className="border-b border-[var(--tone-border)] text-[12px] font-medium text-[var(--tone-ink-subtle)]">
-                <tr>
-                  <th className="px-5 py-3">Learner</th>
-                  <th className="px-4 py-3">Sessions recorded</th>
-                  <th className="px-4 py-3">Verified / Excused</th>
-                  <th className="px-5 py-3 text-right">Attendance %</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--tone-border)]">
-                {students.map((st) => {
-                  const recs = state.attendance.filter((r) => r.studentId === st.id);
-                  const ver = recs.filter((r) =>
-                    isCountedAsPresent(getEffectiveAttendanceStatus(r, state.overrides))
-                  ).length;
-                  const pct = recs.length ? Math.round((ver / recs.length) * 100) : 0;
-                  return (
-                    <tr key={st.id}>
-                      <td className="px-5 py-3.5 font-medium text-[var(--tone-ink)]">{st.fullName}</td>
-                      <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">{recs.length}</td>
-                      <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">{ver}</td>
-                      <td className="tabular-nums px-5 py-3.5 text-right font-semibold text-[var(--tone-ink)]">
-                        {pct}%
-                      </td>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           )}
+        </div>
+      </section>
 
-          {(activeReport === 'payment_vs_attendance' || activeReport === 'reconciliation') && (
-            <table className="w-full min-w-[680px] text-left text-[13.5px]">
-              <thead className="border-b border-[var(--tone-border)] text-[12px] font-medium text-[var(--tone-ink-subtle)]">
+      {/* Generated Export History */}
+      <section className="no-print tone-paper overflow-hidden">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border)] px-5 py-4 sm:px-6">
+          <div>
+            <h2 className="flex items-center gap-2 text-[16px] font-semibold text-[var(--tone-ink)]">
+              <RotateCcw className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.8} />
+              <span>Export history</span>
+            </h2>
+            <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
+              Every CSV and PDF download is permanently tracked for accountability.
+            </p>
+          </div>
+          <span className="tabular-nums text-[12px] text-[var(--tone-ink-subtle)]">
+            {exportHistory.length} export{exportHistory.length === 1 ? '' : 's'}
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          {exportHistory.length === 0 ? (
+            <p className="px-6 py-8 text-center text-[13px] text-[var(--tone-ink-subtle)]">
+              No exports generated in this session yet. Click Export CSV or Download PDF above to
+              record your first export.
+            </p>
+          ) : (
+            <table className="w-full min-w-[680px] text-left text-[13px]">
+              <thead className="border-b border-[var(--tone-border)] text-[11.5px] text-[var(--tone-ink-subtle)]">
                 <tr>
-                  <th className="px-5 py-3">Receipt</th>
-                  <th className="px-4 py-3">Student</th>
-                  <th className="px-4 py-3">Amount</th>
-                  <th className="px-4 py-3">Commission / School</th>
-                  <th className="px-5 py-3">Status</th>
+                  <th className="px-5 py-3">Report name</th>
+                  <th className="px-4 py-3">Period / Scope</th>
+                  <th className="px-4 py-3">Generated by</th>
+                  <th className="px-4 py-3">Date (EAT)</th>
+                  <th className="px-4 py-3">Format</th>
+                  <th className="px-5 py-3 text-right">Rows</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--tone-border)]">
-                {state.payments.map((p) => (
-                  <tr key={p.id}>
-                    <td className="font-mono-code px-5 py-3.5 text-[12.5px] text-[var(--tone-accent)]">
-                      {p.mpesaReceipt}
+                {exportHistory.map((exp) => (
+                  <tr key={exp.id}>
+                    <td className="px-5 py-3 font-medium text-[var(--tone-ink)]">
+                      {exp.reportName}
+                      <span className="font-mono-code block text-[11px] font-normal text-[var(--tone-ink-subtle)]">
+                        {exp.filename}
+                      </span>
                     </td>
-                    <td className="px-4 py-3.5 font-medium text-[var(--tone-ink)]">{p.studentName}</td>
-                    <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink)]">
-                      {formatKES(p.amountKES)}
+                    <td className="px-4 py-3 text-[var(--tone-ink-muted)]">
+                      {exp.classTitle || exp.programName || 'All authorized'}
+                      <span className="block text-[11.5px] text-[var(--tone-ink-subtle)]">
+                        {exp.periodLabel || 'All dates'}
+                      </span>
                     </td>
-                    <td className="tabular-nums px-4 py-3.5 text-[12.5px] text-[var(--tone-ink-muted)]">
-                      {formatKES(p.commissionKES)} / {formatKES(p.schoolShareKES)}
+                    <td className="px-4 py-3 text-[var(--tone-ink-muted)]">
+                      {exp.generatedByName}
                     </td>
-                    <td className="px-5 py-3.5 capitalize text-[12.5px] text-[var(--tone-ink-muted)]">
-                      {p.status.replace(/_/g, ' ')}
+                    <td className="tabular-nums px-4 py-3 text-[var(--tone-ink-subtle)]">
+                      {formatDateShort(exp.createdAt)} · {formatEAT(exp.createdAt)}
+                    </td>
+                    <td className="px-4 py-3 font-semibold text-[var(--tone-accent)]">
+                      {exp.format}
+                    </td>
+                    <td className="tabular-nums px-5 py-3 text-right text-[var(--tone-ink-muted)]">
+                      {exp.rowCount}
                     </td>
                   </tr>
                 ))}
@@ -364,7 +738,7 @@ export const ReportsAndCertsView: React.FC<ReportsAndCertsViewProps> = ({ onVeri
         </div>
       </section>
 
-      {/* Certificates Section */}
+      {/* Certificates Section (Preserved) */}
       <section className="space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -377,13 +751,13 @@ export const ReportsAndCertsView: React.FC<ReportsAndCertsViewProps> = ({ onVeri
             </p>
           </div>
           {canIssueCert && (
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <select
                 value={selectedStudentId}
                 onChange={(e) => setSelectedStudentId(e.target.value)}
                 className="h-10 rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3.5 text-[13px] text-[var(--tone-ink)]"
               >
-                {students.map((st) => (
+                {allStudentsForCert.map((st) => (
                   <option key={st.id} value={st.id}>
                     {st.fullName}
                   </option>

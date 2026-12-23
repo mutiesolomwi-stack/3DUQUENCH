@@ -375,12 +375,82 @@ export interface AuditLogEntry {
 
 export interface NotificationItem {
   id: string;
+  orgId?: string;
   userId: string;
   title: string;
   body: string;
   channel: 'in_app' | 'push' | 'sms' | 'email' | 'whatsapp';
+  category?: 'payments' | 'classes' | 'attendance' | 'general' | 'security';
+  eventType?: string;
+  actionLabel?: string;
+  actionTarget?: 'dashboard' | 'reports' | 'chat' | 'notifications';
+  classId?: string;
+  sessionId?: string;
+  paymentId?: string;
+  idempotencyKey?: string;
   critical: boolean;
   read: boolean;
+  readAt?: string;
+  createdAt: string;
+}
+
+export interface ReportExportRecord {
+  id: string;
+  orgId: string;
+  reportType: string;
+  reportName: string;
+  classId?: string;
+  classTitle?: string;
+  programName?: string;
+  periodLabel?: string;
+  format: 'CSV' | 'PDF';
+  rowCount: number;
+  filename: string;
+  generatedBy: string;
+  generatedByName: string;
+  generatedByRole: UserRole;
+  createdAt: string;
+}
+
+export interface NotificationPreferences {
+  inAppEnabled: boolean;
+  emailEnabled: boolean;
+  smsEnabled: boolean;
+  whatsappEnabled: boolean;
+  pushEnabled: boolean;
+  classReminders: boolean;
+  paymentUpdates: boolean;
+  attendanceUpdates: boolean;
+  generalAnnouncements: boolean;
+}
+
+export interface NotificationDeliveryLog {
+  id: string;
+  orgId?: string;
+  notificationId?: string;
+  userId?: string;
+  recipientEmail?: string;
+  channel: 'in_app' | 'email' | 'sms' | 'whatsapp' | 'push';
+  provider: string;
+  status: 'queued' | 'sent' | 'delivered' | 'failed' | 'not_configured';
+  subject?: string;
+  providerMessageId?: string;
+  errorMessage?: string;
+  createdAt: string;
+}
+
+export interface NotificationSchedule {
+  id: string;
+  orgId: string;
+  classId: string;
+  sessionId: string;
+  sessionTitle: string;
+  offsetMinutes: number;
+  scheduledFor: string;
+  includeEmail: boolean;
+  status: 'scheduled' | 'sent' | 'cancelled' | 'skipped';
+  idempotencyKey: string;
+  createdByName: string;
   createdAt: string;
 }
 
@@ -403,5 +473,9 @@ export interface AppState {
   certificates: CertificateRecord[];
   auditLog: AuditLogEntry[];
   notifications: NotificationItem[];
+  reportExports: ReportExportRecord[];
+  notificationPreferences: Record<string, NotificationPreferences>;
+  notificationDeliveryLogs: NotificationDeliveryLog[];
+  notificationSchedules: NotificationSchedule[];
   lastUpdatedAt: string;
 }
