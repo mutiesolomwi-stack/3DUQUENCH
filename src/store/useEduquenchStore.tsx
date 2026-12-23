@@ -2,12 +2,23 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { INITIAL_STATE } from '../data/seed';
 import {
   computeAttendanceStatus,
-  deriveRotatingCode,
   extractMpesaReceipt,
   generateToken,
-  getRotationRound,
   sha256Hex,
 } from '../lib/verification';
+import {
+  CODE_RATE_LIMIT_MAX,
+  CODE_RATE_LIMIT_WINDOW_MS,
+  deriveLiveCode,
+  getBrowserDeviceId,
+  getCodeRound,
+} from '../lib/attendance/codeEngine';
+import { broadcastLiveSessionEvent } from '../lib/attendance/liveChannel';
+import {
+  answerChallengeSchema,
+  createChallengeSchema,
+  submitCodeSchema,
+} from '../lib/schemas/attendance';
 import { eatDateTimeToIso, generateSessionSlots } from '../lib/eatTime';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type {
@@ -23,6 +34,8 @@ import {
 } from '../lib/schemas/invitations';
 import type {
   AppState,
+  AttendanceEvent,
+  AttendanceEventType,
   AttendanceRule,
   AttendanceStatus,
   ChatMessage,
@@ -95,9 +108,27 @@ interface EduquenchContextValue {
   signOut: () => void;
   switchRole: (role: UserRole) => void;
   toggleSessionWindow: (sessionId: string, open: boolean) => void;
-  dispatchRandomChallenge: (sessionId: string, prompt: string, type: 'tap' | 'question' | 'optional_selfie') => void;
+  getLiveSessionCode: (sessionId: string) => Promise<{
+    ok: boolean;
+    windowOpen: boolean;
+    code?: string;
+    round: number;
+    secondsRemaining: number;
+    progressPct: number;
+    roundSubmissions: number;
+  }>;
+  dispatchRandomChallenge: (
+    sessionId: string,
+    prompt: string,
+    type: 'tap' | 'question' | 'optional_selfie',
+    options?: { correctAnswer?: string; durationSeconds?: number }
+  ) => Promise<ActionResult>;
   submitRotatingCode: (sessionId: string, code: string) => Promise<ActionResult>;
-  answerChallenge: (challengeId: string, selfieConsent?: boolean) => ActionResult;
+  answerChallenge: (
+    challengeId: string,
+    options?: { answerText?: string; selfieConsent?: boolean }
+  ) => Promise<ActionResult>;
+  markChallengeMissed: (challengeId: string) => void;
   recordStudentJoin: (sessionId: string) => ActionResult;
   submitConnectionClaim: (sessionId: string, note: string) => void;
   requestDeviceChange: (classId: string, newDevice: string, reason: string) => void;
@@ -193,6 +224,9 @@ function loadState(): AppState {
           classes: normalizedClasses,
           enrollments: normalizedEnrollments,
           invitationLinks: normalizedLinks,
+          attendanceEvents: Array.isArray(parsed.attendanceEvents)
+            ? parsed.attendanceEvents
+            : INITIAL_STATE.attendanceEvents,
         };
       }
     }
@@ -395,9 +429,18 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const target =
         state.profiles.find((p) => p.roles.some((r) => r.role === role)) ?? state.profiles[0];
       const orgId = target.roles.find((r) => r.role === role)?.orgId ?? state.organizations[0].id;
+      const browserDeviceId = getBrowserDeviceId();
       setSession({ userId: target.id, activeRole: role, activeOrgId: orgId });
       setState((prev) => ({
         ...prev,
+        profiles:
+          role === 'student'
+            ? prev.profiles.map((p) =>
+                p.id === target.id && (!p.deviceId || p.deviceId === 'dev-a14-1042')
+                  ? { ...p, deviceId: browserDeviceId }
+                  : p
+              )
+            : prev.profiles,
         lastUpdatedAt: new Date().toISOString(),
         auditLog: appendAudit(prev, {
           orgId,
@@ -631,8 +674,22 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [currentUser, session, signInAsDemo]
   );
 
+  const appendAttendanceEvent = (
+    prevState: AppState,
+    event: Omit<AttendanceEvent, 'id' | 'createdAt'> & { createdAt?: string }
+  ): AttendanceEvent[] => {
+    const newEvt: AttendanceEvent = {
+      id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: event.createdAt || new Date().toISOString(),
+      ...event,
+    };
+    return [newEvt, ...(prevState.attendanceEvents || [])].slice(0, 300);
+  };
+
   const toggleSessionWindow = useCallback(
     (sessionId: string, open: boolean) => {
+      const nowIso = new Date().toISOString();
+      const targetSes = state.sessions.find((s) => s.id === sessionId);
       setState((prev) => {
         const ses = prev.sessions.find((s) => s.id === sessionId);
         if (!ses) return prev;
@@ -643,7 +700,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 ...s,
                 status: open ? ('live' as const) : ('closed' as const),
                 windowOpen: open,
-                windowOpenedAt: open ? new Date().toISOString() : s.windowOpenedAt,
+                windowOpenedAt: open ? nowIso : s.windowOpenedAt,
               }
             : s
         );
@@ -670,10 +727,23 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               return { ...rec, computedStatus: computed, status: computed };
             })
           : prev.attendance;
+        const eventType: AttendanceEventType = open ? 'window_opened' : 'window_closed';
         return {
           ...prev,
           sessions: updatedSessions,
           attendance: updatedAttendance,
+          attendanceEvents: appendAttendanceEvent(prev, {
+            orgId: cls?.orgId || 'org-1',
+            classId: ses.classId,
+            sessionId: ses.id,
+            studentName: currentUser?.fullName || 'Teacher',
+            eventType,
+            success: true,
+            reason: open
+              ? 'Attendance window opened; rotating 6-digit code active.'
+              : 'Attendance window closed; statuses recalculated from evidence.',
+            createdAt: nowIso,
+          }),
           auditLog: appendAudit(prev, {
             orgId: cls?.orgId || 'org-1',
             actorName: currentUser?.fullName || 'Teacher',
@@ -683,18 +753,137 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             oldValue: ses.windowOpen ? 'open' : 'closed',
             newValue: open ? 'open' : 'closed',
           }),
-          lastUpdatedAt: new Date().toISOString(),
+          lastUpdatedAt: nowIso,
         };
       });
+      if (targetSes) {
+        broadcastLiveSessionEvent({
+          type: 'window:updated',
+          sessionId,
+          eventId: `win-${Date.now()}`,
+          at: nowIso,
+          data: { open },
+        });
+      }
     },
-    [currentUser, session]
+    [currentUser, session, state.sessions]
+  );
+
+  const getLiveSessionCode = useCallback(
+    async (sessionId: string) => {
+      const roundInfo = getCodeRound();
+      const ses = state.sessions.find((s) => s.id === sessionId);
+      if (!ses) {
+        return {
+          ok: false,
+          windowOpen: false,
+          ...roundInfo,
+          roundSubmissions: 0,
+        };
+      }
+
+      // Use server-side Postgres RPC when Supabase is connected and migration applied
+      if (supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(sessionId)) {
+        const { data, error } = await supabase.rpc('get_live_session_code', {
+          p_session_id: sessionId,
+        });
+        if (!error && data && typeof data === 'object') {
+          const payload = data as {
+            ok?: boolean;
+            window_open?: boolean;
+            code?: string;
+            round?: number;
+            seconds_remaining?: number;
+            round_submissions?: number;
+          };
+          if (payload.ok) {
+            const secs = Number(payload.seconds_remaining ?? roundInfo.secondsRemaining);
+            return {
+              ok: true,
+              windowOpen: Boolean(payload.window_open),
+              code: payload.code,
+              round: Number(payload.round ?? roundInfo.round),
+              secondsRemaining: secs,
+              progressPct: (secs / 30) * 100,
+              roundSubmissions: Number(payload.round_submissions ?? 0),
+            };
+          }
+        }
+      }
+
+      const roundSubmissions = (state.attendanceEvents || []).filter(
+        (evt) =>
+          evt.sessionId === sessionId &&
+          evt.eventType === 'code_submitted' &&
+          evt.success &&
+          evt.roundNumber === roundInfo.round
+      ).length;
+
+      if (!ses.windowOpen) {
+        return {
+          ok: true,
+          windowOpen: false,
+          ...roundInfo,
+          roundSubmissions,
+        };
+      }
+
+      const derived = await deriveLiveCode(ses.sessionSecret, roundInfo.round);
+      return {
+        ok: true,
+        windowOpen: true,
+        code: derived,
+        ...roundInfo,
+        roundSubmissions,
+      };
+    },
+    [state.attendanceEvents, state.sessions]
   );
 
   const dispatchRandomChallenge = useCallback(
-    (sessionId: string, prompt: string, type: 'tap' | 'question' | 'optional_selfie') => {
-      const id = `chl-${Date.now()}`;
-      const nowIso = new Date().toISOString();
-      const expIso = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+    async (
+      sessionId: string,
+      prompt: string,
+      type: 'tap' | 'question' | 'optional_selfie',
+      options?: { correctAnswer?: string; durationSeconds?: number }
+    ): Promise<ActionResult> => {
+      const parsed = createChallengeSchema.safeParse({
+        sessionId,
+        type,
+        prompt,
+        correctAnswer: options?.correctAnswer,
+        durationSeconds: options?.durationSeconds ?? 60,
+      });
+      if (!parsed.success) {
+        return {
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Check challenge details and try again.',
+        };
+      }
+
+      const ses = state.sessions.find((s) => s.id === parsed.data.sessionId);
+      const cls = state.classes.find((c) => c.id === ses?.classId);
+      if (!ses || !cls) return { ok: false, message: 'Session not found.' };
+
+      const durationSeconds = parsed.data.durationSeconds;
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const expIso = new Date(nowMs + durationSeconds * 1000).toISOString();
+      let id = `chl-${nowMs}`;
+
+      if (supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(sessionId)) {
+        const { data, error } = await supabase.rpc('create_random_challenge', {
+          p_session_id: sessionId,
+          p_type: parsed.data.type,
+          p_prompt: parsed.data.prompt,
+          p_correct_answer: parsed.data.correctAnswer || null,
+          p_duration_seconds: durationSeconds,
+        });
+        if (!error && data && typeof data === 'object' && 'id' in data) {
+          id = String((data as { id: string }).id);
+        }
+      }
+
       setState((prev) => ({
         ...prev,
         sessions: prev.sessions.map((s) =>
@@ -704,11 +893,17 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           {
             id,
             sessionId,
-            prompt,
-            type,
+            prompt: parsed.data.prompt,
+            type: parsed.data.type,
             issuedAt: nowIso,
+            dueAt: nowIso,
             expiresAt: expIso,
+            durationSeconds,
+            correctAnswer:
+              parsed.data.type === 'question' ? parsed.data.correctAnswer?.trim() : undefined,
             answeredByStudentIds: [],
+            incorrectByStudentIds: [],
+            missedByStudentIds: [],
             retriedStudentIds: [],
           },
           ...prev.challenges,
@@ -716,12 +911,22 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         attendance: prev.attendance.map((r) =>
           r.sessionId === sessionId ? { ...r, checksSent: r.checksSent + 1 } : r
         ),
+        attendanceEvents: appendAttendanceEvent(prev, {
+          orgId: cls.orgId,
+          classId: cls.id,
+          sessionId,
+          studentName: currentUser?.fullName || 'Teacher',
+          eventType: 'challenge_sent',
+          success: true,
+          reason: `${parsed.data.type.replace('_', ' ')} check sent (${durationSeconds}s window): ${parsed.data.prompt.slice(0, 72)}`,
+          createdAt: nowIso,
+        }),
         notifications: [
           {
-            id: `ntf-${Date.now()}`,
+            id: `ntf-${nowMs}`,
             userId: 'usr-student-1',
             title: 'Pop-up attendance check',
-            body: prompt,
+            body: parsed.data.prompt,
             channel: 'push',
             critical: true,
             read: false,
@@ -730,46 +935,241 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ...prev.notifications,
         ],
         auditLog: appendAudit(prev, {
-          orgId: 'org-1',
+          orgId: cls.orgId,
           actorName: currentUser?.fullName || 'Teacher',
           actorRole: session?.activeRole || 'teacher',
           action: 'challenge.dispatched',
-          target: sessionId,
-          newValue: `${type}: ${prompt.slice(0, 60)}`,
+          target: ses.title,
+          newValue: `${parsed.data.type} (${durationSeconds}s): ${parsed.data.prompt.slice(0, 60)}`,
         }),
         lastUpdatedAt: nowIso,
       }));
+
+      broadcastLiveSessionEvent({
+        type: 'challenge:sent',
+        sessionId,
+        eventId: `chl-evt-${nowMs}`,
+        at: nowIso,
+        data: { challengeId: id, type: parsed.data.type, durationSeconds },
+      });
+
+      return {
+        ok: true,
+        message: `Check sent to connected students (${durationSeconds}s response window).`,
+        code: id,
+      };
     },
-    [currentUser, session]
+    [currentUser, session, state.classes, state.sessions]
   );
 
   const submitRotatingCode = useCallback(
     async (sessionId: string, code: string): Promise<ActionResult> => {
-      const ses = state.sessions.find((s) => s.id === sessionId);
-      if (!ses || !ses.windowOpen) {
-        return { ok: false, message: 'This attendance window is currently closed.' };
+      const deviceId = getBrowserDeviceId();
+      const parsed = submitCodeSchema.safeParse({ sessionId, code, deviceId });
+      if (!parsed.success) {
+        return {
+          ok: false,
+          code: 'invalid_input',
+          message: parsed.error.issues[0]?.message || 'Enter a valid 6-digit code.',
+        };
       }
-      const clean = code.replace(/\s+/g, '');
-      if (!/^\d{6}$/.test(clean)) {
-        return { ok: false, message: 'Enter the 6-digit code displayed by your teacher.' };
+
+      const ses = state.sessions.find((s) => s.id === parsed.data.sessionId);
+      const cls = state.classes.find((c) => c.id === ses?.classId);
+      if (!ses || !cls || !ses.windowOpen) {
+        return {
+          ok: false,
+          code: 'window_closed',
+          message: 'This attendance window is currently closed.',
+        };
       }
-      const { round } = getRotationRound();
-      const validRounds = [round, round - 1, round + 1];
-      const matches = await Promise.all(validRounds.map((r) => deriveRotatingCode(ses.sessionSecret, r)));
-      if (!matches.includes(clean)) {
-        return { ok: false, message: 'Code expired or incorrect. Check your teacher’s screen and try again.' };
-      }
+
       const studentId = currentUser?.id || 'usr-student-1';
+      const studentName = currentUser?.fullName || 'Student';
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const { round } = getCodeRound(nowMs);
+
+      // Server-side RPC path when Supabase is connected and session uses a UUID
+      if (supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(sessionId)) {
+        const { data, error } = await supabase.rpc('submit_rotating_code', {
+          p_session_id: sessionId,
+          p_code: parsed.data.code,
+          p_device_id: deviceId,
+        });
+        if (!error && data && typeof data === 'object') {
+          const res = data as { ok?: boolean; code?: string; message?: string };
+          if (res.ok) {
+            broadcastLiveSessionEvent({
+              type: 'code:submitted',
+              sessionId,
+              eventId: `code-ok-${nowMs}`,
+              at: nowIso,
+              data: { studentId, round, success: true },
+            });
+          }
+          return {
+            ok: Boolean(res.ok),
+            code: res.code,
+            message: res.message || (res.ok ? 'Code verified.' : 'Could not verify code.'),
+          };
+        }
+      }
+
+      // Check approved enrollment
+      const enrollment = state.enrollments.find(
+        (e) => e.classId === ses.classId && e.studentId === studentId
+      );
+      if (enrollment && enrollment.status !== 'approved') {
+        return {
+          ok: false,
+          code: 'not_enrolled',
+          message: 'Approved class enrollment is required before submitting live codes.',
+        };
+      }
+
+      // Rate limit: max 5 attempts per 60 seconds per student per session
+      const recentAttempts = (state.attendanceEvents || []).filter(
+        (evt) =>
+          evt.sessionId === sessionId &&
+          evt.studentId === studentId &&
+          evt.eventType === 'code_submitted' &&
+          nowMs - new Date(evt.createdAt).getTime() <= CODE_RATE_LIMIT_WINDOW_MS
+      );
+      if (recentAttempts.length >= CODE_RATE_LIMIT_MAX) {
+        setState((prev) => ({
+          ...prev,
+          attendanceEvents: appendAttendanceEvent(prev, {
+            orgId: cls.orgId,
+            classId: cls.id,
+            sessionId,
+            studentId,
+            studentName,
+            deviceId,
+            eventType: 'rate_limited',
+            roundNumber: round,
+            success: false,
+            reason: `Exceeded ${CODE_RATE_LIMIT_MAX} attempts in 60 seconds.`,
+            createdAt: nowIso,
+          }),
+          lastUpdatedAt: nowIso,
+        }));
+        broadcastLiveSessionEvent({
+          type: 'code:submitted',
+          sessionId,
+          eventId: `code-rl-${nowMs}`,
+          at: nowIso,
+          data: { studentId, round, success: false, status: 'rate_limited' },
+        });
+        return {
+          ok: false,
+          code: 'rate_limited',
+          message: 'Too many attempts. Wait 60 seconds before trying again.',
+        };
+      }
+
+      // Strict device binding check
+      const registeredDeviceId = currentUser?.deviceId;
+      if (registeredDeviceId && registeredDeviceId !== deviceId) {
+        setState((prev) => ({
+          ...prev,
+          attendanceEvents: appendAttendanceEvent(prev, {
+            orgId: cls.orgId,
+            classId: cls.id,
+            sessionId,
+            studentId,
+            studentName,
+            deviceId,
+            eventType: 'device_mismatch',
+            roundNumber: round,
+            success: false,
+            reason: 'Code submitted from an unregistered browser or device.',
+            createdAt: nowIso,
+          }),
+          lastUpdatedAt: nowIso,
+        }));
+        broadcastLiveSessionEvent({
+          type: 'code:submitted',
+          sessionId,
+          eventId: `code-dev-${nowMs}`,
+          at: nowIso,
+          data: { studentId, round, success: false, status: 'device_mismatch' },
+        });
+        return {
+          ok: false,
+          code: 'device_mismatch',
+          message:
+            'Wrong device detected. Use your registered device or submit a device change request to your teacher.',
+        };
+      }
+
+      // Derive valid codes for current round ± 1
+      const validRounds = [round, round - 1, round + 1];
+      const derivedCodes = await Promise.all(
+        validRounds.map((r) => deriveLiveCode(ses.sessionSecret, r))
+      );
+      const matchedIdx = derivedCodes.indexOf(parsed.data.code);
+
+      if (matchedIdx === -1) {
+        setState((prev) => ({
+          ...prev,
+          attendanceEvents: appendAttendanceEvent(prev, {
+            orgId: cls.orgId,
+            classId: cls.id,
+            sessionId,
+            studentId,
+            studentName,
+            deviceId,
+            eventType: 'code_submitted',
+            roundNumber: round,
+            success: false,
+            reason: 'Code expired or did not match current round (±1).',
+            createdAt: nowIso,
+          }),
+          lastUpdatedAt: nowIso,
+        }));
+        broadcastLiveSessionEvent({
+          type: 'code:submitted',
+          sessionId,
+          eventId: `code-bad-${nowMs}`,
+          at: nowIso,
+          data: { studentId, round, success: false, status: 'invalid' },
+        });
+        return {
+          ok: false,
+          code: 'invalid_code',
+          message: 'Code expired or incorrect. Check your teacher’s screen and try again.',
+        };
+      }
+
+      const matchedRound = validRounds[matchedIdx];
+
+      // Once-per-round constraint per student
+      const alreadyVerifiedRound = (state.attendanceEvents || []).some(
+        (evt) =>
+          evt.sessionId === sessionId &&
+          evt.studentId === studentId &&
+          evt.eventType === 'code_submitted' &&
+          evt.success &&
+          evt.roundNumber === matchedRound
+      );
+      if (alreadyVerifiedRound) {
+        return {
+          ok: false,
+          code: 'already_submitted',
+          message: 'Already submitted for this 30-second round. Wait for the next code to rotate.',
+        };
+      }
+
       setState((prev) => ({
         ...prev,
         attendance: prev.attendance.map((rec) => {
           if (rec.sessionId !== sessionId || rec.studentId !== studentId) return rec;
           const nextChecks = Math.max(rec.checksPassed, 1);
-          const nextStatus: AttendanceStatus =
-            nextChecks >= 2 ? 'verified_present' : rec.status;
+          const nextStatus: AttendanceStatus = nextChecks >= 2 ? 'verified_present' : rec.status;
           return {
             ...rec,
-            joinedAt: rec.joinedAt || new Date().toISOString(),
+            joinedAt: rec.joinedAt || nowIso,
             minutesPresent: Math.max(rec.minutesPresent, 22),
             codeVerified: true,
             deviceMatched: true,
@@ -779,29 +1179,223 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             confidence: 'high',
           };
         }),
+        attendanceEvents: appendAttendanceEvent(prev, {
+          orgId: cls.orgId,
+          classId: cls.id,
+          sessionId,
+          studentId,
+          studentName,
+          deviceId,
+          eventType: 'code_submitted',
+          roundNumber: matchedRound,
+          success: true,
+          reason: `Round #${matchedRound} verified on bound device.`,
+          createdAt: nowIso,
+        }),
         auditLog: appendAudit(prev, {
-          orgId: 'org-1',
-          actorName: currentUser?.fullName || 'Student',
+          orgId: cls.orgId,
+          actorName: studentName,
           actorRole: 'student',
           action: 'code.verified',
           target: ses.title,
-          newValue: `round ${round} verified on bound device`,
+          newValue: `round ${matchedRound} verified on bound device`,
         }),
-        lastUpdatedAt: new Date().toISOString(),
+        lastUpdatedAt: nowIso,
       }));
-      return { ok: true, message: 'Rotating code verified and linked to your registered device.' };
+
+      broadcastLiveSessionEvent({
+        type: 'code:submitted',
+        sessionId,
+        eventId: `code-ok-${nowMs}`,
+        at: nowIso,
+        data: { studentId, round: matchedRound, success: true },
+      });
+
+      return {
+        ok: true,
+        code: 'verified',
+        message: 'Verified. Rotating code accepted and linked to your registered device.',
+      };
     },
-    [currentUser, state.sessions]
+    [currentUser, state.attendanceEvents, state.classes, state.enrollments, state.sessions]
+  );
+
+  const markChallengeMissed = useCallback(
+    (challengeId: string) => {
+      const studentId = currentUser?.id || 'usr-student-1';
+      const studentName = currentUser?.fullName || 'Student';
+      const chl = state.challenges.find((c) => c.id === challengeId);
+      if (!chl) return;
+      if (
+        chl.answeredByStudentIds.includes(studentId) ||
+        chl.missedByStudentIds?.includes(studentId)
+      ) {
+        return;
+      }
+      const ses = state.sessions.find((s) => s.id === chl.sessionId);
+      const cls = state.classes.find((c) => c.id === ses?.classId);
+      const nowIso = new Date().toISOString();
+
+      setState((prev) => ({
+        ...prev,
+        challenges: prev.challenges.map((c) =>
+          c.id === challengeId
+            ? {
+                ...c,
+                missedByStudentIds: Array.from(
+                  new Set([...(c.missedByStudentIds || []), studentId])
+                ),
+              }
+            : c
+        ),
+        attendanceEvents: appendAttendanceEvent(prev, {
+          orgId: cls?.orgId || 'org-1',
+          classId: cls?.id || ses?.classId || 'cls-math-9e',
+          sessionId: chl.sessionId,
+          studentId,
+          studentName,
+          eventType: 'challenge_missed',
+          success: false,
+          reason: `Time expired without response: ${chl.prompt.slice(0, 64)}`,
+          createdAt: nowIso,
+        }),
+        auditLog: appendAudit(prev, {
+          orgId: cls?.orgId || 'org-1',
+          actorName: studentName,
+          actorRole: 'student',
+          action: 'challenge.missed',
+          target: chl.prompt.slice(0, 48),
+          newValue: 'window expired',
+        }),
+        lastUpdatedAt: nowIso,
+      }));
+
+      broadcastLiveSessionEvent({
+        type: 'challenge:missed',
+        sessionId: chl.sessionId,
+        eventId: `chl-miss-${Date.now()}`,
+        at: nowIso,
+        data: { challengeId, studentId },
+      });
+    },
+    [currentUser, state.challenges, state.classes, state.sessions]
   );
 
   const answerChallenge = useCallback(
-    (challengeId: string, selfieConsent = false): ActionResult => {
-      const studentId = currentUser?.id || 'usr-student-1';
-      const chl = state.challenges.find((c) => c.id === challengeId);
-      if (!chl) return { ok: false, message: 'Check not found.' };
-      if (chl.answeredByStudentIds.includes(studentId)) {
-        return { ok: true, message: 'Already confirmed.' };
+    async (
+      challengeId: string,
+      options?: { answerText?: string; selfieConsent?: boolean }
+    ): Promise<ActionResult> => {
+      const parsed = answerChallengeSchema.safeParse({
+        challengeId,
+        answerText: options?.answerText,
+        selfieConsent: options?.selfieConsent,
+      });
+      if (!parsed.success) {
+        return { ok: false, code: 'invalid_input', message: 'Invalid response format.' };
       }
+
+      const studentId = currentUser?.id || 'usr-student-1';
+      const studentName = currentUser?.fullName || 'Student';
+      const chl = state.challenges.find((c) => c.id === challengeId);
+      if (!chl) return { ok: false, code: 'not_found', message: 'Check not found.' };
+
+      const ses = state.sessions.find((s) => s.id === chl.sessionId);
+      const cls = state.classes.find((c) => c.id === ses?.classId);
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+
+      // Supabase RPC path when connected and UUID challenge
+      if (supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(challengeId)) {
+        const { data, error } = await supabase.rpc('answer_challenge', {
+          p_challenge_id: challengeId,
+          p_answer_text: parsed.data.answerText || null,
+          p_device_id: getBrowserDeviceId(),
+        });
+        if (!error && data && typeof data === 'object') {
+          const res = data as { ok?: boolean; code?: string; message?: string };
+          broadcastLiveSessionEvent({
+            type: res.code === 'too_late' ? 'challenge:missed' : 'challenge:answered',
+            sessionId: chl.sessionId,
+            eventId: `chl-ans-${nowMs}`,
+            at: nowIso,
+            data: { challengeId, studentId, ok: Boolean(res.ok) },
+          });
+          return {
+            ok: Boolean(res.ok),
+            code: res.code,
+            message: res.message || (res.ok ? 'Presence confirmed.' : 'Response rejected.'),
+          };
+        }
+      }
+
+      if (chl.answeredByStudentIds.includes(studentId)) {
+        return {
+          ok: true,
+          code: 'already_submitted',
+          message: 'Already confirmed. Your response is already recorded.',
+        };
+      }
+
+      const latencyMs = Math.max(0, nowMs - new Date(chl.issuedAt).getTime());
+      const expiresMs = new Date(chl.expiresAt).getTime();
+
+      if (nowMs > expiresMs) {
+        markChallengeMissed(challengeId);
+        return {
+          ok: false,
+          code: 'too_late',
+          message: 'Too late — this check expired and has been recorded as missed.',
+        };
+      }
+
+      if (chl.type === 'question') {
+        const submitted = (parsed.data.answerText || '').trim().toLowerCase();
+        if (!submitted) {
+          return {
+            ok: false,
+            code: 'invalid_input',
+            message: 'Enter your answer before submitting.',
+          };
+        }
+        const expected = (chl.correctAnswer || '').trim().toLowerCase();
+        const isCorrect = expected.length === 0 || submitted === expected;
+        if (!isCorrect) {
+          setState((prev) => ({
+            ...prev,
+            challenges: prev.challenges.map((c) =>
+              c.id === challengeId
+                ? {
+                    ...c,
+                    incorrectByStudentIds: Array.from(
+                      new Set([...(c.incorrectByStudentIds || []), studentId])
+                    ),
+                  }
+                : c
+            ),
+            attendanceEvents: appendAttendanceEvent(prev, {
+              orgId: cls?.orgId || 'org-1',
+              classId: cls?.id || ses?.classId || 'cls-math-9e',
+              sessionId: chl.sessionId,
+              studentId,
+              studentName,
+              eventType: 'challenge_answered',
+              success: false,
+              latencyMs,
+              reason: 'Incorrect short-question answer submitted.',
+              createdAt: nowIso,
+            }),
+            lastUpdatedAt: nowIso,
+          }));
+          return {
+            ok: false,
+            code: 'incorrect',
+            message: 'Incorrect answer. Try again before the timer runs out.',
+          };
+        }
+      }
+
+      const selfieConsent = Boolean(parsed.data.selfieConsent);
       setState((prev) => ({
         ...prev,
         challenges: prev.challenges.map((c) =>
@@ -817,25 +1411,60 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           return {
             ...rec,
             checksPassed,
-            selfieStatus: chl.type === 'optional_selfie' ? (selfieConsent ? 'verified' : 'declined') : rec.selfieStatus,
+            selfieStatus:
+              chl.type === 'optional_selfie'
+                ? selfieConsent
+                  ? 'verified'
+                  : 'declined'
+                : rec.selfieStatus,
             computedStatus: nextStatus,
             status: rec.overrideStatus ? 'overridden' : nextStatus,
             confidence: rec.codeVerified ? 'high' : 'medium',
           };
         }),
+        attendanceEvents: appendAttendanceEvent(prev, {
+          orgId: cls?.orgId || 'org-1',
+          classId: cls?.id || ses?.classId || 'cls-math-9e',
+          sessionId: chl.sessionId,
+          studentId,
+          studentName,
+          eventType: 'challenge_answered',
+          success: true,
+          latencyMs,
+          reason:
+            chl.type === 'optional_selfie'
+              ? selfieConsent
+                ? 'Presence confirmed with optional selfie consent.'
+                : 'Presence confirmed (selfie declined).'
+              : `Presence check passed in ${Math.round(latencyMs / 1000)}s.`,
+          createdAt: nowIso,
+        }),
         auditLog: appendAudit(prev, {
-          orgId: 'org-1',
-          actorName: currentUser?.fullName || 'Student',
+          orgId: cls?.orgId || 'org-1',
+          actorName: studentName,
           actorRole: 'student',
           action: 'challenge.answered',
           target: chl.prompt.slice(0, 48),
-          newValue: selfieConsent ? 'confirmed with optional selfie' : 'confirmed',
+          newValue: selfieConsent ? 'confirmed with optional selfie' : `confirmed (${Math.round(latencyMs / 1000)}s)`,
         }),
-        lastUpdatedAt: new Date().toISOString(),
+        lastUpdatedAt: nowIso,
       }));
-      return { ok: true, message: 'Presence confirmed. Your response has been logged.' };
+
+      broadcastLiveSessionEvent({
+        type: 'challenge:answered',
+        sessionId: chl.sessionId,
+        eventId: `chl-ans-${nowMs}`,
+        at: nowIso,
+        data: { challengeId, studentId, latencyMs },
+      });
+
+      return {
+        ok: true,
+        code: 'passed',
+        message: 'Presence confirmed. Your response has been logged.',
+      };
     },
-    [currentUser, state.challenges]
+    [currentUser, markChallengeMissed, state.challenges, state.classes, state.sessions]
   );
 
   const recordStudentJoin = useCallback(
@@ -2767,9 +3396,11 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         signOut,
         switchRole,
         toggleSessionWindow,
+        getLiveSessionCode,
         dispatchRandomChallenge,
         submitRotatingCode,
         answerChallenge,
+        markChallengeMissed,
         recordStudentJoin,
         submitConnectionClaim,
         requestDeviceChange,

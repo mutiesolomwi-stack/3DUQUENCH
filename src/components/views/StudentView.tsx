@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Camera,
+  AlertCircle,
   CheckCircle2,
   ExternalLink,
   KeyRound,
@@ -16,6 +16,8 @@ import {
 import { QRCodeSVG } from 'qrcode.react';
 import { useEduquench } from '../../store/useEduquenchStore';
 import { StatusBadge } from '../StatusBadge';
+import { StudentChallengeModal } from '../attendance/StudentChallengeModal';
+import { subscribeToLiveSession } from '../../lib/attendance/liveChannel';
 import { formatDateShort, formatEAT, formatKES } from '../../lib/verification';
 import { iosSpringSheet, playSoftChime } from '../../lib/motion';
 import type { ClassCourse, FeePlanType } from '../../types/eduquench';
@@ -26,6 +28,7 @@ export const StudentView: React.FC = () => {
     currentUser,
     submitRotatingCode,
     answerChallenge,
+    markChallengeMissed,
     recordStudentJoin,
     submitConnectionClaim,
     requestDeviceChange,
@@ -41,15 +44,30 @@ export const StudentView: React.FC = () => {
   const liveSession = state.sessions.find((s) => s.windowOpen) ?? state.sessions[0];
   const liveClass = state.classes.find((c) => c.id === liveSession?.classId);
 
-  const pendingChallenges = state.challenges.filter(
-    (c) =>
-      c.sessionId === liveSession?.id && !c.answeredByStudentIds.includes(studentId)
-  );
+  const [challengeTick, setChallengeTick] = useState(0);
+  useEffect(() => {
+    if (!liveSession) return;
+    return subscribeToLiveSession(liveSession.id, () => {
+      setChallengeTick((t) => t + 1);
+    });
+  }, [liveSession]);
+
+  // Show the newest active challenge for this session not yet answered, missed, or expired
+  const activeChallenge =
+    (challengeTick >= 0 &&
+      state.challenges.find(
+        (c) =>
+          c.sessionId === liveSession?.id &&
+          !c.answeredByStudentIds.includes(studentId) &&
+          !c.missedByStudentIds?.includes(studentId) &&
+          new Date(c.expiresAt).getTime() > Date.now()
+      )) ||
+    null;
 
   // Form states
   const [codeInput, setCodeInput] = useState('');
   const [codeFeedback, setCodeFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
-  const [selfieConsent, setSelfieConsent] = useState(false);
+  const [submittingCode, setSubmittingCode] = useState(false);
 
   // Modals
   const [joinTokenInfo, setJoinTokenInfo] = useState<{ token: string; url: string; title: string } | null>(null);
@@ -94,7 +112,9 @@ export const StudentView: React.FC = () => {
   const handleSubmitCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!liveSession) return;
+    setSubmittingCode(true);
     const res = await submitRotatingCode(liveSession.id, codeInput);
+    setSubmittingCode(false);
     setCodeFeedback({ ok: res.ok, msg: res.message });
     if (res.ok) {
       playSoftChime(true);
@@ -203,53 +223,12 @@ export const StudentView: React.FC = () => {
         </div>
       </div>
 
-      {/* Incoming Random Pop-Up Check Banner */}
-      <AnimatePresence>
-        {pendingChallenges.map((chl) => (
-          <motion.section
-            key={chl.id}
-            initial={{ opacity: 0, y: -12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -12 }}
-            transition={iosSpringSheet}
-            aria-label="Live attendance check"
-            className="rounded-[20px] border border-[var(--tone-accent-border)] bg-[var(--tone-accent-wash)] p-5 sm:p-6"
-          >
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="space-y-1">
-                <p className="text-[12.5px] font-semibold text-[var(--tone-accent)]">
-                  Pop-up attendance check · Active now
-                </p>
-                <p className="text-[16px] font-medium text-[var(--tone-ink)]">{chl.prompt}</p>
-                {chl.type === 'optional_selfie' && (
-                  <label className="mt-2 inline-flex items-center gap-2 text-[13px] text-[var(--tone-ink-muted)]">
-                    <input
-                      type="checkbox"
-                      checked={selfieConsent}
-                      onChange={(e) => setSelfieConsent(e.target.checked)}
-                      className="h-4 w-4 accent-[var(--tone-accent)]"
-                    />
-                    <Camera className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
-                    <span>Optional: attach short-lived selfie check (deleted after verification)</span>
-                  </label>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const res = answerChallenge(chl.id, selfieConsent);
-                  setCodeFeedback({ ok: res.ok, msg: res.message });
-                  playSoftChime(true);
-                }}
-                className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-full bg-[var(--tone-accent)] px-6 text-[14.5px] font-medium text-[var(--tone-ink-on-accent)] shadow-[0_6px_18px_rgba(11,61,145,0.22)] transition-transform hover:bg-[var(--tone-accent-hover)] active:scale-[0.98]"
-              >
-                <CheckCircle2 className="h-4 w-4" strokeWidth={1.9} />
-                <span>I am here</span>
-              </button>
-            </div>
-          </motion.section>
-        ))}
-      </AnimatePresence>
+      {/* Incoming Random Pop-Up Check Modal */}
+      <StudentChallengeModal
+        challenge={activeChallenge}
+        onAnswer={answerChallenge}
+        onExpired={markChallengeMissed}
+      />
 
       {/* Live Lesson Join & Rotating Code Verification */}
       {liveSession && liveClass && (
@@ -305,19 +284,28 @@ export const StudentView: React.FC = () => {
                 />
                 <button
                   type="submit"
-                  className="h-11 shrink-0 rounded-full bg-[var(--tone-pill-bg)] px-5 text-[13.5px] font-medium text-[var(--tone-pill-ink)] transition-transform active:scale-[0.97]"
+                  disabled={submittingCode}
+                  className="min-h-[44px] shrink-0 rounded-full bg-[var(--tone-pill-bg)] px-5 text-[13.5px] font-medium text-[var(--tone-pill-ink)] transition-transform active:scale-[0.97] disabled:opacity-60"
                 >
-                  Verify
+                  {submittingCode ? 'Checking…' : 'Verify'}
                 </button>
               </div>
               {codeFeedback && (
-                <p
-                  className={`mt-2.5 text-[12.5px] font-medium ${
-                    codeFeedback.ok ? 'text-[var(--tone-success)]' : 'text-[var(--tone-danger)]'
+                <div
+                  role="status"
+                  className={`mt-2.5 flex items-start gap-2 rounded-xl border p-2.5 text-[12.5px] font-medium ${
+                    codeFeedback.ok
+                      ? 'border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                      : 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
                   }`}
                 >
-                  {codeFeedback.msg}
-                </p>
+                  {codeFeedback.ok ? (
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+                  ) : (
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+                  )}
+                  <span>{codeFeedback.msg}</span>
+                </div>
               )}
             </form>
           </div>

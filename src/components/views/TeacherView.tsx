@@ -3,24 +3,21 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
   PenLine,
-  Play,
-  Radio,
   Settings2,
-  Square,
   X,
 } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
 import { StatusBadge } from '../StatusBadge';
-import { deriveRotatingCode, formatEAT, getRotationRound } from '../../lib/verification';
-import { iosSpringSheet, playSoftChime } from '../../lib/motion';
+import { TeacherLiveCodePanel } from '../attendance/TeacherLiveCodePanel';
+import { AttendanceEventsFeed } from '../attendance/AttendanceEventsFeed';
+import { subscribeToLiveSession } from '../../lib/attendance/liveChannel';
+import { iosSpringSheet } from '../../lib/motion';
 import type { AttendanceRecord, AttendanceStatus } from '../../types/eduquench';
 
 export const TeacherView: React.FC = () => {
   const {
     state,
     session,
-    toggleSessionWindow,
-    dispatchRandomChallenge,
     overrideAttendance,
     resolveReview,
     updateClassRules,
@@ -34,54 +31,23 @@ export const TeacherView: React.FC = () => {
   const pendingReviews = state.reviews.filter((r) => r.status === 'pending');
   const pendingRefunds = state.payments.filter((p) => p.status === 'refund_requested');
 
-  const [rotatingCode, setRotatingCode] = useState('000000');
-  const [countdown, setCountdown] = useState(30);
-  const [progressPct, setProgressPct] = useState(100);
-
-  const [checkPrompt, setCheckPrompt] = useState(
-    'Quick check: Tap Confirm if you can see the worked example on screen.'
-  );
-  const [checkType, setCheckType] = useState<'tap' | 'question' | 'optional_selfie'>('tap');
-  const [dispatchedNotice, setDispatchedNotice] = useState('');
-
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const [overrideTarget, setOverrideTarget] = useState<AttendanceRecord | null>(null);
   const [overrideStatus, setOverrideStatus] = useState<AttendanceStatus>('excused');
   const [overrideReason, setOverrideReason] = useState('');
 
   const [showRules, setShowRules] = useState(false);
 
+  // Subscribe to Realtime Broadcast / cross-tab updates for instant live stats refresh
   useEffect(() => {
-    let active = true;
-    const tick = async () => {
-      const { round, secondsRemaining, progressPct: pct } = getRotationRound();
-      const derived = await deriveRotatingCode(liveSession.sessionSecret, round);
-      if (active) {
-        setRotatingCode(derived);
-        setCountdown(secondsRemaining);
-        setProgressPct(pct);
-      }
-    };
-    void tick();
-    const timer = window.setInterval(() => {
-      void tick();
-    }, 1000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [liveSession.sessionSecret]);
+    return subscribeToLiveSession(liveSession.id, () => {
+      setRefreshNonce((n) => n + 1);
+    });
+  }, [liveSession.id]);
 
   const verifiedCount = liveAttendance.filter((r) =>
     ['verified_present', 'excused', 'overridden'].includes(r.status)
   ).length;
-
-  const handleDispatch = () => {
-    if (!checkPrompt.trim()) return;
-    dispatchRandomChallenge(liveSession.id, checkPrompt.trim(), checkType);
-    playSoftChime(true);
-    setDispatchedNotice('Random check sent to connected students.');
-    window.setTimeout(() => setDispatchedNotice(''), 3500);
-  };
 
   const handleOverrideSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -115,154 +81,14 @@ export const TeacherView: React.FC = () => {
         )}
       </div>
 
-      {/* Live Attendance Window & Rotating Code */}
-      <section className="grid gap-5 lg:grid-cols-12">
-        <div className="tone-paper p-6 lg:col-span-7">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <p className="text-[12.5px] font-medium text-[var(--tone-accent)]">
-                {liveSession.windowOpen ? 'Attendance window open' : 'Attendance window closed'}
-              </p>
-              <h2 className="mt-1 text-[22px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-                {liveSession.title}
-              </h2>
-              <p className="tabular-nums mt-1 text-[13px] text-[var(--tone-ink-subtle)]">
-                {formatEAT(liveSession.startsAt)} – {formatEAT(liveSession.endsAt)} ·{' '}
-                {liveSession.checksSent} checks sent
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => toggleSessionWindow(liveSession.id, !liveSession.windowOpen)}
-              className={`inline-flex h-11 items-center gap-2 rounded-full px-5 text-[13.5px] font-medium transition-transform active:scale-[0.98] ${
-                liveSession.windowOpen
-                  ? 'border border-[var(--tone-border-strong)] bg-[var(--tone-paper-muted)] text-[var(--tone-ink)]'
-                  : 'bg-[var(--tone-accent)] text-white hover:bg-[var(--tone-accent-hover)]'
-              }`}
-            >
-              {liveSession.windowOpen ? (
-                <>
-                  <Square className="h-3.5 w-3.5" strokeWidth={2} />
-                  <span>Close window</span>
-                </>
-              ) : (
-                <>
-                  <Play className="h-3.5 w-3.5" strokeWidth={2} />
-                  <span>Open window</span>
-                </>
-              )}
-            </button>
-          </div>
-
-          <div className="mt-6 rounded-2xl border border-[var(--tone-accent-border)] bg-[var(--tone-accent-wash)] p-5">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <p className="text-[12.5px] font-medium text-[var(--tone-ink-subtle)]">
-                  Share this code in Google Meet
-                </p>
-                <p className="font-mono-code tabular-nums mt-1 text-[38px] font-semibold leading-none tracking-[0.2em] text-[var(--tone-accent)] sm:text-[44px]">
-                  {liveSession.windowOpen
-                    ? `${rotatingCode.slice(0, 3)} ${rotatingCode.slice(3)}`
-                    : '— — —'}
-                </p>
-              </div>
-              <div className="text-right">
-                <p className="text-[12px] text-[var(--tone-ink-subtle)]">Rotates in</p>
-                <p className="tabular-nums text-[22px] font-semibold text-[var(--tone-ink)]">
-                  {countdown}s
-                </p>
-              </div>
-            </div>
-            <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-[var(--tone-border)]/70">
-              <div
-                className="h-full rounded-full bg-[var(--tone-accent)] transition-[width] duration-1000 ease-linear"
-                style={{ width: liveSession.windowOpen ? `${progressPct}%` : '0%' }}
-              />
-            </div>
-          </div>
-
-          <div className="mt-4 grid grid-cols-3 gap-3 text-center">
-            <div className="rounded-xl bg-[var(--tone-paper-muted)]/60 p-3">
-              <p className="tabular-nums text-[20px] font-semibold text-[var(--tone-ink)]">
-                {liveAttendance.length}
-              </p>
-              <p className="text-[12px] text-[var(--tone-ink-subtle)]">Roster</p>
-            </div>
-            <div className="rounded-xl bg-[var(--tone-paper-muted)]/60 p-3">
-              <p className="tabular-nums text-[20px] font-semibold text-[var(--tone-success)]">
-                {verifiedCount}
-              </p>
-              <p className="text-[12px] text-[var(--tone-ink-subtle)]">Verified</p>
-            </div>
-            <div className="rounded-xl bg-[var(--tone-paper-muted)]/60 p-3">
-              <p className="tabular-nums text-[20px] font-semibold text-[var(--tone-accent)]">
-                {pendingReviews.length}
-              </p>
-              <p className="text-[12px] text-[var(--tone-ink-subtle)]">To review</p>
-            </div>
-          </div>
-        </div>
-
-        {/* Dispatch Random Pop-up Check */}
-        <div className="tone-paper flex flex-col justify-between p-6 lg:col-span-5">
-          <div>
-            <h3 className="flex items-center gap-2 text-[17px] font-semibold text-[var(--tone-ink)]">
-              <Radio className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
-              <span>Send random pop-up check</span>
-            </h3>
-            <p className="mt-1 text-[13px] text-[var(--tone-ink-muted)]">
-              Students see this immediately as an in-app prompt. Missed checks retry once on
-              reconnect.
-            </p>
-
-            <div className="mt-4 flex flex-wrap gap-2">
-              {(
-                [
-                  ['tap', 'One-tap confirm'],
-                  ['question', 'Short question'],
-                  ['optional_selfie', 'Optional selfie'],
-                ] as const
-              ).map(([t, label]) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => setCheckType(t)}
-                  className={`rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors ${
-                    checkType === t
-                      ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
-                      : 'border border-[var(--tone-border)] text-[var(--tone-ink-muted)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <textarea
-              rows={3}
-              value={checkPrompt}
-              onChange={(e) => setCheckPrompt(e.target.value)}
-              className="mt-3 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 p-3 text-base text-[var(--tone-ink)] focus:border-[var(--tone-accent)] sm:text-[13.5px]"
-            />
-          </div>
-
-          <div className="mt-4 space-y-2">
-            <button
-              type="button"
-              onClick={handleDispatch}
-              className="h-11 w-full rounded-full bg-[var(--tone-accent)] text-[14px] font-medium text-white transition-transform hover:bg-[var(--tone-accent-hover)] active:scale-[0.98]"
-            >
-              Dispatch check to class
-            </button>
-            {dispatchedNotice && (
-              <p className="text-center text-[12.5px] font-medium text-[var(--tone-success)]">
-                {dispatchedNotice}
-              </p>
-            )}
-          </div>
-        </div>
-      </section>
+      {/* Live Attendance Window, Rotating Code & Pop-Up Check Dispatcher */}
+      <TeacherLiveCodePanel
+        liveSession={liveSession}
+        rosterCount={liveAttendance.length}
+        verifiedCount={verifiedCount}
+        pendingReviewCount={pendingReviews.length}
+        refreshNonce={refreshNonce}
+      />
 
       {/* Expandable Class Rules Editor */}
       <AnimatePresence initial={false}>
@@ -436,6 +262,9 @@ export const TeacherView: React.FC = () => {
           </table>
         </div>
       </section>
+
+      {/* Append-Only Live Attendance Events Feed */}
+      <AttendanceEventsFeed events={state.attendanceEvents || []} sessionId={liveSession.id} />
 
       {/* Review Queue + First-Stage Refund Approvals */}
       <div className="grid gap-5 lg:grid-cols-2">

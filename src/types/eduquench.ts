@@ -124,9 +124,44 @@ export interface RandomChallenge {
   prompt: string;
   type: 'tap' | 'question' | 'optional_selfie';
   issuedAt: string;
+  dueAt?: string;
   expiresAt: string;
+  durationSeconds?: number;
+  /** Stored for server-side validation only; never rendered to students. */
+  correctAnswer?: string;
   answeredByStudentIds: string[];
+  incorrectByStudentIds?: string[];
+  missedByStudentIds?: string[];
   retriedStudentIds: string[];
+}
+
+export type AttendanceEventType =
+  | 'join'
+  | 'leave'
+  | 'heartbeat'
+  | 'code_submitted'
+  | 'challenge_sent'
+  | 'challenge_answered'
+  | 'challenge_missed'
+  | 'device_mismatch'
+  | 'rate_limited'
+  | 'window_opened'
+  | 'window_closed';
+
+export interface AttendanceEvent {
+  id: string;
+  orgId: string;
+  classId: string;
+  sessionId: string;
+  studentId?: string;
+  studentName?: string;
+  deviceId?: string;
+  eventType: AttendanceEventType;
+  roundNumber?: number;
+  success: boolean;
+  reason?: string;
+  latencyMs?: number;
+  createdAt: string;
 }
 
 export interface AttendanceRecord {
@@ -303,6 +338,7 @@ export interface AppState {
   enrollments: Enrollment[];
   invitationLinks: InvitationLink[];
   attendance: AttendanceRecord[];
+  attendanceEvents: AttendanceEvent[];
   payments: PaymentRecord[];
   reviews: ReviewRequest[];
   messages: ChatMessage[];
