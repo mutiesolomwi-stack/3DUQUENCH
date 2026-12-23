@@ -19,6 +19,15 @@ import {
   createChallengeSchema,
   submitCodeSchema,
 } from '../lib/schemas/attendance';
+import {
+  deviceChangeReasonSchema,
+  reviewDeviceRequestSchema,
+} from '../lib/schemas/device';
+import {
+  getOrCreateDeviceIdentity,
+  rotateSimulatedNewDeviceIdentity,
+} from '../lib/device/deviceService';
+import { generateSessionNonce } from '../lib/device/deviceToken';
 import { eatDateTimeToIso, generateSessionSlots } from '../lib/eatTime';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type {
@@ -41,6 +50,8 @@ import type {
   ChatMessage,
   ClassCourse,
   ClassSession,
+  DeviceChangeRequest,
+  DeviceRecord,
   Enrollment,
   FeePlanType,
   InvitationLink,
@@ -86,10 +97,20 @@ export interface CreateInvitationResult extends ActionResult {
   link?: InvitationLink;
 }
 
+export interface DeviceBindingStatus {
+  status: 'checking' | 'registered' | 'matched' | 'pending_approval' | 'rejected' | 'none';
+  deviceName?: string;
+  primaryDeviceName?: string;
+  requestId?: string;
+  message?: string;
+  checkedAt?: string;
+}
+
 interface EduquenchContextValue {
   state: AppState;
   session: SessionUser | null;
   currentUser: Profile | null;
+  deviceStatus: DeviceBindingStatus;
   signInAsDemo: (role: UserRole) => void;
   signInWithEmail: (email: string, password: string) => Promise<ActionResult>;
   signInWithGoogle: () => Promise<ActionResult>;
@@ -129,7 +150,19 @@ interface EduquenchContextValue {
     options?: { answerText?: string; selfieConsent?: boolean }
   ) => Promise<ActionResult>;
   markChallengeMissed: (challengeId: string) => void;
-  recordStudentJoin: (sessionId: string) => ActionResult;
+  recordStudentJoin: (sessionId: string) => Promise<ActionResult>;
+  ensureStudentDeviceRegistered: () => Promise<DeviceBindingStatus>;
+  verifyCurrentDeviceForAction: (
+    action: 'join_session' | 'submit_rotating_code' | 'answer_challenge',
+    sessionId?: string
+  ) => Promise<ActionResult>;
+  submitManualDeviceChangeRequest: (reason: string, customDeviceName?: string) => Promise<ActionResult>;
+  reviewDeviceChangeRequest: (
+    requestId: string,
+    decision: 'approved' | 'rejected',
+    note?: string
+  ) => Promise<ActionResult>;
+  simulateNewDevice: () => Promise<ActionResult>;
   submitConnectionClaim: (sessionId: string, note: string) => void;
   requestDeviceChange: (classId: string, newDevice: string, reason: string) => void;
   initiateDarajaPayment: (input: {
@@ -227,6 +260,10 @@ function loadState(): AppState {
           attendanceEvents: Array.isArray(parsed.attendanceEvents)
             ? parsed.attendanceEvents
             : INITIAL_STATE.attendanceEvents,
+          devices: Array.isArray(parsed.devices) ? parsed.devices : INITIAL_STATE.devices,
+          deviceChangeRequests: Array.isArray(parsed.deviceChangeRequests)
+            ? parsed.deviceChangeRequests
+            : INITIAL_STATE.deviceChangeRequests,
         };
       }
     }
@@ -420,27 +457,614 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, []);
 
+  const [deviceStatus, setDeviceStatus] = useState<DeviceBindingStatus>({ status: 'none' });
+  const [sessionNonce] = useState<string>(() => generateSessionNonce());
+
   const currentUser = session
     ? state.profiles.find((p) => p.id === session.userId) ?? null
     : null;
+
+  const ensureStudentDeviceRegistered = useCallback(async (): Promise<DeviceBindingStatus> => {
+    if (!session || session.activeRole !== 'student' || !currentUser) {
+      const idle: DeviceBindingStatus = { status: 'none' };
+      setDeviceStatus(idle);
+      return idle;
+    }
+
+    const identity = await getOrCreateDeviceIdentity();
+    const orgId = session.activeOrgId || 'org-1';
+    const userId = currentUser.id;
+    const nowIso = new Date().toISOString();
+
+    // Server-side Postgres RPC when Supabase is connected and org/user are UUIDs
+    if (
+      supabase &&
+      isSupabaseConfigured() &&
+      /^[0-9a-f-]{36}$/i.test(orgId) &&
+      /^[0-9a-f-]{36}$/i.test(userId)
+    ) {
+      const { data, error } = await supabase.rpc('register_or_verify_device', {
+        p_org_id: orgId,
+        p_device_token: identity.token,
+        p_device_name: identity.deviceName,
+        p_user_agent: identity.userAgent,
+        p_session_nonce: sessionNonce,
+      });
+      if (!error && data && typeof data === 'object') {
+        const res = data as {
+          ok?: boolean;
+          status?: DeviceBindingStatus['status'];
+          device_name?: string;
+          primary_device_name?: string;
+          request_id?: string;
+          message?: string;
+        };
+        const nextStatus: DeviceBindingStatus = {
+          status: res.status || (res.ok ? 'matched' : 'pending_approval'),
+          deviceName: res.device_name || identity.deviceName,
+          primaryDeviceName: res.primary_device_name,
+          requestId: res.request_id,
+          message: res.message,
+          checkedAt: nowIso,
+        };
+        setDeviceStatus(nextStatus);
+        return nextStatus;
+      }
+    }
+
+    // Check existing active primary device in local state
+    const existingPrimary = (state.devices || []).find(
+      (d) => d.orgId === orgId && d.userId === userId && d.isPrimary && d.isActive
+    );
+
+    if (!existingPrimary) {
+      const newDevice: DeviceRecord = {
+        id: `dev-${Date.now()}`,
+        orgId,
+        userId,
+        deviceTokenHash: identity.tokenHash,
+        deviceName: identity.deviceName,
+        userAgent: identity.userAgent,
+        isPrimary: true,
+        isActive: true,
+        activeSessionId: sessionNonce,
+        lastUsedAt: nowIso,
+        createdAt: nowIso,
+      };
+      setState((prev) => {
+        const alreadyHas = (prev.devices || []).some(
+          (d) => d.orgId === orgId && d.userId === userId && d.isPrimary && d.isActive
+        );
+        if (alreadyHas) return prev;
+        return {
+          ...prev,
+          devices: [newDevice, ...(prev.devices || [])],
+          profiles: prev.profiles.map((p) =>
+            p.id === userId ? { ...p, registeredDevice: identity.deviceName } : p
+          ),
+          auditLog: appendAudit(prev, {
+            orgId,
+            actorName: currentUser.fullName,
+            actorRole: 'student',
+            action: 'device.registered_primary',
+            target: identity.deviceName,
+            newValue: `SHA-256 ${identity.tokenHash.slice(0, 12)}…`,
+          }),
+          lastUpdatedAt: nowIso,
+        };
+      });
+      const registered: DeviceBindingStatus = {
+        status: 'registered',
+        deviceName: identity.deviceName,
+        primaryDeviceName: identity.deviceName,
+        message: 'This device is registered as your primary Eduquench device.',
+        checkedAt: nowIso,
+      };
+      setDeviceStatus(registered);
+      return registered;
+    }
+
+    // Primary device matches current browser token hash
+    if (existingPrimary.deviceTokenHash === identity.tokenHash) {
+      setState((prev) => ({
+        ...prev,
+        devices: (prev.devices || []).map((d) =>
+          d.id === existingPrimary.id
+            ? { ...d, lastUsedAt: nowIso, activeSessionId: sessionNonce }
+            : d
+        ),
+      }));
+      const matched: DeviceBindingStatus = {
+        status: 'matched',
+        deviceName: existingPrimary.deviceName,
+        primaryDeviceName: existingPrimary.deviceName,
+        message: 'Verified primary device.',
+        checkedAt: nowIso,
+      };
+      setDeviceStatus(matched);
+      return matched;
+    }
+
+    // Mismatch — check if rejected or already pending
+    const existingReq = (state.deviceChangeRequests || []).find(
+      (r) =>
+        r.orgId === orgId &&
+        r.userId === userId &&
+        r.requestedDeviceTokenHash === identity.tokenHash
+    );
+
+    if (existingReq?.status === 'rejected') {
+      const rej: DeviceBindingStatus = {
+        status: 'rejected',
+        deviceName: identity.deviceName,
+        primaryDeviceName: existingPrimary.deviceName,
+        requestId: existingReq.id,
+        message: 'This device was rejected by your teacher. Sign in from your registered primary device.',
+        checkedAt: nowIso,
+      };
+      setDeviceStatus(rej);
+      return rej;
+    }
+
+    let reqId = existingReq?.id;
+    if (!existingReq || existingReq.status !== 'pending') {
+      reqId = `dcr-${Date.now()}`;
+      const newReq: DeviceChangeRequest = {
+        id: reqId,
+        orgId,
+        userId,
+        studentName: currentUser.fullName,
+        admissionNo: currentUser.admissionNo,
+        requestedDeviceTokenHash: identity.tokenHash,
+        deviceName: identity.deviceName,
+        userAgent: identity.userAgent,
+        reason: 'Sign-in attempt detected from a new browser or device.',
+        status: 'pending',
+        previousDeviceName: existingPrimary.deviceName,
+        requestedAt: nowIso,
+      };
+      setState((prev) => {
+        const dup = (prev.deviceChangeRequests || []).some(
+          (r) =>
+            r.orgId === orgId &&
+            r.userId === userId &&
+            r.requestedDeviceTokenHash === identity.tokenHash &&
+            r.status === 'pending'
+        );
+        if (dup) return prev;
+        return {
+          ...prev,
+          deviceChangeRequests: [newReq, ...(prev.deviceChangeRequests || [])],
+          auditLog: appendAudit(prev, {
+            orgId,
+            actorName: currentUser.fullName,
+            actorRole: 'student',
+            action: 'device.change_requested',
+            target: identity.deviceName,
+            oldValue: existingPrimary.deviceName,
+            newValue: 'pending approval',
+          }),
+          lastUpdatedAt: nowIso,
+        };
+      });
+    }
+
+    const pending: DeviceBindingStatus = {
+      status: 'pending_approval',
+      deviceName: identity.deviceName,
+      primaryDeviceName: existingPrimary.deviceName,
+      requestId: reqId,
+      message: 'This is a new device. Waiting for teacher approval.',
+      checkedAt: nowIso,
+    };
+    setDeviceStatus(pending);
+    return pending;
+  }, [currentUser, session, sessionNonce, state.deviceChangeRequests, state.devices]);
+
+  // Automatically register/verify device whenever a student signs in or device list changes
+  useEffect(() => {
+    if (session?.activeRole === 'student' && currentUser) {
+      void ensureStudentDeviceRegistered();
+    } else {
+      setDeviceStatus({ status: 'none' });
+    }
+  }, [session?.userId, session?.activeRole, state.devices?.length, state.deviceChangeRequests?.length]);
+
+  const verifyCurrentDeviceForAction = useCallback(
+    async (
+      action: 'join_session' | 'submit_rotating_code' | 'answer_challenge',
+      sessionId?: string
+    ): Promise<ActionResult> => {
+      if (!session || session.activeRole !== 'student' || !currentUser) {
+        return { ok: true, message: 'Device check skipped for staff.' };
+      }
+
+      const identity = await getOrCreateDeviceIdentity();
+      const orgId = session.activeOrgId || 'org-1';
+      const nowIso = new Date().toISOString();
+
+      if (
+        supabase &&
+        isSupabaseConfigured() &&
+        /^[0-9a-f-]{36}$/i.test(orgId) &&
+        (!sessionId || /^[0-9a-f-]{36}$/i.test(sessionId))
+      ) {
+        const { data, error } = await supabase.rpc('verify_device_for_action', {
+          p_org_id: orgId,
+          p_session_id: sessionId || null,
+          p_device_token: identity.token,
+          p_action: action,
+          p_device_name: identity.deviceName,
+          p_user_agent: identity.userAgent,
+        });
+        if (!error && data && typeof data === 'object') {
+          const res = data as {
+            ok?: boolean;
+            status?: DeviceBindingStatus['status'];
+            message?: string;
+          };
+          if (!res.ok) {
+            setDeviceStatus({
+              status: res.status || 'pending_approval',
+              deviceName: identity.deviceName,
+              message: res.message,
+              checkedAt: nowIso,
+            });
+          }
+          return {
+            ok: Boolean(res.ok),
+            code: res.status || 'device_mismatch',
+            message: res.message || 'This is a new device. Waiting for teacher approval.',
+          };
+        }
+      }
+
+      const check = await ensureStudentDeviceRegistered();
+      if (check.status === 'registered' || check.status === 'matched') {
+        return { ok: true, code: check.status, message: 'Device verified.' };
+      }
+
+      // Log blocked attempt in append-only attendance_events
+      const ses = sessionId ? state.sessions.find((s) => s.id === sessionId) : undefined;
+      const cls = ses ? state.classes.find((c) => c.id === ses.classId) : undefined;
+      if (ses && cls) {
+        setState((prev) => ({
+          ...prev,
+          attendanceEvents: appendAttendanceEvent(prev, {
+            orgId: cls.orgId,
+            classId: cls.id,
+            sessionId: ses.id,
+            studentId: currentUser.id,
+            studentName: currentUser.fullName,
+            deviceId: identity.tokenHash.slice(0, 16),
+            eventType: 'device_mismatch',
+            success: false,
+            reason: `Blocked ${action.replace(/_/g, ' ')}: ${
+              check.status === 'rejected'
+                ? 'device rejected by teacher'
+                : 'new device awaiting teacher approval'
+            }.`,
+            createdAt: nowIso,
+          }),
+          lastUpdatedAt: nowIso,
+        }));
+      }
+
+      return {
+        ok: false,
+        code: check.status === 'rejected' ? 'device_rejected' : 'device_pending_approval',
+        message:
+          check.status === 'rejected'
+            ? 'This device was rejected by your teacher. Sign in from your registered primary device.'
+            : 'This is a new device. Waiting for teacher approval.',
+      };
+    },
+    [currentUser, ensureStudentDeviceRegistered, session, state.classes, state.sessions]
+  );
+
+  const submitManualDeviceChangeRequest = useCallback(
+    async (reason: string, customDeviceName?: string): Promise<ActionResult> => {
+      if (!session || !currentUser) {
+        return { ok: false, message: 'Sign in required.' };
+      }
+      const parsed = deviceChangeReasonSchema.safeParse({
+        reason,
+        deviceName: customDeviceName,
+      });
+      if (!parsed.success) {
+        return {
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Enter a short reason for your teacher.',
+        };
+      }
+
+      const identity = await getOrCreateDeviceIdentity();
+      const orgId = session.activeOrgId || 'org-1';
+      const nowIso = new Date().toISOString();
+      const deviceName = parsed.data.deviceName?.trim() || identity.deviceName;
+      const existingPrimary = (state.devices || []).find(
+        (d) => d.orgId === orgId && d.userId === currentUser.id && d.isPrimary && d.isActive
+      );
+
+      if (supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(orgId)) {
+        const { data, error } = await supabase.rpc('request_device_change', {
+          p_org_id: orgId,
+          p_device_token: identity.token,
+          p_device_name: deviceName,
+          p_user_agent: identity.userAgent,
+          p_reason: parsed.data.reason,
+        });
+        if (!error && data && typeof data === 'object') {
+          const res = data as { ok?: boolean; message?: string };
+          return { ok: Boolean(res.ok), message: res.message || 'Request submitted.' };
+        }
+      }
+
+      setState((prev) => {
+        const existingPending = (prev.deviceChangeRequests || []).find(
+          (r) =>
+            r.orgId === orgId &&
+            r.userId === currentUser.id &&
+            r.status === 'pending'
+        );
+        const nextRequests = existingPending
+          ? prev.deviceChangeRequests.map((r) =>
+              r.id === existingPending.id
+                ? { ...r, reason: parsed.data.reason, deviceName }
+                : r
+            )
+          : [
+              {
+                id: `dcr-${Date.now()}`,
+                orgId,
+                userId: currentUser.id,
+                studentName: currentUser.fullName,
+                admissionNo: currentUser.admissionNo,
+                requestedDeviceTokenHash: identity.tokenHash,
+                deviceName,
+                userAgent: identity.userAgent,
+                reason: parsed.data.reason,
+                status: 'pending' as const,
+                previousDeviceName: existingPrimary?.deviceName,
+                requestedAt: nowIso,
+              },
+              ...(prev.deviceChangeRequests || []),
+            ];
+
+        return {
+          ...prev,
+          deviceChangeRequests: nextRequests,
+          auditLog: appendAudit(prev, {
+            orgId,
+            actorName: currentUser.fullName,
+            actorRole: 'student',
+            action: 'device.change_requested',
+            target: deviceName,
+            reason: parsed.data.reason,
+          }),
+          lastUpdatedAt: nowIso,
+        };
+      });
+
+      return { ok: true, message: 'Device change request sent to your teacher for approval.' };
+    },
+    [currentUser, session, state.devices]
+  );
+
+  const reviewDeviceChangeRequest = useCallback(
+    async (
+      requestId: string,
+      decision: 'approved' | 'rejected',
+      note?: string
+    ): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      if (!['teacher', 'school_admin', 'system_admin'].includes(session.activeRole)) {
+        return {
+          ok: false,
+          message: 'Only teachers or school admins can approve or reject devices.',
+        };
+      }
+
+      const parsed = reviewDeviceRequestSchema.safeParse({ requestId, decision, note });
+      if (!parsed.success) {
+        return { ok: false, message: parsed.error.issues[0]?.message || 'Invalid review input.' };
+      }
+
+      const req = (state.deviceChangeRequests || []).find((r) => r.id === requestId);
+      if (!req) return { ok: false, message: 'Device change request not found.' };
+      if (req.status !== 'pending') {
+        return { ok: false, message: 'This request has already been reviewed.' };
+      }
+
+      if (supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(requestId)) {
+        const { data, error } = await supabase.rpc('review_device_change_request', {
+          p_request_id: requestId,
+          p_decision: decision,
+          p_note: parsed.data.note || null,
+        });
+        if (!error && data && typeof data === 'object') {
+          const res = data as { ok?: boolean; message?: string };
+          if (!res.ok) return { ok: false, message: res.message || 'Review failed.' };
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const reviewNote = parsed.data.note?.trim() || (decision === 'approved' ? 'Approved by staff' : 'Rejected by staff');
+
+      setState((prev) => {
+        let nextDevices = prev.devices || [];
+        let nextProfiles = prev.profiles;
+
+        if (decision === 'approved') {
+          // Deactivate previous primary devices for this user & org
+          nextDevices = nextDevices.map((d) =>
+            d.orgId === req.orgId && d.userId === req.userId
+              ? { ...d, isPrimary: false, isActive: false, activeSessionId: undefined }
+              : d
+          );
+
+          const existingMatch = nextDevices.find(
+            (d) =>
+              d.orgId === req.orgId &&
+              d.userId === req.userId &&
+              d.deviceTokenHash === req.requestedDeviceTokenHash
+          );
+          if (existingMatch) {
+            nextDevices = nextDevices.map((d) =>
+              d.id === existingMatch.id
+                ? {
+                    ...d,
+                    isPrimary: true,
+                    isActive: true,
+                    deviceName: req.deviceName,
+                    userAgent: req.userAgent,
+                    lastUsedAt: nowIso,
+                  }
+                : d
+            );
+          } else {
+            nextDevices = [
+              {
+                id: `dev-${Date.now()}`,
+                orgId: req.orgId,
+                userId: req.userId,
+                deviceTokenHash: req.requestedDeviceTokenHash,
+                deviceName: req.deviceName,
+                userAgent: req.userAgent,
+                isPrimary: true,
+                isActive: true,
+                lastUsedAt: nowIso,
+                createdAt: nowIso,
+              },
+              ...nextDevices,
+            ];
+          }
+
+          nextProfiles = prev.profiles.map((p) =>
+            p.id === req.userId ? { ...p, registeredDevice: req.deviceName } : p
+          );
+        }
+
+        return {
+          ...prev,
+          devices: nextDevices,
+          profiles: nextProfiles,
+          deviceChangeRequests: (prev.deviceChangeRequests || []).map((r) =>
+            r.id === requestId
+              ? {
+                  ...r,
+                  status: decision,
+                  reviewedBy: currentUser.fullName,
+                  reviewedAt: nowIso,
+                  reviewNote,
+                }
+              : r
+          ),
+          notifications: [
+            {
+              id: `ntf-dev-${Date.now()}`,
+              userId: req.userId,
+              title:
+                decision === 'approved'
+                  ? 'New device approved'
+                  : 'New device request declined',
+              body:
+                decision === 'approved'
+                  ? `${req.deviceName} is now your active primary device. Your previous device has been deactivated.`
+                  : `${req.deviceName} was declined by ${currentUser.fullName}.${reviewNote ? ` Note: ${reviewNote}` : ''}`,
+              channel: 'in_app',
+              critical: true,
+              read: false,
+              createdAt: nowIso,
+            },
+            ...prev.notifications,
+          ],
+          auditLog: appendAudit(prev, {
+            orgId: req.orgId,
+            actorName: currentUser.fullName,
+            actorRole: session.activeRole,
+            action: `device_change.${decision}`,
+            target: `${req.studentName} · ${req.deviceName}`,
+            oldValue: req.previousDeviceName || 'previous device',
+            newValue: decision,
+            reason: reviewNote,
+          }),
+          lastUpdatedAt: nowIso,
+        };
+      });
+
+      return {
+        ok: true,
+        message:
+          decision === 'approved'
+            ? `${req.studentName}'s new device (${req.deviceName}) is now primary.`
+            : `${req.studentName}'s device request was rejected. They remain blocked on that device.`,
+      };
+    },
+    [currentUser, session, state.deviceChangeRequests]
+  );
+
+  const simulateNewDevice = useCallback(async (): Promise<ActionResult> => {
+    if (!session || session.activeRole !== 'student' || !currentUser) {
+      return { ok: false, message: 'Switch to the student role to test a new device.' };
+    }
+    const newIdentity = await rotateSimulatedNewDeviceIdentity();
+    const orgId = session.activeOrgId || 'org-1';
+    const existingPrimary = (state.devices || []).find(
+      (d) => d.orgId === orgId && d.userId === currentUser.id && d.isPrimary && d.isActive
+    );
+    const nowIso = new Date().toISOString();
+
+    if (existingPrimary) {
+      const reqId = `dcr-${Date.now()}`;
+      setState((prev) => ({
+        ...prev,
+        deviceChangeRequests: [
+          {
+            id: reqId,
+            orgId,
+            userId: currentUser.id,
+            studentName: currentUser.fullName,
+            admissionNo: currentUser.admissionNo,
+            requestedDeviceTokenHash: newIdentity.tokenHash,
+            deviceName: newIdentity.deviceName,
+            userAgent: newIdentity.userAgent,
+            reason: 'Simulated sign-in from a second unregistered device.',
+            status: 'pending',
+            previousDeviceName: existingPrimary.deviceName,
+            requestedAt: nowIso,
+          },
+          ...(prev.deviceChangeRequests || []),
+        ],
+        lastUpdatedAt: nowIso,
+      }));
+      setDeviceStatus({
+        status: 'pending_approval',
+        deviceName: newIdentity.deviceName,
+        primaryDeviceName: existingPrimary.deviceName,
+        requestId: reqId,
+        message: 'This is a new device. Waiting for teacher approval.',
+        checkedAt: nowIso,
+      });
+      return {
+        ok: true,
+        message:
+          'Switched to a new device token. Sensitive actions are now blocked until a teacher approves this request.',
+      };
+    }
+
+    await ensureStudentDeviceRegistered();
+    return { ok: true, message: 'New device registered as primary.' };
+  }, [currentUser, ensureStudentDeviceRegistered, session, state.devices]);
 
   const signInAsDemo = useCallback(
     (role: UserRole) => {
       const target =
         state.profiles.find((p) => p.roles.some((r) => r.role === role)) ?? state.profiles[0];
       const orgId = target.roles.find((r) => r.role === role)?.orgId ?? state.organizations[0].id;
-      const browserDeviceId = getBrowserDeviceId();
       setSession({ userId: target.id, activeRole: role, activeOrgId: orgId });
       setState((prev) => ({
         ...prev,
-        profiles:
-          role === 'student'
-            ? prev.profiles.map((p) =>
-                p.id === target.id && (!p.deviceId || p.deviceId === 'dev-a14-1042')
-                  ? { ...p, deviceId: browserDeviceId }
-                  : p
-              )
-            : prev.profiles,
         lastUpdatedAt: new Date().toISOString(),
         auditLog: appendAudit(prev, {
           orgId,
@@ -1068,26 +1692,9 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         };
       }
 
-      // Strict device binding check
-      const registeredDeviceId = currentUser?.deviceId;
-      if (registeredDeviceId && registeredDeviceId !== deviceId) {
-        setState((prev) => ({
-          ...prev,
-          attendanceEvents: appendAttendanceEvent(prev, {
-            orgId: cls.orgId,
-            classId: cls.id,
-            sessionId,
-            studentId,
-            studentName,
-            deviceId,
-            eventType: 'device_mismatch',
-            roundNumber: round,
-            success: false,
-            reason: 'Code submitted from an unregistered browser or device.',
-            createdAt: nowIso,
-          }),
-          lastUpdatedAt: nowIso,
-        }));
+      // Strict CSPRNG device binding check against registered primary device hash
+      const deviceCheck = await verifyCurrentDeviceForAction('submit_rotating_code', sessionId);
+      if (!deviceCheck.ok) {
         broadcastLiveSessionEvent({
           type: 'code:submitted',
           sessionId,
@@ -1095,12 +1702,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           at: nowIso,
           data: { studentId, round, success: false, status: 'device_mismatch' },
         });
-        return {
-          ok: false,
-          code: 'device_mismatch',
-          message:
-            'Wrong device detected. Use your registered device or submit a device change request to your teacher.',
-        };
+        return deviceCheck;
       }
 
       // Derive valid codes for current round ± 1
@@ -1217,7 +1819,14 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         message: 'Verified. Rotating code accepted and linked to your registered device.',
       };
     },
-    [currentUser, state.attendanceEvents, state.classes, state.enrollments, state.sessions]
+    [
+      currentUser,
+      state.attendanceEvents,
+      state.classes,
+      state.enrollments,
+      state.sessions,
+      verifyCurrentDeviceForAction,
+    ]
   );
 
   const markChallengeMissed = useCallback(
@@ -1304,6 +1913,12 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const cls = state.classes.find((c) => c.id === ses?.classId);
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
+
+      // Strict device binding check before answering random pop-up checks
+      const deviceCheck = await verifyCurrentDeviceForAction('answer_challenge', chl.sessionId);
+      if (!deviceCheck.ok) {
+        return deviceCheck;
+      }
 
       // Supabase RPC path when connected and UUID challenge
       if (supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(challengeId)) {
@@ -1464,11 +2079,18 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         message: 'Presence confirmed. Your response has been logged.',
       };
     },
-    [currentUser, markChallengeMissed, state.challenges, state.classes, state.sessions]
+    [
+      currentUser,
+      markChallengeMissed,
+      state.challenges,
+      state.classes,
+      state.sessions,
+      verifyCurrentDeviceForAction,
+    ]
   );
 
   const recordStudentJoin = useCallback(
-    (sessionId: string): ActionResult => {
+    async (sessionId: string): Promise<ActionResult> => {
       const ses = state.sessions.find((s) => s.id === sessionId);
       if (!ses) return { ok: false, message: 'Session not found.' };
       const studentId = currentUser?.id || 'usr-student-1';
@@ -1490,6 +2112,13 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           message: 'Payment required. Complete M-Pesa payment or request an exemption before joining.',
         };
       }
+
+      // Enforce device binding before issuing join token
+      const deviceCheck = await verifyCurrentDeviceForAction('join_session', sessionId);
+      if (!deviceCheck.ok) {
+        return deviceCheck;
+      }
+
       const token = generateToken(10);
       setState((prev) => {
         const exists = prev.attendance.some(
@@ -1544,7 +2173,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         code: token,
       };
     },
-    [currentUser, state.enrollments, state.sessions]
+    [currentUser, state.enrollments, state.sessions, verifyCurrentDeviceForAction]
   );
 
   const submitConnectionClaim = useCallback(
@@ -3388,6 +4017,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         state,
         session,
         currentUser,
+        deviceStatus,
         signInAsDemo,
         signInWithEmail,
         signInWithGoogle,
@@ -3402,6 +4032,11 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         answerChallenge,
         markChallengeMissed,
         recordStudentJoin,
+        ensureStudentDeviceRegistered,
+        verifyCurrentDeviceForAction,
+        submitManualDeviceChangeRequest,
+        reviewDeviceChangeRequest,
+        simulateNewDevice,
         submitConnectionClaim,
         requestDeviceChange,
         initiateDarajaPayment,

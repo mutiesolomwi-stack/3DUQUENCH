@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Lock, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
+import { DeviceApprovalQueue } from '../device/DeviceApprovalQueue';
 import { formatDateShort, formatEAT, formatKES } from '../../lib/verification';
 
 export const AdminView: React.FC = () => {
@@ -193,6 +194,9 @@ export const AdminView: React.FC = () => {
           </section>
         </div>
       )}
+
+      {/* Device Change Requests Approval Queue */}
+      <DeviceApprovalQueue orgId={org.id} />
 
       {/* Attendance Trend Chart (clean inline SVG bar visual) + SMS Budget */}
       <div className="grid gap-5 lg:grid-cols-12">

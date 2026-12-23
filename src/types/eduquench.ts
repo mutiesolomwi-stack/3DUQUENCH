@@ -164,6 +164,38 @@ export interface AttendanceEvent {
   createdAt: string;
 }
 
+export interface DeviceRecord {
+  id: string;
+  orgId: string;
+  userId: string;
+  deviceTokenHash: string;
+  deviceName: string;
+  userAgent: string;
+  isPrimary: boolean;
+  isActive: boolean;
+  activeSessionId?: string;
+  lastUsedAt: string;
+  createdAt: string;
+}
+
+export interface DeviceChangeRequest {
+  id: string;
+  orgId: string;
+  userId: string;
+  studentName: string;
+  admissionNo?: string;
+  requestedDeviceTokenHash: string;
+  deviceName: string;
+  userAgent: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  previousDeviceName?: string;
+  requestedAt: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+}
+
 export interface AttendanceRecord {
   id: string;
   sessionId: string;
@@ -339,6 +371,8 @@ export interface AppState {
   invitationLinks: InvitationLink[];
   attendance: AttendanceRecord[];
   attendanceEvents: AttendanceEvent[];
+  devices: DeviceRecord[];
+  deviceChangeRequests: DeviceChangeRequest[];
   payments: PaymentRecord[];
   reviews: ReviewRequest[];
   messages: ChatMessage[];

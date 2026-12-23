@@ -17,6 +17,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { useEduquench } from '../../store/useEduquenchStore';
 import { StatusBadge } from '../StatusBadge';
 import { StudentChallengeModal } from '../attendance/StudentChallengeModal';
+import { StudentDeviceStatusCard } from '../device/StudentDeviceStatusCard';
 import { subscribeToLiveSession } from '../../lib/attendance/liveChannel';
 import { formatDateShort, formatEAT, formatKES } from '../../lib/verification';
 import { iosSpringSheet, playSoftChime } from '../../lib/motion';
@@ -26,16 +27,20 @@ export const StudentView: React.FC = () => {
   const {
     state,
     currentUser,
+    deviceStatus,
     submitRotatingCode,
     answerChallenge,
     markChallengeMissed,
     recordStudentJoin,
     submitConnectionClaim,
-    requestDeviceChange,
+    submitManualDeviceChangeRequest,
     initiateDarajaPayment,
     lookupPastedSms,
     toggleNotificationPref,
   } = useEduquench();
+
+  const isDeviceBlocked =
+    deviceStatus.status === 'pending_approval' || deviceStatus.status === 'rejected';
 
   const studentId = currentUser?.id || 'usr-student-1';
   const myEnrollments = state.enrollments.filter((e) => e.studentId === studentId);
@@ -99,10 +104,11 @@ export const StudentView: React.FC = () => {
     ? Math.round((verifiedCount / myAttendance.length) * 100)
     : 0;
 
-  const handleJoin = (sessionId: string, meetingUrl: string, title: string) => {
-    const res = recordStudentJoin(sessionId);
+  const handleJoin = async (sessionId: string, meetingUrl: string, title: string) => {
+    const res = await recordStudentJoin(sessionId);
     if (!res.ok) {
       setCodeFeedback({ ok: false, msg: res.message });
+      playSoftChime(false);
       return;
     }
     playSoftChime(true);
@@ -223,6 +229,9 @@ export const StudentView: React.FC = () => {
         </div>
       </div>
 
+      {/* Device Binding Status & Block Notice */}
+      <StudentDeviceStatusCard />
+
       {/* Incoming Random Pop-Up Check Modal */}
       <StudentChallengeModal
         challenge={activeChallenge}
@@ -251,12 +260,20 @@ export const StudentView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() =>
-                    handleJoin(liveSession.id, liveSession.meetingUrl, liveSession.title)
+                    void handleJoin(liveSession.id, liveSession.meetingUrl, liveSession.title)
                   }
-                  className="inline-flex h-12 items-center gap-2 rounded-full bg-[var(--tone-accent)] px-6 text-[14.5px] font-medium text-[var(--tone-ink-on-accent)] transition-transform hover:bg-[var(--tone-accent-hover)] active:scale-[0.98]"
+                  className={`inline-flex min-h-[48px] items-center gap-2 rounded-full px-6 text-[14.5px] font-medium transition-transform active:scale-[0.98] ${
+                    isDeviceBlocked
+                      ? 'border border-[var(--tone-warning-border)] bg-[var(--tone-warning-soft)] text-[var(--tone-warning)]'
+                      : 'bg-[var(--tone-accent)] text-[var(--tone-ink-on-accent)] hover:bg-[var(--tone-accent-hover)]'
+                  }`}
                 >
                   <ExternalLink className="h-4 w-4" strokeWidth={1.8} />
-                  <span>Join class via Eduquench</span>
+                  <span>
+                    {isDeviceBlocked
+                      ? 'Join locked (new device pending)'
+                      : 'Join class via Eduquench'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -889,10 +906,13 @@ export const StudentView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    requestDeviceChange('cls-math-9e', newDevice, deviceReason);
-                    setDeviceSent(true);
-                    setNewDevice('');
-                    setDeviceReason('');
+                    void submitManualDeviceChangeRequest(deviceReason, newDevice).then((res) => {
+                      if (res.ok) {
+                        setDeviceSent(true);
+                        setNewDevice('');
+                        setDeviceReason('');
+                      }
+                    });
                   }}
                   className="h-10 rounded-full bg-[var(--tone-accent)] px-5 text-[13px] font-medium text-white"
                 >

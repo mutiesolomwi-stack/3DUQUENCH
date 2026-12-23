@@ -10,6 +10,7 @@ import { useEduquench } from '../../store/useEduquenchStore';
 import { StatusBadge } from '../StatusBadge';
 import { TeacherLiveCodePanel } from '../attendance/TeacherLiveCodePanel';
 import { AttendanceEventsFeed } from '../attendance/AttendanceEventsFeed';
+import { DeviceApprovalQueue } from '../device/DeviceApprovalQueue';
 import { subscribeToLiveSession } from '../../lib/attendance/liveChannel';
 import { iosSpringSheet } from '../../lib/motion';
 import type { AttendanceRecord, AttendanceStatus } from '../../types/eduquench';
@@ -265,6 +266,9 @@ export const TeacherView: React.FC = () => {
 
       {/* Append-Only Live Attendance Events Feed */}
       <AttendanceEventsFeed events={state.attendanceEvents || []} sessionId={liveSession.id} />
+
+      {/* Device Change Requests Approval Queue */}
+      <DeviceApprovalQueue orgId={activeClass.orgId} readOnly={isAssistant} />
 
       {/* Review Queue + First-Stage Refund Approvals */}
       <div className="grid gap-5 lg:grid-cols-2">
