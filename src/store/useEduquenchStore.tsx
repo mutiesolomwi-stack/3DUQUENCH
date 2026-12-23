@@ -41,10 +41,13 @@ import {
   type InvitationCreateInput,
   type InvitationRequestInput,
 } from '../lib/schemas/invitations';
+import { createOverrideSchema } from '../lib/schemas/override';
+import { getEffectiveAttendanceStatus } from '../lib/attendance/effectiveStatus';
 import type {
   AppState,
   AttendanceEvent,
   AttendanceEventType,
+  AttendanceOverride,
   AttendanceRule,
   AttendanceStatus,
   ChatMessage,
@@ -175,7 +178,11 @@ interface EduquenchContextValue {
   lookupPastedSms: (rawText: string) => ActionResult;
   requestRefund: (paymentId: string, reason: string) => void;
   approveRefundStage: (paymentId: string, stage: 'teacher' | 'system_admin') => void;
-  overrideAttendance: (recordId: string, status: AttendanceStatus, reason: string) => void;
+  overrideAttendance: (
+    recordId: string,
+    status: AttendanceStatus,
+    reason: string
+  ) => Promise<ActionResult>;
   resolveReview: (reviewId: string, decision: 'approved' | 'rejected', note: string) => void;
   updateClassRules: (classId: string, patch: Partial<AttendanceRule>) => void;
   grantExemption: (classId: string, studentName: string, admissionNo: string, reason: string) => void;
@@ -257,6 +264,7 @@ function loadState(): AppState {
           classes: normalizedClasses,
           enrollments: normalizedEnrollments,
           invitationLinks: normalizedLinks,
+          overrides: Array.isArray(parsed.overrides) ? parsed.overrides : INITIAL_STATE.overrides,
           attendanceEvents: Array.isArray(parsed.attendanceEvents)
             ? parsed.attendanceEvents
             : INITIAL_STATE.attendanceEvents,
@@ -304,10 +312,14 @@ function appendAudit(
   prevState: AppState,
   entry: {
     orgId: string;
+    actorId?: string;
     actorName: string;
     actorRole: UserRole | 'system';
     action: string;
     target: string;
+    classId?: string;
+    sessionId?: string;
+    studentId?: string;
     oldValue?: string;
     newValue?: string;
     reason?: string;
@@ -2460,40 +2472,151 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const overrideAttendance = useCallback(
-    (recordId: string, status: AttendanceStatus, reason: string) => {
-      if (!reason.trim()) return;
+    async (
+      recordId: string,
+      status: AttendanceStatus,
+      reason: string
+    ): Promise<ActionResult> => {
+      const parsed = createOverrideSchema.safeParse({
+        attendanceRecordId: recordId,
+        newStatus: status,
+        reason,
+      });
+      if (!parsed.success) {
+        return {
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Please check the override details.',
+        };
+      }
+
+      const activeRole = session?.activeRole;
+      if (
+        !activeRole ||
+        (activeRole !== 'teacher' &&
+          activeRole !== 'school_admin' &&
+          activeRole !== 'system_admin')
+      ) {
+        return {
+          ok: false,
+          message: 'Only assigned teachers, school admins, or system admins may override attendance.',
+        };
+      }
+
+      const rec = state.attendance.find((r) => r.id === parsed.data.attendanceRecordId);
+      if (!rec) {
+        return { ok: false, message: 'Attendance record could not be found.' };
+      }
+
+      const cls = state.classes.find((c) => c.id === rec.classId);
+      const actorId = currentUser?.id || 'usr-teacher-1';
+      const actorName = currentUser?.fullName || 'Teacher';
+
+      // Enforce class assignment for teachers
+      if (
+        activeRole === 'teacher' &&
+        cls &&
+        cls.teacherId !== actorId &&
+        !(cls.teacherIds || []).includes(actorId)
+      ) {
+        return {
+          ok: false,
+          message: 'You are not assigned as a teacher for this class.',
+        };
+      }
+
+      const orgId = cls?.orgId || 'org-1';
+      const oldEffectiveStatus = getEffectiveAttendanceStatus(rec, state.overrides);
+      const nowIso = new Date().toISOString();
+
+      // Call Supabase security-definer RPC when configured with UUID records
+      const uuidPattern =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      if (isSupabaseConfigured() && supabase && uuidPattern.test(rec.id)) {
+        try {
+          const { error } = await supabase.rpc('create_attendance_override', {
+            p_attendance_record_id: rec.id,
+            p_new_status: parsed.data.newStatus,
+            p_reason: parsed.data.reason,
+          });
+          if (error) {
+            return {
+              ok: false,
+              message: error.message || 'Unable to save override on the server.',
+            };
+          }
+        } catch {
+          return {
+            ok: false,
+            message: 'Network error while saving override. Please try again.',
+          };
+        }
+      }
+
+      const newOverride: AttendanceOverride = {
+        id: `ovr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        orgId,
+        classId: rec.classId,
+        sessionId: rec.sessionId,
+        attendanceRecordId: rec.id,
+        studentId: rec.studentId,
+        studentName: rec.studentName,
+        admissionNo: rec.admissionNo,
+        // Original computedStatus is NEVER modified
+        computedStatus: rec.computedStatus,
+        oldStatus: oldEffectiveStatus,
+        newStatus: parsed.data.newStatus,
+        reason: parsed.data.reason,
+        createdBy: actorId,
+        createdByName: actorName,
+        createdByRole: activeRole,
+        createdAt: nowIso,
+      };
+
       setState((prev) => {
-        const rec = prev.attendance.find((r) => r.id === recordId);
-        if (!rec) return prev;
+        const currentRec = prev.attendance.find((r) => r.id === rec.id);
+        if (!currentRec) return prev;
         return {
           ...prev,
+          // Keep original computedStatus untouched; mirror latest override summary for legacy views
           attendance: prev.attendance.map((r) =>
-            r.id === recordId
+            r.id === rec.id
               ? {
                   ...r,
-                  overrideStatus: status,
-                  overrideReason: reason.trim(),
-                  overrideBy: currentUser?.fullName || 'Teacher',
-                  overrideAt: new Date().toISOString(),
+                  overrideStatus: parsed.data.newStatus,
+                  overrideReason: parsed.data.reason,
+                  overrideBy: actorName,
+                  overrideAt: nowIso,
                   status: 'overridden',
                 }
               : r
           ),
+          // Append-only overrides layer
+          overrides: [...(prev.overrides || []), newOverride],
+          // Append-only hash-chained audit entry
           auditLog: appendAudit(prev, {
-            orgId: 'org-1',
-            actorName: currentUser?.fullName || 'Teacher',
-            actorRole: session?.activeRole || 'teacher',
+            orgId,
+            actorId,
+            actorName,
+            actorRole: activeRole,
             action: 'attendance.override',
-            target: `${rec.studentName} (${rec.admissionNo})`,
-            oldValue: rec.computedStatus,
-            newValue: status,
-            reason: reason.trim(),
+            target: `${currentRec.studentName} (${currentRec.admissionNo})`,
+            classId: currentRec.classId,
+            sessionId: currentRec.sessionId,
+            studentId: currentRec.studentId,
+            oldValue: oldEffectiveStatus,
+            newValue: parsed.data.newStatus,
+            reason: parsed.data.reason,
           }),
-          lastUpdatedAt: new Date().toISOString(),
+          lastUpdatedAt: nowIso,
         };
       });
+
+      return {
+        ok: true,
+        message: `Override saved for ${rec.studentName}. Original computed status remains preserved in the immutable audit log.`,
+      };
     },
-    [currentUser, session]
+    [currentUser, session, state.attendance, state.classes, state.overrides]
   );
 
   const resolveReview = useCallback(

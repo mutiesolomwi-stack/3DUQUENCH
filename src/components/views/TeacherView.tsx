@@ -7,13 +7,18 @@ import {
   X,
 } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
-import { StatusBadge } from '../StatusBadge';
+import { EffectiveStatusBadge } from '../StatusBadge';
 import { TeacherLiveCodePanel } from '../attendance/TeacherLiveCodePanel';
 import { AttendanceEventsFeed } from '../attendance/AttendanceEventsFeed';
+import { OverrideDialog } from '../attendance/OverrideDialog';
 import { DeviceApprovalQueue } from '../device/DeviceApprovalQueue';
 import { subscribeToLiveSession } from '../../lib/attendance/liveChannel';
-import { iosSpringSheet } from '../../lib/motion';
-import type { AttendanceRecord, AttendanceStatus } from '../../types/eduquench';
+import {
+  getAttendanceStatusDetails,
+  getEffectiveAttendanceStatus,
+  isCountedAsPresent,
+} from '../../lib/attendance/effectiveStatus';
+import type { AttendanceRecord } from '../../types/eduquench';
 
 export const TeacherView: React.FC = () => {
   const {
@@ -34,8 +39,7 @@ export const TeacherView: React.FC = () => {
 
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [overrideTarget, setOverrideTarget] = useState<AttendanceRecord | null>(null);
-  const [overrideStatus, setOverrideStatus] = useState<AttendanceStatus>('excused');
-  const [overrideReason, setOverrideReason] = useState('');
+  const [overrideNotice, setOverrideNotice] = useState('');
 
   const [showRules, setShowRules] = useState(false);
 
@@ -47,15 +51,20 @@ export const TeacherView: React.FC = () => {
   }, [liveSession.id]);
 
   const verifiedCount = liveAttendance.filter((r) =>
-    ['verified_present', 'excused', 'overridden'].includes(r.status)
+    isCountedAsPresent(getEffectiveAttendanceStatus(r, state.overrides))
   ).length;
 
-  const handleOverrideSave = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!overrideTarget || !overrideReason.trim()) return;
-    overrideAttendance(overrideTarget.id, overrideStatus, overrideReason);
-    setOverrideTarget(null);
-    setOverrideReason('');
+  const handleOverrideSubmit = async (
+    recordId: string,
+    newStatus: Parameters<typeof overrideAttendance>[1],
+    reason: string
+  ) => {
+    const res = await overrideAttendance(recordId, newStatus, reason);
+    if (res.ok) {
+      setOverrideNotice(res.message);
+      window.setTimeout(() => setOverrideNotice(''), 4500);
+    }
+    return res;
   };
 
   return (
@@ -205,6 +214,11 @@ export const TeacherView: React.FC = () => {
             Live session evidence
           </h2>
         </div>
+        {overrideNotice && (
+          <div className="border-b border-[var(--tone-border)] bg-[var(--tone-success)]/5 px-5 py-2.5 text-[12.5px] font-medium text-[var(--tone-success)] sm:px-6">
+            {overrideNotice}
+          </div>
+        )}
         <div className="overflow-x-auto">
           <table className="w-full min-w-[700px] text-left text-[13.5px]">
             <thead className="border-b border-[var(--tone-border)] text-[12px] font-medium text-[var(--tone-ink-subtle)]">
@@ -218,47 +232,52 @@ export const TeacherView: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--tone-border)]">
-              {liveAttendance.map((rec) => (
-                <tr key={rec.id} className="hover:bg-[var(--tone-paper-muted)]/40">
-                  <td className="px-5 py-3.5 sm:px-6">
-                    <p className="font-medium text-[var(--tone-ink)]">{rec.studentName}</p>
-                    <p className="font-mono-code text-[11.5px] text-[var(--tone-ink-subtle)]">
-                      {rec.admissionNo}
-                    </p>
-                  </td>
-                  <td className="px-4 py-3.5 text-[12.5px] text-[var(--tone-ink-muted)]">
-                    {rec.deviceMatched ? 'Bound' : 'Unseen'} ·{' '}
-                    {rec.codeVerified ? 'Code ok' : 'No code'}
-                  </td>
-                  <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
-                    {rec.minutesPresent} min
-                  </td>
-                  <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
-                    {rec.checksPassed} / {rec.checksSent}
-                  </td>
-                  <td className="px-4 py-3.5">
-                    <StatusBadge status={rec.status} compact />
-                  </td>
-                  <td className="px-5 py-3.5 text-right sm:px-6">
-                    {!isAssistant ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOverrideTarget(rec);
-                          setOverrideStatus('excused');
-                          setOverrideReason('');
-                        }}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--tone-border)] px-3 text-[12px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)]"
-                      >
-                        <PenLine className="h-3 w-3" strokeWidth={1.7} />
-                        <span>Override</span>
-                      </button>
-                    ) : (
-                      <span className="text-[12px] text-[var(--tone-ink-subtle)]">Read-only</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
+              {liveAttendance.map((rec) => {
+                const statusInfo = getAttendanceStatusDetails(rec, state.overrides);
+                return (
+                  <tr key={rec.id} className="hover:bg-[var(--tone-paper-muted)]/40">
+                    <td className="px-5 py-3.5 sm:px-6">
+                      <p className="font-medium text-[var(--tone-ink)]">{rec.studentName}</p>
+                      <p className="font-mono-code text-[11.5px] text-[var(--tone-ink-subtle)]">
+                        {rec.admissionNo}
+                      </p>
+                    </td>
+                    <td className="px-4 py-3.5 text-[12.5px] text-[var(--tone-ink-muted)]">
+                      {rec.deviceMatched ? 'Bound' : 'Unseen'} ·{' '}
+                      {rec.codeVerified ? 'Code ok' : 'No code'}
+                    </td>
+                    <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
+                      {rec.minutesPresent} min
+                    </td>
+                    <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
+                      {rec.checksPassed} / {rec.checksSent}
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <EffectiveStatusBadge
+                        effectiveStatus={statusInfo.effectiveStatus}
+                        originalStatus={statusInfo.originalStatus}
+                        isOverridden={statusInfo.isOverridden}
+                        overrideReason={statusInfo.latestReason}
+                        compact
+                      />
+                    </td>
+                    <td className="px-5 py-3.5 text-right sm:px-6">
+                      {!isAssistant ? (
+                        <button
+                          type="button"
+                          onClick={() => setOverrideTarget(rec)}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[var(--tone-border)] px-3.5 text-[12px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)]"
+                        >
+                          <PenLine className="h-3 w-3" strokeWidth={1.7} />
+                          <span>Override</span>
+                        </button>
+                      ) : (
+                        <span className="text-[12px] text-[var(--tone-ink-subtle)]">Read-only</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -365,81 +384,14 @@ export const TeacherView: React.FC = () => {
         </section>
       </div>
 
-      {/* Override Reason Modal */}
-      <AnimatePresence>
-        {overrideTarget && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
-            onClick={() => setOverrideTarget(null)}
-          >
-            <motion.form
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              transition={iosSpringSheet}
-              onClick={(e) => e.stopPropagation()}
-              onSubmit={handleOverrideSave}
-              className="tone-paper w-full max-w-md space-y-4 p-6"
-            >
-              <div>
-                <h3 className="text-[18px] font-semibold text-[var(--tone-ink)]">
-                  Override attendance
-                </h3>
-                <p className="mt-1 text-[13px] text-[var(--tone-ink-muted)]">
-                  {overrideTarget.studentName}. The original computed value stays recorded in the
-                  immutable audit log.
-                </p>
-              </div>
-              <div>
-                <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
-                  New status
-                </label>
-                <select
-                  value={overrideStatus}
-                  onChange={(e) => setOverrideStatus(e.target.value as AttendanceStatus)}
-                  className="h-11 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3 text-[14px] text-[var(--tone-ink)]"
-                >
-                  <option value="verified_present">Verified present</option>
-                  <option value="excused">Excused</option>
-                  <option value="late">Late</option>
-                  <option value="absent">Absent</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
-                  Required reason (logged publicly to school admin)
-                </label>
-                <textarea
-                  required
-                  rows={3}
-                  value={overrideReason}
-                  onChange={(e) => setOverrideReason(e.target.value)}
-                  placeholder="Enter clear factual reason for this change..."
-                  className="w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 p-3 text-base text-[var(--tone-ink)] sm:text-[13.5px]"
-                />
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setOverrideTarget(null)}
-                  className="h-10 rounded-full border border-[var(--tone-border)] px-4 text-[13px] font-medium text-[var(--tone-ink)]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="h-10 rounded-full bg-[var(--tone-accent)] px-5 text-[13px] font-medium text-white"
-                >
-                  Save override
-                </button>
-              </div>
-            </motion.form>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Reusable Teacher Override Dialog */}
+      <OverrideDialog
+        record={overrideTarget}
+        overrides={state.overrides || []}
+        sessionTitle={liveSession.title}
+        onClose={() => setOverrideTarget(null)}
+        onSubmit={handleOverrideSubmit}
+      />
     </div>
   );
 };

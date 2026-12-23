@@ -1,9 +1,16 @@
 import React, { useState } from 'react';
-import { Award, Download, ExternalLink, Printer } from 'lucide-react';
+import { Award, Download, ExternalLink, PenLine, Printer } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useEduquench } from '../../store/useEduquenchStore';
-import { StatusBadge } from '../StatusBadge';
+import { EffectiveStatusBadge } from '../StatusBadge';
+import { OverrideDialog } from '../attendance/OverrideDialog';
+import {
+  getAttendanceStatusDetails,
+  getEffectiveAttendanceStatus,
+  isCountedAsPresent,
+} from '../../lib/attendance/effectiveStatus';
 import { formatDateShort, formatKES } from '../../lib/verification';
+import type { AttendanceRecord } from '../../types/eduquench';
 
 interface ReportsAndCertsViewProps {
   onVerifyCert: (code: string) => void;
@@ -27,30 +34,54 @@ const REPORT_TABS: { key: ReportKey; label: string }[] = [
 ];
 
 export const ReportsAndCertsView: React.FC<ReportsAndCertsViewProps> = ({ onVerifyCert }) => {
-  const { state, session, issueCertificate, revokeCertificate, logExport } = useEduquench();
+  const {
+    state,
+    session,
+    overrideAttendance,
+    issueCertificate,
+    revokeCertificate,
+    logExport,
+  } = useEduquench();
   const [activeReport, setActiveReport] = useState<ReportKey>('attendance_sheet');
   const [exportNote, setExportNote] = useState('');
   const [selectedStudentId, setSelectedStudentId] = useState('usr-student-1');
   const [certMsg, setCertMsg] = useState('');
+  const [overrideTarget, setOverrideTarget] = useState<AttendanceRecord | null>(null);
+  const [overrideNotice, setOverrideNotice] = useState('');
 
   const canIssueCert =
     session?.activeRole === 'school_admin' ||
     session?.activeRole === 'system_admin' ||
     session?.activeRole === 'teacher';
 
+  const canOverride = canIssueCert;
+
   const students = state.profiles.filter((p) => p.roles.some((r) => r.role === 'student'));
 
   const buildCsvRows = (): string[][] => {
     if (activeReport === 'attendance_sheet') {
       return [
-        ['Student', 'Admission No', 'Minutes Present', 'Checks Passed', 'Status'],
-        ...state.attendance.map((r) => [
-          r.studentName,
-          r.admissionNo,
-          String(r.minutesPresent),
-          `${r.checksPassed}/${r.checksSent}`,
-          r.status,
-        ]),
+        [
+          'Student',
+          'Admission No',
+          'Minutes Present',
+          'Checks Passed',
+          'Original Computed Status',
+          'Effective Status',
+          'Override Reason',
+        ],
+        ...state.attendance.map((r) => {
+          const info = getAttendanceStatusDetails(r, state.overrides);
+          return [
+            r.studentName,
+            r.admissionNo,
+            String(r.minutesPresent),
+            `${r.checksPassed}/${r.checksSent}`,
+            info.originalStatus,
+            info.effectiveStatus,
+            info.latestReason || '',
+          ];
+        }),
       ];
     }
     if (activeReport === 'reconciliation') {
@@ -68,15 +99,27 @@ export const ReportsAndCertsView: React.FC<ReportsAndCertsViewProps> = ({ onVeri
       ];
     }
     return [
-      ['Student', 'Admission No', 'Late Min', 'Early Exit Min', 'Status', 'Override Reason'],
-      ...state.attendance.map((r) => [
-        r.studentName,
-        r.admissionNo,
-        String(r.lateMinutes),
-        String(r.leftEarlyMinutes),
-        r.status,
-        r.overrideReason || '',
-      ]),
+      [
+        'Student',
+        'Admission No',
+        'Late Min',
+        'Early Exit Min',
+        'Original Computed Status',
+        'Effective Status',
+        'Override Reason',
+      ],
+      ...state.attendance.map((r) => {
+        const info = getAttendanceStatusDetails(r, state.overrides);
+        return [
+          r.studentName,
+          r.admissionNo,
+          String(r.lateMinutes),
+          String(r.leftEarlyMinutes),
+          info.originalStatus,
+          info.effectiveStatus,
+          info.latestReason || '',
+        ];
+      }),
     ];
   };
 
@@ -168,49 +211,88 @@ export const ReportsAndCertsView: React.FC<ReportsAndCertsViewProps> = ({ onVeri
             {REPORT_TABS.find((t) => t.key === activeReport)?.label}
           </h2>
         </div>
+        {overrideNotice && (
+          <div className="border-b border-[var(--tone-border)] bg-[var(--tone-success)]/5 px-5 py-2.5 text-[12.5px] font-medium text-[var(--tone-success)] sm:px-6">
+            {overrideNotice}
+          </div>
+        )}
         <div className="overflow-x-auto">
           {(activeReport === 'attendance_sheet' || activeReport === 'late_early' || activeReport === 'overrides') && (
-            <table className="w-full min-w-[680px] text-left text-[13.5px]">
+            <table className="w-full min-w-[760px] text-left text-[13.5px]">
               <thead className="border-b border-[var(--tone-border)] text-[12px] font-medium text-[var(--tone-ink-subtle)]">
                 <tr>
                   <th className="px-5 py-3">Learner</th>
                   <th className="px-4 py-3">Time present</th>
                   <th className="px-4 py-3">Late / Early</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-5 py-3">Note / Reason</th>
+                  <th className="px-4 py-3">Effective status</th>
+                  <th className="px-4 py-3">Note / Reason</th>
+                  {canOverride && <th className="no-print px-5 py-3 text-right">Action</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--tone-border)]">
                 {state.attendance
-                  .filter((r) =>
-                    activeReport === 'overrides'
-                      ? Boolean(r.overrideReason)
-                      : activeReport === 'late_early'
-                        ? r.lateMinutes > 0 || r.leftEarlyMinutes > 0
-                        : true
-                  )
-                  .map((r) => (
-                    <tr key={r.id}>
-                      <td className="px-5 py-3.5 font-medium text-[var(--tone-ink)]">
-                        {r.studentName}{' '}
-                        <span className="font-mono-code block text-[11.5px] font-normal text-[var(--tone-ink-subtle)]">
-                          {r.admissionNo}
-                        </span>
-                      </td>
-                      <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
-                        {r.minutesPresent} min
-                      </td>
-                      <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
-                        +{r.lateMinutes}m / -{r.leftEarlyMinutes}m
-                      </td>
-                      <td className="px-4 py-3.5">
-                        <StatusBadge status={r.status} compact />
-                      </td>
-                      <td className="px-5 py-3.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
-                        {r.overrideReason || `Checks ${r.checksPassed}/${r.checksSent}`}
-                      </td>
-                    </tr>
-                  ))}
+                  .filter((r) => {
+                    const info = getAttendanceStatusDetails(r, state.overrides);
+                    if (activeReport === 'overrides') return info.isOverridden;
+                    if (activeReport === 'late_early') {
+                      return r.lateMinutes > 0 || r.leftEarlyMinutes > 0;
+                    }
+                    return true;
+                  })
+                  .map((r) => {
+                    const info = getAttendanceStatusDetails(r, state.overrides);
+                    return (
+                      <tr key={r.id} className="hover:bg-[var(--tone-paper-muted)]/35">
+                        <td className="px-5 py-3.5 font-medium text-[var(--tone-ink)]">
+                          {r.studentName}{' '}
+                          <span className="font-mono-code block text-[11.5px] font-normal text-[var(--tone-ink-subtle)]">
+                            {r.admissionNo}
+                          </span>
+                        </td>
+                        <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
+                          {r.minutesPresent} min
+                        </td>
+                        <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
+                          +{r.lateMinutes}m / -{r.leftEarlyMinutes}m
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <EffectiveStatusBadge
+                            effectiveStatus={info.effectiveStatus}
+                            originalStatus={info.originalStatus}
+                            isOverridden={info.isOverridden}
+                            overrideReason={info.latestReason}
+                            compact
+                          />
+                        </td>
+                        <td className="px-4 py-3.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
+                          {info.latestReason ? (
+                            <>
+                              <span>{info.latestReason}</span>
+                              {info.latestByName && (
+                                <span className="block text-[11px] opacity-80">
+                                  By {info.latestByName}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            `Checks ${r.checksPassed}/${r.checksSent}`
+                          )}
+                        </td>
+                        {canOverride && (
+                          <td className="no-print px-5 py-3.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setOverrideTarget(r)}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[var(--tone-border)] px-3.5 text-[12px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)]"
+                            >
+                              <PenLine className="h-3 w-3" strokeWidth={1.7} />
+                              <span>Override</span>
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
               </tbody>
             </table>
           )}
@@ -229,7 +311,7 @@ export const ReportsAndCertsView: React.FC<ReportsAndCertsViewProps> = ({ onVeri
                 {students.map((st) => {
                   const recs = state.attendance.filter((r) => r.studentId === st.id);
                   const ver = recs.filter((r) =>
-                    ['verified_present', 'excused', 'overridden'].includes(r.status)
+                    isCountedAsPresent(getEffectiveAttendanceStatus(r, state.overrides))
                   ).length;
                   const pct = recs.length ? Math.round((ver / recs.length) * 100) : 0;
                   return (
@@ -373,6 +455,25 @@ export const ReportsAndCertsView: React.FC<ReportsAndCertsViewProps> = ({ onVeri
           ))}
         </div>
       </section>
+
+      <OverrideDialog
+        record={overrideTarget}
+        overrides={state.overrides || []}
+        sessionTitle={
+          overrideTarget
+            ? state.sessions.find((s) => s.id === overrideTarget.sessionId)?.title
+            : undefined
+        }
+        onClose={() => setOverrideTarget(null)}
+        onSubmit={async (recordId, newStatus, reason) => {
+          const res = await overrideAttendance(recordId, newStatus, reason);
+          if (res.ok) {
+            setOverrideNotice(res.message);
+            window.setTimeout(() => setOverrideNotice(''), 4500);
+          }
+          return res;
+        }}
+      />
     </div>
   );
 };

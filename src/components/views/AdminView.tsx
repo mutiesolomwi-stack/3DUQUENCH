@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Lock, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
+import { AuditLogViewer } from '../attendance/AuditLogViewer';
 import { DeviceApprovalQueue } from '../device/DeviceApprovalQueue';
-import { formatDateShort, formatEAT, formatKES } from '../../lib/verification';
+import { formatKES } from '../../lib/verification';
 
 export const AdminView: React.FC = () => {
   const {
@@ -24,11 +24,6 @@ export const AdminView: React.FC = () => {
   const [exSaved, setExSaved] = useState(false);
 
   const [budgetInput, setBudgetInput] = useState(String(org.smsBudgetKES));
-  const [chainResult, setChainResult] = useState<{
-    valid: boolean;
-    checked: number;
-    brokenAtSeq?: number;
-  } | null>(null);
 
   const totalCollected = state.payments
     .filter((p) => p.status !== 'refunded')
@@ -55,11 +50,6 @@ export const AdminView: React.FC = () => {
     setExReason('');
     setExSaved(true);
     window.setTimeout(() => setExSaved(false), 3000);
-  };
-
-  const handleVerifyChain = async () => {
-    const res = await verifyAuditChain();
-    setChainResult(res);
   };
 
   return (
@@ -328,86 +318,10 @@ export const AdminView: React.FC = () => {
       </section>
 
       {/* Immutable Hash-Chained Audit Log Viewer */}
-      <section className="tone-paper overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--tone-border)] px-5 py-4 sm:px-6">
-          <div>
-            <h2 className="flex items-center gap-2 text-[17px] font-semibold text-[var(--tone-ink)]">
-              <Lock className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
-              <span>Immutable audit log</span>
-            </h2>
-            <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
-              Insert-only hash chain. No role — including system admins — can edit or delete rows.
-            </p>
-          </div>
-          <div className="flex items-center gap-3">
-            {chainResult && (
-              <span
-                className={`inline-flex items-center gap-1.5 text-[12.5px] font-medium ${
-                  chainResult.valid ? 'text-[var(--tone-success)]' : 'text-[var(--tone-danger)]'
-                }`}
-              >
-                {chainResult.valid ? (
-                  <ShieldCheck className="h-4 w-4" />
-                ) : (
-                  <ShieldAlert className="h-4 w-4" />
-                )}
-                <span>
-                  {chainResult.valid
-                    ? `Chain intact (${chainResult.checked} entries)`
-                    : `Mismatch at #${chainResult.brokenAtSeq}`}
-                </span>
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => void handleVerifyChain()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--tone-border-strong)] px-4 text-[12.5px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)]"
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.8} />
-              <span>Verify chain</span>
-            </button>
-          </div>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[780px] text-left text-[13px]">
-            <thead className="border-b border-[var(--tone-border)] text-[12px] font-medium text-[var(--tone-ink-subtle)]">
-              <tr>
-                <th className="px-5 py-3">#</th>
-                <th className="px-4 py-3">Action</th>
-                <th className="px-4 py-3">Target</th>
-                <th className="px-4 py-3">Actor</th>
-                <th className="px-4 py-3">Digest</th>
-                <th className="px-5 py-3 text-right">Time</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--tone-border)]">
-              {[...state.auditLog].reverse().map((row) => (
-                <tr key={row.id} className="hover:bg-[var(--tone-paper-muted)]/35">
-                  <td className="tabular-nums px-5 py-3 text-[var(--tone-ink-subtle)]">{row.seq}</td>
-                  <td className="font-mono-code px-4 py-3 text-[12px] text-[var(--tone-accent)]">
-                    {row.action}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span className="font-medium text-[var(--tone-ink)]">{row.target}</span>
-                    {row.reason && (
-                      <span className="block text-[12px] text-[var(--tone-ink-subtle)]">
-                        {row.reason}
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-[var(--tone-ink-muted)]">{row.actorName}</td>
-                  <td className="font-mono-code px-4 py-3 text-[11.5px] text-[var(--tone-ink-subtle)]">
-                    {row.hash.slice(0, 12)}…
-                  </td>
-                  <td className="tabular-nums px-5 py-3 text-right text-[12px] text-[var(--tone-ink-subtle)]">
-                    {formatDateShort(row.timestamp)} · {formatEAT(row.timestamp)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <AuditLogViewer
+        entries={state.auditLog}
+        onVerifyChain={verifyAuditChain}
+      />
     </div>
   );
 };

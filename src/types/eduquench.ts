@@ -224,6 +224,25 @@ export interface AttendanceRecord {
   confidence: 'high' | 'medium' | 'low';
 }
 
+export interface AttendanceOverride {
+  id: string;
+  orgId: string;
+  classId: string;
+  sessionId: string;
+  attendanceRecordId: string;
+  studentId: string;
+  studentName: string;
+  admissionNo: string;
+  computedStatus: AttendanceStatus;
+  oldStatus: AttendanceStatus;
+  newStatus: AttendanceStatus;
+  reason: string;
+  createdBy: string;
+  createdByName: string;
+  createdByRole: 'teacher' | 'school_admin' | 'system_admin';
+  createdAt: string;
+}
+
 export interface Enrollment {
   id: string;
   orgId?: string;
@@ -338,10 +357,14 @@ export interface AuditLogEntry {
   id: string;
   seq: number;
   orgId: string;
+  actorId?: string;
   actorName: string;
   actorRole: UserRole | 'system';
   action: string;
   target: string;
+  classId?: string;
+  sessionId?: string;
+  studentId?: string;
   oldValue?: string;
   newValue?: string;
   reason?: string;
@@ -370,6 +393,7 @@ export interface AppState {
   enrollments: Enrollment[];
   invitationLinks: InvitationLink[];
   attendance: AttendanceRecord[];
+  overrides: AttendanceOverride[];
   attendanceEvents: AttendanceEvent[];
   devices: DeviceRecord[];
   deviceChangeRequests: DeviceChangeRequest[];

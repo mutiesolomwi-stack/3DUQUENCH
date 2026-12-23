@@ -79,3 +79,40 @@ export const StatusBadge: React.FC<{
     </span>
   );
 };
+
+export const EffectiveStatusBadge: React.FC<{
+  effectiveStatus: AttendanceStatus;
+  originalStatus: AttendanceStatus;
+  isOverridden: boolean;
+  overrideReason?: string | null;
+  compact?: boolean;
+}> = ({ effectiveStatus, originalStatus, isOverridden, overrideReason, compact = false }) => {
+  const originalMeta = STATUS_META[originalStatus];
+
+  if (!isOverridden) {
+    return <StatusBadge status={effectiveStatus} compact={compact} />;
+  }
+
+  return (
+    <div
+      className="flex flex-col gap-0.5"
+      title={
+        overrideReason
+          ? `Overridden from ${originalMeta.label}: ${overrideReason}`
+          : `Overridden from ${originalMeta.label}`
+      }
+    >
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <StatusBadge status={effectiveStatus} compact={compact} />
+        <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium text-[var(--tone-accent)]">
+          <PenLine className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+          <span>Overridden</span>
+        </span>
+      </div>
+      <span className="text-[11px] text-[var(--tone-ink-subtle)]">
+        Was {originalMeta.label.toLowerCase()}
+      </span>
+    </div>
+  );
+};
+
