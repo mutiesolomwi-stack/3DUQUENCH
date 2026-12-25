@@ -33,6 +33,7 @@ import {
   getOrCreateDeviceIdentity,
   rotateSimulatedNewDeviceIdentity,
 } from '../lib/device/deviceService';
+import { notifyLocalDeviceRequestChange } from '../lib/device/deviceRequestsRealtime';
 import { generateSessionNonce } from '../lib/device/deviceToken';
 import { eatDateTimeToIso, generateSessionSlots } from '../lib/eatTime';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -859,6 +860,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           lastUpdatedAt: nowIso,
         };
       });
+      notifyLocalDeviceRequestChange(orgId, 'INSERT');
     }
 
     const pending: DeviceBindingStatus = {
@@ -1112,6 +1114,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         checkedAt: nowIso,
       }));
 
+      notifyLocalDeviceRequestChange(orgId, 'INSERT');
       return { ok: true, message: 'Device change request sent to your teacher for approval.' };
     },
     [currentUser, session, state.devices]
@@ -1137,21 +1140,39 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       const req = (state.deviceChangeRequests || []).find((r) => r.id === requestId);
-      if (!req) return { ok: false, message: 'Device change request not found.' };
-      if (req.status !== 'pending') {
-        return { ok: false, message: 'This request has already been reviewed.' };
-      }
+      const isRemoteUuid = /^[0-9a-f-]{36}$/i.test(requestId);
 
-      if (supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(requestId)) {
+      // Always execute the server-side RPC for Supabase rows — even when fetched via Realtime
+      // and not yet present inside localStorage state.
+      if (supabase && isSupabaseConfigured() && isRemoteUuid) {
         const { data, error } = await supabase.rpc('review_device_change_request', {
           p_request_id: requestId,
           p_decision: decision,
           p_note: parsed.data.note || null,
         });
-        if (!error && data && typeof data === 'object') {
+        if (error) {
+          return { ok: false, message: error.message || 'Review failed on server.' };
+        }
+        if (data && typeof data === 'object') {
           const res = data as { ok?: boolean; message?: string };
           if (!res.ok) return { ok: false, message: res.message || 'Review failed.' };
+          if (!req) {
+            notifyLocalDeviceRequestChange(session.activeOrgId || 'org-1', 'UPDATE');
+            return {
+              ok: true,
+              message:
+                res.message ||
+                (decision === 'approved'
+                  ? 'New device approved and activated as primary.'
+                  : 'Device request rejected.'),
+            };
+          }
         }
+      }
+
+      if (!req) return { ok: false, message: 'Device change request not found.' };
+      if (req.status !== 'pending') {
+        return { ok: false, message: 'This request has already been reviewed.' };
       }
 
       const nowIso = new Date().toISOString();
@@ -1325,6 +1346,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         message: 'This is a new device. Waiting for teacher approval.',
         checkedAt: nowIso,
       });
+      notifyLocalDeviceRequestChange(orgId, 'INSERT');
       return {
         ok: true,
         message:

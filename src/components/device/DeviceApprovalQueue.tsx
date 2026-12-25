@@ -1,7 +1,24 @@
-import React, { useMemo, useState } from 'react';
-import { Check, CheckCircle2, Smartphone, X, XCircle } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  RefreshCw,
+  Smartphone,
+  X,
+  XCircle,
+} from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
+import {
+  canSyncDeviceRequestsWithSupabase,
+  fetchOrgDeviceChangeRequests,
+  notifyLocalDeviceRequestChange,
+  subscribeToOrgDeviceChangeRequests,
+  type RealtimeConnectionStatus,
+} from '../../lib/device/deviceRequestsRealtime';
 import { formatEAT } from '../../lib/verification';
+import { playSoftChime } from '../../lib/motion';
+import type { DeviceChangeRequest } from '../../types/eduquench';
 
 interface DeviceApprovalQueueProps {
   orgId?: string;
@@ -14,19 +31,79 @@ export const DeviceApprovalQueue: React.FC<DeviceApprovalQueueProps> = ({
 }) => {
   const { state, session, reviewDeviceChangeRequest } = useEduquench();
   const targetOrgId = orgId || session?.activeOrgId || 'org-1';
+  const useRemote = canSyncDeviceRequestsWithSupabase(targetOrgId);
 
   const [tab, setTab] = useState<'pending' | 'resolved'>('pending');
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
-
-  const orgRequests = useMemo(
-    () =>
-      (state.deviceChangeRequests || [])
-        .filter((r) => r.orgId === targetOrgId)
-        .sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime()),
-    [state.deviceChangeRequests, targetOrgId]
+  const [loadingRemote, setLoadingRemote] = useState(false);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [remoteRequests, setRemoteRequests] = useState<DeviceChangeRequest[]>([]);
+  const [realtimeStatus, setRealtimeStatus] = useState<RealtimeConnectionStatus>(
+    useRemote ? 'connecting' : 'local'
   );
+  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [recentAlert, setRecentAlert] = useState<string | null>(null);
+  const prevPendingCountRef = useRef<number>(0);
+
+  const loadRemote = useCallback(
+    async (opts?: { silent?: boolean; notifyOnIncrease?: boolean }) => {
+      if (!useRemote) return;
+      if (!opts?.silent) setLoadingRemote(true);
+      setRemoteError(null);
+      const res = await fetchOrgDeviceChangeRequests(targetOrgId);
+      if (!opts?.silent) setLoadingRemote(false);
+      if (!res.ok) {
+        setRemoteError(res.error || 'Could not load device requests from Supabase.');
+        return;
+      }
+      setRemoteRequests(res.requests);
+      const nextPending = res.requests.filter((r) => r.status === 'pending').length;
+      if (opts?.notifyOnIncrease && nextPending > prevPendingCountRef.current) {
+        playSoftChime(true);
+        setRecentAlert('New student device request received');
+        window.setTimeout(() => setRecentAlert(null), 5000);
+      }
+      prevPendingCountRef.current = nextPending;
+    },
+    [targetOrgId, useRemote]
+  );
+
+  // Initial fetch + Supabase Realtime subscription (+ cross-tab BroadcastChannel)
+  useEffect(() => {
+    if (useRemote) {
+      void loadRemote();
+    } else {
+      setRemoteRequests([]);
+      setRemoteError(null);
+    }
+
+    const unsubscribe = subscribeToOrgDeviceChangeRequests(targetOrgId, {
+      onStatus: setRealtimeStatus,
+      onChange: (eventType) => {
+        if (useRemote) {
+          void loadRemote({ silent: true, notifyOnIncrease: eventType === 'INSERT' });
+        } else if (eventType === 'INSERT') {
+          playSoftChime(true);
+          setRecentAlert('New student device request received');
+          window.setTimeout(() => setRecentAlert(null), 5000);
+        }
+      },
+    });
+
+    return () => unsubscribe();
+  }, [loadRemote, targetOrgId, useRemote]);
+
+  // Merge remote Supabase rows (authoritative when connected) with local demo rows
+  const orgRequests = useMemo(() => {
+    const local = (state.deviceChangeRequests || []).filter((r) => r.orgId === targetOrgId);
+    const byId = new Map<string, DeviceChangeRequest>();
+    for (const req of local) byId.set(req.id, req);
+    for (const req of remoteRequests) byId.set(req.id, req);
+    return Array.from(byId.values()).sort(
+      (a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime()
+    );
+  }, [remoteRequests, state.deviceChangeRequests, targetOrgId]);
 
   const pendingRequests = orgRequests.filter((r) => r.status === 'pending');
   const resolvedRequests = orgRequests.filter((r) => r.status !== 'pending');
@@ -39,6 +116,10 @@ export const DeviceApprovalQueue: React.FC<DeviceApprovalQueueProps> = ({
     setBusyId(null);
     setFeedback({ ok: res.ok, msg: res.message });
     if (res.ok) {
+      notifyLocalDeviceRequestChange(targetOrgId, 'UPDATE');
+      if (useRemote) {
+        await loadRemote({ silent: true });
+      }
       window.setTimeout(() => setFeedback(null), 4000);
     }
   };
@@ -49,16 +130,50 @@ export const DeviceApprovalQueue: React.FC<DeviceApprovalQueueProps> = ({
         <div className="flex items-center gap-2.5">
           <Smartphone className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
           <div>
-            <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
-              Device change requests ({pendingRequests.length})
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
+                Device change requests ({pendingRequests.length})
+              </h3>
+              {useRemote && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                    realtimeStatus === 'live'
+                      ? 'bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                      : 'bg-[var(--tone-paper-muted)] text-[var(--tone-ink-subtle)]'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      realtimeStatus === 'live'
+                        ? 'bg-[var(--tone-success)] animate-pulse'
+                        : 'bg-[var(--tone-ink-subtle)]'
+                    }`}
+                  />
+                  <span>{realtimeStatus === 'live' ? 'Live' : 'Syncing'}</span>
+                </span>
+              )}
+            </div>
             <p className="text-[12px] text-[var(--tone-ink-subtle)]">
               Approve or reject new student devices before attendance actions unlock.
             </p>
           </div>
         </div>
 
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {useRemote && (
+            <button
+              type="button"
+              disabled={loadingRemote}
+              onClick={() => void loadRemote()}
+              aria-label="Refresh device requests"
+              className="inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-full border border-[var(--tone-border)] text-[var(--tone-ink-muted)] hover:border-[var(--tone-accent)] hover:text-[var(--tone-ink)] disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loadingRemote ? 'animate-spin' : ''}`}
+                strokeWidth={1.8}
+              />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setTab('pending')}
@@ -84,6 +199,25 @@ export const DeviceApprovalQueue: React.FC<DeviceApprovalQueueProps> = ({
         </div>
       </div>
 
+      {recentAlert && (
+        <div
+          role="status"
+          className="border-b border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)] px-5 py-2.5 text-[12.5px] font-medium text-[var(--tone-accent)] sm:px-6"
+        >
+          {recentAlert}
+        </div>
+      )}
+
+      {remoteError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 border-b border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] px-5 py-3 text-[12.5px] text-[var(--tone-danger)] sm:px-6"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+          <span>{remoteError}</span>
+        </div>
+      )}
+
       {feedback && (
         <div
           className={`border-b border-[var(--tone-border)] px-5 py-3 text-[13px] font-medium sm:px-6 ${
@@ -97,7 +231,11 @@ export const DeviceApprovalQueue: React.FC<DeviceApprovalQueueProps> = ({
       )}
 
       <div className="divide-y divide-[var(--tone-border)]">
-        {visible.length === 0 ? (
+        {loadingRemote && visible.length === 0 ? (
+          <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)] sm:px-6">
+            Loading device change requests…
+          </p>
+        ) : visible.length === 0 ? (
           <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)] sm:px-6">
             {tab === 'pending'
               ? 'No new student devices awaiting approval.'
@@ -145,10 +283,15 @@ export const DeviceApprovalQueue: React.FC<DeviceApprovalQueueProps> = ({
                     ) : null}
                   </p>
                   <p className="text-[13px] text-[var(--tone-ink-muted)]">{req.reason}</p>
-                  <p className="truncate text-[11.5px] text-[var(--tone-ink-subtle)]" title={req.userAgent}>
-                    {req.userAgent.slice(0, 88)}
-                    {req.userAgent.length > 88 ? '…' : ''}
-                  </p>
+                  {req.userAgent && (
+                    <p
+                      className="truncate text-[11.5px] text-[var(--tone-ink-subtle)]"
+                      title={req.userAgent}
+                    >
+                      {req.userAgent.slice(0, 88)}
+                      {req.userAgent.length > 88 ? '…' : ''}
+                    </p>
+                  )}
                 </div>
 
                 <span className="tabular-nums shrink-0 text-[12px] text-[var(--tone-ink-subtle)]">
