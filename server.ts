@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'crypto';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
@@ -16,6 +17,43 @@ const emailPayloadSchema = z.object({
   actionLabel: z.string().trim().max(60).optional(),
   actionUrl: z.string().trim().url().optional(),
 });
+
+const DEVICE_COOKIE_NAME = 'eq_device_token';
+
+const deviceCookiePayloadSchema = z.object({
+  token: z
+    .string()
+    .trim()
+    .min(32, 'Device token must be at least 32 characters.')
+    .max(256, 'Device token exceeds maximum length.')
+    .regex(/^[A-Za-z0-9_-]+$/, 'Device token contains invalid characters.'),
+});
+
+function readCookieValue(header: string | undefined, name: string): string | undefined {
+  if (!header) return undefined;
+  const parts = header.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return undefined;
+}
+
+function hashTokenPrefix(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex').slice(0, 12);
+}
+
+function buildHttpOnlyDeviceCookie(token: string, isSecure: boolean): string {
+  const oneYearSeconds = 60 * 60 * 24 * 365;
+  if (isSecure) {
+    return `${DEVICE_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${oneYearSeconds}`;
+  }
+  return `${DEVICE_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${oneYearSeconds}`;
+}
 
 function escapeHtml(input: string): string {
   return input
@@ -92,6 +130,41 @@ async function createApp() {
   app.get('/api/notifications/health', (_req, res) => {
     const configured = Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
     res.json({ ok: true, provider: 'resend', configured });
+  });
+
+  // Device Binding HttpOnly Cookie endpoints (never exposes raw token back to client JS)
+  app.get('/api/device/cookie', (req, res) => {
+    const raw = readCookieValue(req.headers.cookie, DEVICE_COOKIE_NAME);
+    if (!raw || raw.length < 32) {
+      res.json({ ok: true, hasCookie: false });
+      return;
+    }
+    res.json({
+      ok: true,
+      hasCookie: true,
+      tokenHashPrefix: hashTokenPrefix(raw),
+    });
+  });
+
+  app.post('/api/device/cookie', (req, res) => {
+    const parsed = deviceCookiePayloadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        hasCookie: false,
+        message: parsed.error.issues[0]?.message || 'Invalid device token.',
+      });
+      return;
+    }
+
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || '').toLowerCase();
+    const isSecure = req.secure || proto === 'https';
+    res.setHeader('Set-Cookie', buildHttpOnlyDeviceCookie(parsed.data.token, isSecure));
+    res.json({
+      ok: true,
+      hasCookie: true,
+      tokenHashPrefix: hashTokenPrefix(parsed.data.token),
+    });
   });
 
   app.post('/api/notifications/email', async (req, res) => {

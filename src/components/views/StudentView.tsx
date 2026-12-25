@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
@@ -23,6 +23,7 @@ import { PaymentStatusBadge } from '../dashboard/PaymentStatusBadge';
 import { StudentChallengeModal } from '../attendance/StudentChallengeModal';
 import { JoinSuccessModal } from '../attendance/JoinSuccessModal';
 import { StudentDeviceStatusCard } from '../device/StudentDeviceStatusCard';
+import { RequestDeviceChangeModal } from '../device/RequestDeviceChangeModal';
 import {
   computeStudentPaymentStatus,
   hasActiveClassAccess,
@@ -50,6 +51,7 @@ export const StudentView: React.FC = () => {
     markChallengeMissed,
     recordStudentJoin,
     submitConnectionClaim,
+    ensureStudentDeviceRegistered,
     submitManualDeviceChangeRequest,
     initiateDarajaPayment,
     lookupPastedSms,
@@ -128,9 +130,20 @@ export const StudentView: React.FC = () => {
   const [claimSent, setClaimSent] = useState(false);
 
   const [showDeviceModal, setShowDeviceModal] = useState(false);
-  const [newDevice, setNewDevice] = useState('');
-  const [deviceReason, setDeviceReason] = useState('');
-  const [deviceSent, setDeviceSent] = useState(false);
+  const autoPromptedDeviceKeyRef = useRef<string | null>(null);
+
+  // Automatically open "Request device change" modal when a new/unregistered device is detected
+  useEffect(() => {
+    if (deviceStatus.status === 'pending_approval' || deviceStatus.status === 'rejected') {
+      const key = `${deviceStatus.status}:${deviceStatus.requestId || deviceStatus.deviceName || 'new'}`;
+      if (autoPromptedDeviceKeyRef.current !== key) {
+        autoPromptedDeviceKeyRef.current = key;
+        setShowDeviceModal(true);
+      }
+    } else if (deviceStatus.status === 'matched' || deviceStatus.status === 'registered') {
+      autoPromptedDeviceKeyRef.current = null;
+    }
+  }, [deviceStatus.status, deviceStatus.requestId, deviceStatus.deviceName]);
 
   const verifiedCount = myAttendance.filter((r) =>
     isCountedAsPresent(getEffectiveAttendanceStatus(r, state.overrides))
@@ -144,6 +157,13 @@ export const StudentView: React.FC = () => {
     if (!response.ok) {
       setCodeFeedback({ ok: false, msg: response.message });
       playSoftChime(false);
+      if (
+        response.code === 'device_pending_approval' ||
+        response.code === 'device_rejected' ||
+        response.code === 'device_mismatch'
+      ) {
+        setShowDeviceModal(true);
+      }
       return;
     }
     const { meetingUrl, joinToken } = response;
@@ -167,6 +187,13 @@ export const StudentView: React.FC = () => {
       setCodeInput('');
     } else {
       playSoftChime(false);
+      if (
+        res.code === 'device_pending_approval' ||
+        res.code === 'device_rejected' ||
+        res.code === 'device_mismatch'
+      ) {
+        setShowDeviceModal(true);
+      }
     }
   };
 
@@ -225,10 +252,7 @@ export const StudentView: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={() => {
-            setShowDeviceModal(true);
-            setDeviceSent(false);
-          }}
+          onClick={() => setShowDeviceModal(true)}
           className="inline-flex h-10 items-center gap-2 self-start rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper)] px-4 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-accent-border)] sm:self-auto"
         >
           <Smartphone className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
@@ -306,7 +330,7 @@ export const StudentView: React.FC = () => {
       </div>
 
       {/* Device Binding Status & Block Notice */}
-      <StudentDeviceStatusCard />
+      <StudentDeviceStatusCard onOpenChangeModal={() => setShowDeviceModal(true)} />
 
       {/* Incoming Random Pop-Up Check Modal */}
       <StudentChallengeModal
@@ -1023,78 +1047,17 @@ export const StudentView: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Device Change Request Modal */}
-      <AnimatePresence>
-        {showDeviceModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
-            onClick={() => setShowDeviceModal(false)}
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              transition={iosSpringSheet}
-              onClick={(e) => e.stopPropagation()}
-              className="tone-paper w-full max-w-md space-y-3.5 p-6"
-            >
-              <h3 className="text-[18px] font-semibold text-[var(--tone-ink)]">
-                Request device change
-              </h3>
-              <p className="text-[13px] text-[var(--tone-ink-muted)]">
-                Students are limited to one active registered device. A teacher must approve your
-                new device before joining.
-              </p>
-              <input
-                type="text"
-                value={newDevice}
-                onChange={(e) => setNewDevice(e.target.value)}
-                placeholder="New device (e.g., Samsung Tab A8 · Chrome)"
-                className="h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3.5 text-base text-[var(--tone-ink)] sm:text-[14px]"
-              />
-              <textarea
-                rows={2}
-                value={deviceReason}
-                onChange={(e) => setDeviceReason(e.target.value)}
-                placeholder="Reason for changing device..."
-                className="w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 p-3 text-base text-[var(--tone-ink)] sm:text-[14px]"
-              />
-              {deviceSent && (
-                <p className="text-[13px] font-medium text-[var(--tone-success)]">
-                  Request submitted for teacher approval.
-                </p>
-              )}
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowDeviceModal(false)}
-                  className="h-10 rounded-full border border-[var(--tone-border)] px-4 text-[13px] font-medium text-[var(--tone-ink)]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void submitManualDeviceChangeRequest(deviceReason, newDevice).then((res) => {
-                      if (res.ok) {
-                        setDeviceSent(true);
-                        setNewDevice('');
-                        setDeviceReason('');
-                      }
-                    });
-                  }}
-                  className="h-10 rounded-full bg-[var(--tone-accent)] px-5 text-[13px] font-medium text-white"
-                >
-                  Send request
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Automated Device Detection & Request Change Modal */}
+      <RequestDeviceChangeModal
+        open={showDeviceModal}
+        onClose={() => setShowDeviceModal(false)}
+        deviceStatus={deviceStatus}
+        primaryDeviceFallback={currentUser?.registeredDevice}
+        onSubmit={(reason, deviceName) =>
+          submitManualDeviceChangeRequest(reason, deviceName)
+        }
+        onCheckStatus={ensureStudentDeviceRegistered}
+      />
     </div>
   );
 };

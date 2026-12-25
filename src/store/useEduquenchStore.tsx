@@ -23,6 +23,7 @@ import {
   deviceChangeReasonSchema,
   reviewDeviceRequestSchema,
 } from '../lib/schemas/device';
+import type { DeviceType } from '../lib/device/deviceDetect';
 import {
   getOrCreateDeviceIdentity,
   rotateSimulatedNewDeviceIdentity,
@@ -122,6 +123,11 @@ export interface CreateInvitationResult extends ActionResult {
 export interface DeviceBindingStatus {
   status: 'checking' | 'registered' | 'matched' | 'pending_approval' | 'rejected' | 'none';
   deviceName?: string;
+  deviceType?: DeviceType;
+  browserName?: string;
+  osName?: string;
+  cookieSynced?: boolean;
+  reasonSubmitted?: boolean;
   primaryDeviceName?: string;
   requestId?: string;
   message?: string;
@@ -534,6 +540,12 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return idle;
     }
 
+    setDeviceStatus((prev) =>
+      prev.status === 'none'
+        ? { status: 'checking', message: 'Detecting your current device…' }
+        : prev
+    );
+
     const identity = await getOrCreateDeviceIdentity();
     const orgId = session.activeOrgId || 'org-1';
     const userId = currentUser.id;
@@ -565,6 +577,10 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const nextStatus: DeviceBindingStatus = {
           status: res.status || (res.ok ? 'matched' : 'pending_approval'),
           deviceName: res.device_name || identity.deviceName,
+          deviceType: identity.deviceType,
+          browserName: identity.browserName,
+          osName: identity.osName,
+          cookieSynced: identity.cookieSynced,
           primaryDeviceName: res.primary_device_name,
           requestId: res.request_id,
           message: res.message,
@@ -619,6 +635,10 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const registered: DeviceBindingStatus = {
         status: 'registered',
         deviceName: identity.deviceName,
+        deviceType: identity.deviceType,
+        browserName: identity.browserName,
+        osName: identity.osName,
+        cookieSynced: identity.cookieSynced,
         primaryDeviceName: identity.deviceName,
         message: 'This device is registered as your primary Eduquench device.',
         checkedAt: nowIso,
@@ -640,6 +660,10 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const matched: DeviceBindingStatus = {
         status: 'matched',
         deviceName: existingPrimary.deviceName,
+        deviceType: identity.deviceType,
+        browserName: identity.browserName,
+        osName: identity.osName,
+        cookieSynced: identity.cookieSynced,
         primaryDeviceName: existingPrimary.deviceName,
         message: 'Verified primary device.',
         checkedAt: nowIso,
@@ -660,6 +684,10 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const rej: DeviceBindingStatus = {
         status: 'rejected',
         deviceName: identity.deviceName,
+        deviceType: identity.deviceType,
+        browserName: identity.browserName,
+        osName: identity.osName,
+        cookieSynced: identity.cookieSynced,
         primaryDeviceName: existingPrimary.deviceName,
         requestId: existingReq.id,
         message: 'This device was rejected by your teacher. Sign in from your registered primary device.',
@@ -714,7 +742,16 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const pending: DeviceBindingStatus = {
       status: 'pending_approval',
-      deviceName: identity.deviceName,
+      deviceName: existingReq?.deviceName || identity.deviceName,
+      deviceType: identity.deviceType,
+      browserName: identity.browserName,
+      osName: identity.osName,
+      cookieSynced: identity.cookieSynced,
+      reasonSubmitted: Boolean(
+        existingReq?.reason &&
+          existingReq.reason !== 'Sign-in attempt detected from a new browser or device.' &&
+          existingReq.reason !== 'Simulated sign-in from a second unregistered device.'
+      ),
       primaryDeviceName: existingPrimary.deviceName,
       requestId: reqId,
       message: 'This is a new device. Waiting for teacher approval.',
@@ -770,6 +807,10 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             setDeviceStatus({
               status: res.status || 'pending_approval',
               deviceName: identity.deviceName,
+              deviceType: identity.deviceType,
+              browserName: identity.browserName,
+              osName: identity.osName,
+              cookieSynced: identity.cookieSynced,
               message: res.message,
               checkedAt: nowIso,
             });
@@ -845,6 +886,8 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const orgId = session.activeOrgId || 'org-1';
       const nowIso = new Date().toISOString();
       const deviceName = parsed.data.deviceName?.trim() || identity.deviceName;
+      const reasonText =
+        parsed.data.reason?.trim() || 'Device change requested by student.';
       const existingPrimary = (state.devices || []).find(
         (d) => d.orgId === orgId && d.userId === currentUser.id && d.isPrimary && d.isActive
       );
@@ -855,7 +898,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           p_device_token: identity.token,
           p_device_name: deviceName,
           p_user_agent: identity.userAgent,
-          p_reason: parsed.data.reason,
+          p_reason: reasonText,
         });
         if (!error && data && typeof data === 'object') {
           const res = data as { ok?: boolean; message?: string };
@@ -873,7 +916,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const nextRequests = existingPending
           ? prev.deviceChangeRequests.map((r) =>
               r.id === existingPending.id
-                ? { ...r, reason: parsed.data.reason, deviceName }
+                ? { ...r, reason: reasonText, deviceName }
                 : r
             )
           : [
@@ -886,7 +929,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 requestedDeviceTokenHash: identity.tokenHash,
                 deviceName,
                 userAgent: identity.userAgent,
-                reason: parsed.data.reason,
+                reason: reasonText,
                 status: 'pending' as const,
                 previousDeviceName: existingPrimary?.deviceName,
                 requestedAt: nowIso,
@@ -903,11 +946,25 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             actorRole: 'student',
             action: 'device.change_requested',
             target: deviceName,
-            reason: parsed.data.reason,
+            reason: reasonText,
           }),
           lastUpdatedAt: nowIso,
         };
       });
+
+      setDeviceStatus((prev) => ({
+        ...prev,
+        status: 'pending_approval',
+        deviceName,
+        deviceType: identity.deviceType,
+        browserName: identity.browserName,
+        osName: identity.osName,
+        cookieSynced: identity.cookieSynced,
+        reasonSubmitted: true,
+        primaryDeviceName: existingPrimary?.deviceName || prev.primaryDeviceName,
+        message: 'Waiting for teacher approval.',
+        checkedAt: nowIso,
+      }));
 
       return { ok: true, message: 'Device change request sent to your teacher for approval.' };
     },
@@ -1104,6 +1161,11 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setDeviceStatus({
         status: 'pending_approval',
         deviceName: newIdentity.deviceName,
+        deviceType: newIdentity.deviceType,
+        browserName: newIdentity.browserName,
+        osName: newIdentity.osName,
+        cookieSynced: newIdentity.cookieSynced,
+        reasonSubmitted: false,
         primaryDeviceName: existingPrimary.deviceName,
         requestId: reqId,
         message: 'This is a new device. Waiting for teacher approval.',

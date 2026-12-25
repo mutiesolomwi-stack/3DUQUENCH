@@ -7,6 +7,8 @@
  *  - Only the SHA-256 hash (`deviceTokenHash`) is stored on the server/database.
  */
 
+import { detectCurrentDevice } from './deviceDetect';
+
 export const DEVICE_COOKIE_NAME = 'eq_device_token';
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -69,36 +71,21 @@ export async function hashDeviceToken(rawToken: string): Promise<string> {
 }
 
 /**
- * Derives a calm, approximate human-readable device label from User-Agent
+ * Derives a friendly human-readable device label from User-Agent
  * without collecting any high-entropy fingerprinting signals.
  */
 export function parseApproximateDeviceLabel(userAgent: string): string {
-  const ua = userAgent || '';
-
-  let platform = 'Device';
-  if (/iPhone/i.test(ua)) platform = 'iPhone';
-  else if (/iPad/i.test(ua)) platform = 'iPad';
-  else if (/Android/i.test(ua)) {
-    platform = /Mobile/i.test(ua) ? 'Android Phone' : 'Android Tablet';
-  } else if (/Macintosh|Mac OS X/i.test(ua)) platform = 'Mac';
-  else if (/Windows/i.test(ua)) platform = 'Windows PC';
-  else if (/Linux/i.test(ua)) platform = 'Linux PC';
-
-  let browser = 'Browser';
-  if (/Edg\//i.test(ua)) browser = 'Edge';
-  else if (/OPR\//i.test(ua)) browser = 'Opera';
-  else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) browser = 'Chrome';
-  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
-  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
-
-  return `${platform} · ${browser}`;
+  return detectCurrentDevice(userAgent).displayName;
 }
 
 /**
  * Formats the exact Set-Cookie header value for server-side route handlers
- * (Next.js Route Handler / Express proxy) that issue HttpOnly cookies.
+ * (Express / Next.js Route Handler) that issue HttpOnly cookies.
  */
-export function formatHttpOnlyDeviceCookieHeader(token: string): string {
+export function formatHttpOnlyDeviceCookieHeader(token: string, isSecure = true): string {
   const oneYearSeconds = 60 * 60 * 24 * 365;
-  return `${DEVICE_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${oneYearSeconds}`;
+  if (isSecure) {
+    return `${DEVICE_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${oneYearSeconds}`;
+  }
+  return `${DEVICE_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${oneYearSeconds}`;
 }

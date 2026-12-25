@@ -2,14 +2,33 @@ import React, { useState } from 'react';
 import {
   CheckCircle2,
   Clock,
+  Laptop,
+  Loader2,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  Tablet,
 } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
+import type { DeviceType } from '../../lib/device/deviceDetect';
 
-export const StudentDeviceStatusCard: React.FC = () => {
+interface StudentDeviceStatusCardProps {
+  onOpenChangeModal?: () => void;
+}
+
+const DeviceTypeIcon: React.FC<{ type?: DeviceType; className?: string }> = ({
+  type,
+  className = 'h-3.5 w-3.5',
+}) => {
+  if (type === 'Tablet') return <Tablet className={className} strokeWidth={1.7} />;
+  if (type === 'Desktop') return <Laptop className={className} strokeWidth={1.7} />;
+  return <Smartphone className={className} strokeWidth={1.7} />;
+};
+
+export const StudentDeviceStatusCard: React.FC<StudentDeviceStatusCardProps> = ({
+  onOpenChangeModal,
+}) => {
   const {
     deviceStatus,
     ensureStudentDeviceRegistered,
@@ -22,6 +41,7 @@ export const StudentDeviceStatusCard: React.FC = () => {
   const [checking, setChecking] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
+  const isChecking = deviceStatus.status === 'checking';
   const isPending = deviceStatus.status === 'pending_approval';
   const isRejected = deviceStatus.status === 'rejected';
   const isBlocked = isPending || isRejected;
@@ -37,7 +57,7 @@ export const StudentDeviceStatusCard: React.FC = () => {
     e.preventDefault();
     setSubmitting(true);
     setFeedback(null);
-    const res = await submitManualDeviceChangeRequest(reason);
+    const res = await submitManualDeviceChangeRequest(reason, deviceStatus.deviceName);
     setSubmitting(false);
     setFeedback({ ok: res.ok, msg: res.message });
     if (res.ok) setReason('');
@@ -72,10 +92,14 @@ export const StudentDeviceStatusCard: React.FC = () => {
                 ? 'bg-[var(--tone-danger)]/12 text-[var(--tone-danger)]'
                 : isPending
                   ? 'bg-[var(--tone-warning)]/14 text-[var(--tone-warning)]'
-                  : 'bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                  : isChecking
+                    ? 'bg-[var(--tone-accent-soft)] text-[var(--tone-accent)]'
+                    : 'bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
             }`}
           >
-            {isRejected ? (
+            {isChecking ? (
+              <Loader2 className="h-5 w-5 animate-spin" strokeWidth={1.8} />
+            ) : isRejected ? (
               <ShieldAlert className="h-5 w-5" strokeWidth={1.8} />
             ) : isPending ? (
               <Clock className="h-5 w-5" strokeWidth={1.8} />
@@ -85,31 +109,47 @@ export const StudentDeviceStatusCard: React.FC = () => {
           </div>
 
           <div className="space-y-1">
-            <p
-              className={`text-[12.5px] font-semibold ${
-                isRejected
-                  ? 'text-[var(--tone-danger)]'
-                  : isPending
-                    ? 'text-[var(--tone-warning)]'
-                    : 'text-[var(--tone-success)]'
-              }`}
-            >
-              {isRejected
-                ? 'Device blocked · Rejected by teacher'
-                : isPending
-                  ? 'New device detected · Pending approval'
-                  : 'Verified primary device'}
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p
+                className={`text-[12.5px] font-semibold ${
+                  isRejected
+                    ? 'text-[var(--tone-danger)]'
+                    : isPending
+                      ? 'text-[var(--tone-warning)]'
+                      : isChecking
+                        ? 'text-[var(--tone-accent)]'
+                        : 'text-[var(--tone-success)]'
+                }`}
+              >
+                {isChecking
+                  ? 'Detecting device…'
+                  : isRejected
+                    ? 'Device blocked · Rejected by teacher'
+                    : isPending
+                      ? 'New device detected · Waiting for teacher approval'
+                      : 'Verified primary device'}
+              </p>
+              {deviceStatus.deviceType && !isChecking && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper)] px-2 py-0.5 text-[11px] font-medium text-[var(--tone-ink-muted)]">
+                  <DeviceTypeIcon type={deviceStatus.deviceType} className="h-3 w-3" />
+                  <span>{deviceStatus.deviceType}</span>
+                </span>
+              )}
+            </div>
             <h2 className="text-[17px] font-semibold tracking-[-0.01em] text-[var(--tone-ink)]">
-              {isBlocked
-                ? deviceStatus.message || 'This is a new device. Waiting for teacher approval.'
-                : deviceStatus.deviceName || 'Registered browser device'}
+              {isChecking
+                ? 'Checking device registration against your account'
+                : isBlocked
+                  ? deviceStatus.deviceName || 'Unregistered device'
+                  : deviceStatus.deviceName || 'Registered browser device'}
             </h2>
             <p className="text-[13px] text-[var(--tone-ink-muted)]">
-              {isBlocked ? (
+              {isChecking ? (
+                'Comparing this browser token against your active registered device.'
+              ) : isBlocked ? (
                 <>
-                  Joining lessons, submitting rotating codes, and answering pop-up checks are paused
-                  on this device until your teacher approves it.
+                  {deviceStatus.message ||
+                    'Joining lessons, submitting rotating codes, and answering pop-up checks are paused on this device until your teacher approves it.'}
                   {deviceStatus.primaryDeviceName ? (
                     <>
                       {' '}
@@ -121,6 +161,8 @@ export const StudentDeviceStatusCard: React.FC = () => {
                     </>
                   ) : null}
                 </>
+              ) : deviceStatus.cookieSynced ? (
+                'Protected with a random security token in an HttpOnly cookie and IndexedDB. Only one active device session is allowed at a time.'
               ) : (
                 'Bound with a random security token in IndexedDB. Only one active device session is allowed at a time.'
               )}
@@ -129,6 +171,16 @@ export const StudentDeviceStatusCard: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+          {isBlocked && onOpenChangeModal && (
+            <button
+              type="button"
+              onClick={onOpenChangeModal}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white"
+            >
+              <Smartphone className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>Request change</span>
+            </button>
+          )}
           {isBlocked && (
             <button
               type="button"
@@ -136,11 +188,14 @@ export const StudentDeviceStatusCard: React.FC = () => {
               onClick={() => void handleRefresh()}
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-[var(--tone-border-strong)] bg-[var(--tone-paper)] px-4 text-[12.5px] font-medium text-[var(--tone-ink)] disabled:opacity-60"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} strokeWidth={1.8} />
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`}
+                strokeWidth={1.8}
+              />
               <span>Check status</span>
             </button>
           )}
-          {!isBlocked && (
+          {!isBlocked && !isChecking && (
             <button
               type="button"
               disabled={checking}
@@ -163,16 +218,17 @@ export const StudentDeviceStatusCard: React.FC = () => {
           <input
             type="text"
             value={reason}
+            maxLength={300}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="Add a brief reason for your teacher (e.g. primary phone battery died)..."
+            placeholder="Optional note for your teacher (e.g. primary phone battery died)..."
             className="h-11 flex-1 rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus:border-[var(--tone-accent)] sm:text-[13.5px]"
           />
           <button
             type="submit"
-            disabled={submitting || reason.trim().length < 5}
+            disabled={submitting}
             className="min-h-[44px] shrink-0 rounded-full bg-[var(--tone-accent)] px-5 text-[13px] font-medium text-white transition-transform active:scale-[0.98] disabled:opacity-50"
           >
-            {submitting ? 'Sending…' : 'Send note to teacher'}
+            {submitting ? 'Sending…' : reason.trim() ? 'Send note' : 'Resend request'}
           </button>
         </form>
       )}
