@@ -11,6 +11,9 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.ts',
         registerType: 'prompt',
         injectRegister: false,
         includeAssets: [
@@ -82,102 +85,10 @@ export default defineConfig(() => {
             },
           ],
         },
-        workbox: {
-          cleanupOutdatedCaches: true,
-          clientsClaim: true,
-          skipWaiting: false,
+        injectManifest: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/offline\.html$/],
-          runtimeCaching: [
-            // Google Fonts stylesheet: serve cached immediately, refresh in background
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'StaleWhileRevalidate',
-              options: {
-                cacheName: 'eduquench-google-fonts-css',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {statuses: [0, 200]},
-              },
-            },
-            // Google Fonts binary font files: immutable, cache-first
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'eduquench-google-fonts-files',
-                expiration: {
-                  maxEntries: 24,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {statuses: [0, 200]},
-              },
-            },
-            // Supabase REST reads: Upcoming classes, sessions & enrollments (4s timeout for slow 3G)
-            {
-              urlPattern: ({url, request}) =>
-                request.method === 'GET' &&
-                /\/rest\/v1\/(sessions|classes|enrollments|organizations)/i.test(url.pathname),
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'eduquench-api-schedule',
-                networkTimeoutSeconds: 4,
-                expiration: {
-                  maxEntries: 60,
-                  maxAgeSeconds: 60 * 60 * 24 * 7,
-                },
-                cacheableResponse: {statuses: [0, 200]},
-              },
-            },
-            // Supabase REST reads: Attendance history & overrides
-            {
-              urlPattern: ({url, request}) =>
-                request.method === 'GET' &&
-                /\/rest\/v1\/(attendance_records|attendance_overrides)/i.test(url.pathname),
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'eduquench-api-attendance',
-                networkTimeoutSeconds: 4,
-                expiration: {
-                  maxEntries: 60,
-                  maxAgeSeconds: 60 * 60 * 24 * 7,
-                },
-                cacheableResponse: {statuses: [0, 200]},
-              },
-            },
-            // Supabase REST reads: Payment & receipt status
-            {
-              urlPattern: ({url, request}) =>
-                request.method === 'GET' && /\/rest\/v1\/payments/i.test(url.pathname),
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'eduquench-api-payments',
-                networkTimeoutSeconds: 4,
-                expiration: {
-                  maxEntries: 40,
-                  maxAgeSeconds: 60 * 60 * 24 * 7,
-                },
-                cacheableResponse: {statuses: [0, 200]},
-              },
-            },
-            // Critical local/static images and icons
-            {
-              urlPattern: /\.(?:png|jpg|jpeg|svg|webp|ico)$/i,
-              handler: 'StaleWhileRevalidate',
-              options: {
-                cacheName: 'eduquench-images',
-                expiration: {
-                  maxEntries: 60,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
-                },
-                cacheableResponse: {statuses: [0, 200]},
-              },
-            },
-          ],
+          globIgnores: ['**/version.json'],
         },
         devOptions: {
           enabled: true,
@@ -185,6 +96,22 @@ export default defineConfig(() => {
           navigateFallback: '/index.html',
         },
       }),
+      // Emit uncached build version marker so installed PWAs can verify deployments reliably
+      {
+        name: 'emit-build-version',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(__dirname, 'dist');
+          if (!fs.existsSync(distDir)) return;
+          const builtAt = new Date().toISOString();
+          const version = `eduquench-${builtAt.replace(/[:.]/g, '-')}`;
+          fs.writeFileSync(
+            path.join(distDir, 'version.json'),
+            JSON.stringify({ version, builtAt }, null, 2)
+          );
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

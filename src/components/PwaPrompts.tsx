@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   CheckCircle2,
   Download,
-  RefreshCw,
   Share,
   Wifi,
   WifiOff,
@@ -17,6 +16,7 @@ import {
 import { formatEAT } from '../lib/verification';
 import { iosSpringSheet } from '../lib/motion';
 import { BrandLogo } from './BrandLogo';
+import { UpdateBanner } from './pwa/UpdateBanner';
 
 const INSTALL_DISMISSED_KEY = 'eduquench-pwa-dismissed';
 
@@ -26,6 +26,7 @@ export const PwaPrompts: React.FC = () => {
   const {
     needRefresh,
     offlineReady,
+    isUpdating,
     updateApp,
     dismissUpdate,
     dismissOfflineReady,
@@ -137,48 +138,13 @@ export const PwaPrompts: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Safe App Update Prompt (never force-reloads mid-lesson) */}
-      <AnimatePresence>
-        {needRefresh && (
-          <motion.aside
-            role="status"
-            aria-live="polite"
-            aria-label="App update ready"
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 16 }}
-            transition={iosSpringSheet}
-            className="no-print tone-paper fixed bottom-20 right-3 z-50 flex w-[calc(100vw-1.5rem)] max-w-[330px] items-center justify-between gap-3 px-4 py-3 shadow-lg md:bottom-4 md:right-4"
-          >
-            <div className="min-w-0">
-              <p className="text-[13px] font-semibold text-[var(--tone-ink)]">
-                Update ready
-              </p>
-              <p className="text-[12px] text-[var(--tone-ink-muted)]">
-                Refresh when convenient after your lesson.
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void updateApp()}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-3.5 text-[12px] font-medium text-[var(--tone-ink-on-accent)]"
-              >
-                <RefreshCw className="h-3 w-3" strokeWidth={2} />
-                <span>Refresh</span>
-              </button>
-              <button
-                type="button"
-                onClick={dismissUpdate}
-                aria-label="Dismiss update notification"
-                className="rounded-full p-1 text-[var(--tone-ink-subtle)] hover:bg-[var(--tone-paper-muted)]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </motion.aside>
-        )}
-      </AnimatePresence>
+      {/* New Version Available Update Banner */}
+      <UpdateBanner
+        visible={needRefresh}
+        isUpdating={isUpdating}
+        onUpdate={() => void updateApp()}
+        onDismiss={dismissUpdate}
+      />
 
       {/* Friendly, Non-Intrusive Install Eduquench Banner */}
       <AnimatePresence>

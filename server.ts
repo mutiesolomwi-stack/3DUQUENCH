@@ -248,6 +248,13 @@ async function createApp() {
     }
   });
 
+  const serverBootVersion = `eduquench-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+
+  app.get('/api/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.json({ version: serverBootVersion, builtAt: new Date().toISOString() });
+  });
+
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(
@@ -255,7 +262,11 @@ async function createApp() {
         setHeaders: (res, filePath) => {
           if (filePath.endsWith('sw.js')) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
             res.setHeader('Service-Worker-Allowed', '/');
+          } else if (filePath.endsWith('index.html') || filePath.endsWith('version.json')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
           } else if (filePath.endsWith('manifest.webmanifest')) {
             res.setHeader('Content-Type', 'application/manifest+json');
             res.setHeader('Cache-Control', 'public, max-age=3600');
@@ -264,6 +275,7 @@ async function createApp() {
       })
     );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
