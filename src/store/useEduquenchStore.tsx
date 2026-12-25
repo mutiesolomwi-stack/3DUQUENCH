@@ -33,6 +33,14 @@ import {
   getOrCreateDeviceIdentity,
   rotateSimulatedNewDeviceIdentity,
 } from '../lib/device/deviceService';
+import {
+  clearUserSessionCaches,
+  fetchAuthoritativeAccountContext,
+  saveAccountPreferences,
+  subscribeToAccountContext,
+  type SyncHealthStatus,
+} from '../lib/auth/accountContextSync';
+import { pickPrimaryRole } from '../lib/navigation/navConfig';
 import { notifyLocalDeviceRequestChange } from '../lib/device/deviceRequestsRealtime';
 import { generateSessionNonce } from '../lib/device/deviceToken';
 import { eatDateTimeToIso, generateSessionSlots } from '../lib/eatTime';
@@ -153,6 +161,11 @@ interface EduquenchContextValue {
   session: SessionUser | null;
   currentUser: Profile | null;
   deviceStatus: DeviceBindingStatus;
+  isLiveAuth: boolean;
+  syncStatus: SyncHealthStatus;
+  lastSyncedAt: string | null;
+  authorizedRoles: UserRole[];
+  refreshAccountContext: () => Promise<void>;
   signInAsDemo: (role: UserRole) => void;
   signInWithEmail: (email: string, password: string) => Promise<ActionResult>;
   signInWithGoogle: () => Promise<ActionResult>;
@@ -477,68 +490,195 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, [state.invitationLinks]);
 
-  // Keep Supabase browser session synchronized and refreshed automatically
-  useEffect(() => {
-    if (!supabase) return;
+  const [isLiveAuth, setIsLiveAuth] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncHealthStatus>(() =>
+    isSupabaseConfigured() ? 'syncing' : 'local'
+  );
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
 
-    const applySupabaseUser = (user: { id: string; email?: string; user_metadata?: Record<string, unknown> }) => {
-      const email = user.email || '';
-      const fullName =
-        (typeof user.user_metadata?.full_name === 'string' && user.user_metadata.full_name) ||
-        email.split('@')[0] ||
-        'Eduquench Member';
-      const initials = fullName
-        .split(' ')
-        .map((n) => n[0])
-        .slice(0, 2)
-        .join('')
-        .toUpperCase();
+  const hydrateFromSupabaseUser = useCallback(
+    async (user: { id: string; email?: string; user_metadata?: Record<string, unknown> }) => {
+      setSyncStatus(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'syncing');
+      const result = await fetchAuthoritativeAccountContext(user);
 
+      if (!result.ok || !result.context) {
+        setSyncStatus(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error');
+        return;
+      }
+
+      const ctx = result.context;
+      setIsLiveAuth(true);
+      setLastSyncedAt(ctx.syncedAt);
+      setSyncStatus('synced');
+
+      // Merge authoritative backend organizations & profile without creating duplicates
       setState((prev) => {
-        const exists = prev.profiles.some((p) => p.id === user.id || (email && p.email.toLowerCase() === email.toLowerCase()));
-        if (exists) return prev;
+        const nextOrgs = [...prev.organizations];
+        for (const org of ctx.organizations) {
+          const idx = nextOrgs.findIndex((o) => o.id === org.id);
+          if (idx >= 0) nextOrgs[idx] = org;
+          else nextOrgs.unshift(org);
+        }
+
+        const nextProfiles = [...prev.profiles];
+        if (ctx.profile) {
+          const pIdx = nextProfiles.findIndex((p) => p.id === ctx.profile!.id);
+          if (pIdx >= 0) {
+            nextProfiles[pIdx] = {
+              ...nextProfiles[pIdx],
+              ...ctx.profile,
+              roles: ctx.memberships.length > 0 ? ctx.memberships : nextProfiles[pIdx].roles,
+            };
+          } else {
+            nextProfiles.unshift(ctx.profile);
+          }
+        }
+
         return {
           ...prev,
-          profiles: [
-            ...prev.profiles,
-            {
-              id: user.id,
-              fullName,
-              email,
-              phone: (user.user_metadata?.phone as string) || '',
-              admissionNo: (user.user_metadata?.admission_no as string) || undefined,
-              roles: [{ orgId: 'org-1', role: 'student' }],
-              avatarInitials: initials || 'EQ',
-              approved: true,
-              notificationsEnabled: { push: true, email: true, sms: false, whatsapp: false },
-            },
-          ],
+          organizations: nextOrgs,
+          profiles: nextProfiles,
+          lastUpdatedAt: ctx.syncedAt,
         };
       });
 
+      // Resolve authoritative active role & org from saved synced prefs (validated against memberships) or priority order
+      const isSysAdmin = ctx.memberships.some((m) => m.role === 'system_admin');
+      const preferredRole = ctx.preferences?.activeRole || null;
+      const preferredOrg = ctx.preferences?.activeOrgId || null;
+
+      let chosen = pickPrimaryRole(ctx.memberships);
+      if (preferredRole) {
+        const holdsPreferred =
+          isSysAdmin ||
+          ctx.memberships.some(
+            (m) => m.role === preferredRole && (!preferredOrg || m.orgId === preferredOrg)
+          );
+        if (holdsPreferred) {
+          chosen = {
+            role: preferredRole,
+            orgId:
+              preferredOrg ||
+              ctx.memberships.find((m) => m.role === preferredRole)?.orgId ||
+              chosen.orgId,
+          };
+        }
+      } else if (preferredOrg && (isSysAdmin || ctx.memberships.some((m) => m.orgId === preferredOrg))) {
+        chosen = { ...chosen, orgId: preferredOrg };
+      }
+
       setSession({
-        userId: user.id,
-        activeRole: 'student',
-        activeOrgId: 'org-1',
+        userId: ctx.userId,
+        activeRole: chosen.role,
+        activeOrgId: chosen.orgId,
+      });
+
+      // Apply account-level reading & theme preferences across devices
+      if (ctx.preferences) {
+        try {
+          if (ctx.preferences.theme) {
+            localStorage.setItem('eduquench-theme', ctx.preferences.theme);
+            document.documentElement.classList.toggle('dark', ctx.preferences.theme === 'dark');
+          }
+          if (ctx.preferences.fontPref) {
+            localStorage.setItem('eduquench-font', ctx.preferences.fontPref);
+            if (ctx.preferences.fontPref === 'system') {
+              document.documentElement.setAttribute('data-font', 'system');
+            } else {
+              document.documentElement.removeAttribute('data-font');
+            }
+          }
+          if (ctx.preferences.fontScale) {
+            localStorage.setItem('eduquench-font-scale', ctx.preferences.fontScale);
+            if (ctx.preferences.fontScale === 'default') {
+              document.documentElement.removeAttribute('data-font-scale');
+            } else {
+              document.documentElement.setAttribute('data-font-scale', ctx.preferences.fontScale);
+            }
+          }
+        } catch {
+          // Ignore storage restrictions
+        }
+      }
+    },
+    []
+  );
+
+  const refreshAccountContext = useCallback(async () => {
+    if (!supabase || !isSupabaseConfigured()) {
+      setSyncStatus('local');
+      return;
+    }
+    const { data } = await supabase.auth.getUser();
+    if (data.user) {
+      await hydrateFromSupabaseUser(data.user);
+    }
+  }, [hydrateFromSupabaseUser]);
+
+  // Keep Supabase browser session, authoritative profile/roles, and Realtime account sync active
+  useEffect(() => {
+    if (!supabase || !isSupabaseConfigured()) {
+      setSyncStatus('local');
+      return;
+    }
+
+    let unsubscribeAccount: (() => void) | null = null;
+
+    const attachUser = (user: {
+      id: string;
+      email?: string;
+      user_metadata?: Record<string, unknown>;
+    }) => {
+      void hydrateFromSupabaseUser(user);
+      if (unsubscribeAccount) unsubscribeAccount();
+      unsubscribeAccount = subscribeToAccountContext(user.id, () => {
+        void hydrateFromSupabaseUser(user);
       });
     };
 
     void supabase.auth.getSession().then(({ data }) => {
       if (data.session?.user) {
-        applySupabaseUser(data.session.user);
+        attachUser(data.session.user);
+      } else {
+        setIsLiveAuth(false);
+        setSyncStatus('local');
       }
     });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (event === 'SIGNED_OUT') {
+        if (unsubscribeAccount) {
+          unsubscribeAccount();
+          unsubscribeAccount = null;
+        }
+        setIsLiveAuth(false);
+        setSession(null);
+        setLastSyncedAt(null);
+        setSyncStatus('local');
+        clearUserSessionCaches({ storageKey: STORAGE_KEY, sessionKey: SESSION_KEY });
+        return;
+      }
       if (nextSession?.user) {
-        applySupabaseUser(nextSession.user);
+        attachUser(nextSession.user);
       }
     });
+
+    const onOnline = () => {
+      void refreshAccountContext();
+    };
+    const onOffline = () => {
+      if (isSupabaseConfigured()) setSyncStatus('offline');
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
 
     return () => {
+      if (unsubscribeAccount) unsubscribeAccount();
       listener.subscription.unsubscribe();
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
     };
-  }, []);
+  }, [hydrateFromSupabaseUser, refreshAccountContext]);
 
   const [deviceStatus, setDeviceStatus] = useState<DeviceBindingStatus>({ status: 'none' });
   const [sessionNonce] = useState<string>(() => generateSessionNonce());
@@ -546,6 +686,18 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const currentUser = session
     ? state.profiles.find((p) => p.id === session.userId) ?? null
     : null;
+
+  const authorizedRoles: UserRole[] = currentUser
+    ? Array.from(
+        new Set(
+          currentUser.roles.some((r) => r.role === 'system_admin')
+            ? (['system_admin', 'school_admin', 'teacher', 'assistant', 'student', 'parent'] as UserRole[])
+            : currentUser.roles.map((r) => r.role)
+        )
+      )
+    : session
+      ? [session.activeRole]
+      : [];
 
   // Flexible Staff Device Logger (Teachers, Assistants, School Admins, System Admins)
   // Never blocks access and never creates device change requests — logs device for security visibility.
@@ -1395,10 +1547,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           return { ok: false, message: error.message };
         }
         if (data.user) {
-          const matched = state.profiles.find((p) => p.email.toLowerCase() === normalized);
-          const role = matched?.roles[0]?.role ?? 'student';
-          const orgId = matched?.roles[0]?.orgId ?? state.organizations[0].id;
-          setSession({ userId: matched?.id ?? data.user.id, activeRole: role, activeOrgId: orgId });
+          await hydrateFromSupabaseUser(data.user);
           return { ok: true, message: `Signed in as ${data.user.email}.` };
         }
       }
@@ -1413,7 +1562,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setSession({ userId: fallback.id, activeRole: 'student', activeOrgId: state.organizations[0].id });
       return { ok: true, message: `Welcome back. Opened ${fallback.fullName}'s workspace.` };
     },
-    [state.organizations, state.profiles]
+    [hydrateFromSupabaseUser, state.organizations, state.profiles]
   );
 
   const signInWithGoogle = useCallback(async (): Promise<ActionResult> => {
@@ -1581,22 +1730,35 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (supabase) {
       void supabase.auth.signOut();
     }
+    setIsLiveAuth(false);
     setSession(null);
+    setLastSyncedAt(null);
+    setDeviceStatus({ status: 'none' });
+    // Clear user-specific local caches so shared devices never expose another user's records
+    // (IndexedDB device token is intentionally preserved to keep student device binding intact).
+    clearUserSessionCaches({ storageKey: STORAGE_KEY, sessionKey: SESSION_KEY });
+    setState(INITIAL_STATE);
   }, []);
 
   const switchRole = useCallback(
     (role: UserRole) => {
       if (!session || !currentUser) return;
-      const canUse = currentUser.roles.some((r) => r.role === role);
-      if (canUse) {
-        const orgId = currentUser.roles.find((r) => r.role === role)?.orgId ?? session.activeOrgId;
+      const isSysAdmin = currentUser.roles.some((r) => r.role === 'system_admin');
+      const membership = currentUser.roles.find((r) => r.role === role);
+      if (membership || isSysAdmin) {
+        const orgId = membership?.orgId ?? session.activeOrgId;
         setSession({ ...session, activeRole: role, activeOrgId: orgId });
-      } else {
-        // Allow quick switching between roles during exploration
-        signInAsDemo(role);
+        if (isLiveAuth) {
+          void saveAccountPreferences({ activeRole: role, activeOrgId: orgId });
+        }
+        return;
       }
+      // In live Supabase mode, never silently swap to a different user's demo account
+      if (isLiveAuth) return;
+      // Local demo exploration only
+      signInAsDemo(role);
     },
-    [currentUser, session, signInAsDemo]
+    [currentUser, isLiveAuth, session, signInAsDemo]
   );
 
   const appendAttendanceEvent = (
@@ -3739,9 +3901,21 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setState(INITIAL_STATE);
   }, []);
 
-  const switchActiveOrg = useCallback((orgId: string) => {
-    setSession((prev) => (prev ? { ...prev, activeOrgId: orgId } : prev));
-  }, []);
+  const switchActiveOrg = useCallback(
+    (orgId: string) => {
+      setSession((prev) => {
+        if (!prev) return prev;
+        if (isLiveAuth && currentUser) {
+          const isSysAdmin = currentUser.roles.some((r) => r.role === 'system_admin');
+          const allowed = isSysAdmin || currentUser.roles.some((r) => r.orgId === orgId);
+          if (!allowed) return prev;
+          void saveAccountPreferences({ activeOrgId: orgId });
+        }
+        return { ...prev, activeOrgId: orgId };
+      });
+    },
+    [currentUser, isLiveAuth]
+  );
 
   const createSchool = useCallback(
     async (input: SchoolSetupInput): Promise<ActionResult> => {
@@ -4930,6 +5104,11 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         session,
         currentUser,
         deviceStatus,
+        isLiveAuth,
+        syncStatus,
+        lastSyncedAt,
+        authorizedRoles,
+        refreshAccountContext,
         signInAsDemo,
         signInWithEmail,
         signInWithGoogle,

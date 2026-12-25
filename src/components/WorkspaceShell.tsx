@@ -1,18 +1,19 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Bell,
   Building2,
-  FileSpreadsheet,
-  Home,
+  CheckCircle2,
+  CloudOff,
   LogOut,
-  MessageSquare,
+  Moon,
+  RefreshCw,
   RotateCcw,
-  ShieldCheck,
+  Sun,
   Type,
   UserCheck,
   X,
 } from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
 import { FloatingGlassNav, type GlassNavItem } from './FloatingGlassNav';
 import { StudentView } from './views/StudentView';
 import { TeacherView } from './views/TeacherView';
@@ -26,10 +27,17 @@ import { NotificationsView } from './notifications/NotificationsView';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useEduquench } from '../store/useEduquenchStore';
 import { useTheme } from '../lib/theme';
+import { formatEAT } from '../lib/verification';
 import { iosSpringSheet } from '../lib/motion';
-import type { UserRole } from '../types/eduquench';
-
-type WorkspaceTab = 'dashboard' | 'setup' | 'chat' | 'reports' | 'notifications';
+import {
+  canAccessSetupTab,
+  getAuthorizedNavItems,
+  resolveSafeTab,
+  ROLE_LABELS,
+  ROLE_OPTIONS,
+  type WorkspaceTab,
+} from '../lib/navigation/navConfig';
+import { saveAccountPreferences } from '../lib/auth/accountContextSync';
 
 interface WorkspaceShellProps {
   onGoLanding: () => void;
@@ -37,22 +45,27 @@ interface WorkspaceShellProps {
   onOpenInvitePreview: (token: string) => void;
 }
 
-const ROLE_OPTIONS: { role: UserRole; label: string }[] = [
-  { role: 'student', label: 'Student' },
-  { role: 'teacher', label: 'Teacher' },
-  { role: 'assistant', label: 'Assistant' },
-  { role: 'school_admin', label: 'School admin' },
-  { role: 'system_admin', label: 'System admin' },
-  { role: 'parent', label: 'Parent' },
-];
-
 export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   onGoLanding,
   onOpenCertVerify,
   onOpenInvitePreview,
 }) => {
-  const { session, currentUser, switchRole, signOut, resetDemoData } = useEduquench();
-  const { fontPref, setFontPref, fontScale, setFontScale } = useTheme();
+  const {
+    state,
+    session,
+    currentUser,
+    isLiveAuth,
+    syncStatus,
+    lastSyncedAt,
+    authorizedRoles,
+    refreshAccountContext,
+    switchRole,
+    switchActiveOrg,
+    signOut,
+    resetDemoData,
+  } = useEduquench();
+  const { theme, toggleTheme, fontPref, setFontPref, fontScale, setFontScale } = useTheme();
+
   const [tab, setTab] = useState<WorkspaceTab>(() => {
     if (typeof window === 'undefined') return 'dashboard';
     const param = new URLSearchParams(window.location.search).get('tab');
@@ -70,73 +83,110 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [accountOpen, setAccountOpen] = useState(false);
 
   const activeRole = session?.activeRole || 'student';
-  const canAccessSetup =
-    activeRole === 'system_admin' ||
-    activeRole === 'school_admin' ||
-    activeRole === 'teacher' ||
-    activeRole === 'assistant';
+  const activeOrgId = session?.activeOrgId || state.organizations[0]?.id || 'org-1';
+  const activeOrg = state.organizations.find((o) => o.id === activeOrgId) || state.organizations[0];
+  const safeTab = resolveSafeTab(tab, activeRole);
+  const canAccessSetup = canAccessSetupTab(activeRole);
 
-  const navItems: GlassNavItem[] = [
-    {
-      id: 'dashboard',
-      label: 'Home',
-      icon: Home,
-      active: tab === 'dashboard' || (tab === 'setup' && !canAccessSetup),
-      onClick: () => setTab('dashboard'),
-    },
-    ...(canAccessSetup
-      ? [
-          {
-            id: 'setup',
-            label: 'Setup',
-            icon: Building2,
-            active: tab === 'setup',
-            onClick: () => setTab('setup'),
-          },
-        ]
-      : []),
-    {
-      id: 'chat',
-      label: 'Chat',
-      icon: MessageSquare,
-      active: tab === 'chat',
-      onClick: () => setTab('chat'),
-    },
-    {
-      id: 'reports',
-      label: 'Reports',
-      icon: FileSpreadsheet,
-      active: tab === 'reports',
-      onClick: () => setTab('reports'),
-    },
-    {
-      id: 'notifications',
-      label: 'Alerts',
-      icon: Bell,
-      active: tab === 'notifications',
-      onClick: () => setTab('notifications'),
-    },
-    ...(canAccessSetup
-      ? []
-      : [
-          {
-            id: 'verify',
-            label: 'Verify',
-            icon: ShieldCheck,
-            onClick: () => onOpenCertVerify('EQ-2027-K9M2'),
-          },
-        ]),
-  ];
+  // Organizations this user is permitted to switch between
+  const accessibleOrgs = useMemo(() => {
+    if (!currentUser) return state.organizations;
+    if (currentUser.roles.some((r) => r.role === 'system_admin')) return state.organizations;
+    const allowedIds = new Set(currentUser.roles.map((r) => r.orgId));
+    const filtered = state.organizations.filter((o) => allowedIds.has(o.id));
+    return filtered.length > 0 ? filtered : activeOrg ? [activeOrg] : [];
+  }, [activeOrg, currentUser, state.organizations]);
+
+  // Single authoritative navigation list shared across mobile, tablet, laptop/desktop & web
+  const navDefinitions = useMemo(() => getAuthorizedNavItems(activeRole), [activeRole]);
+
+  const handleNavClick = (id: string) => {
+    if (id === 'verify') {
+      onOpenCertVerify('EQ-2027-K9M2');
+      return;
+    }
+    setTab(id as WorkspaceTab);
+  };
+
+  const navItems: GlassNavItem[] = navDefinitions.map((def) => ({
+    id: def.id,
+    label: def.label,
+    icon: def.icon,
+    active: def.id === safeTab,
+    onClick: () => handleNavClick(def.id),
+  }));
 
   const mobileNavItems = navItems.slice(0, 5);
+  const workspaceNavDefs = navDefinitions.filter((d) => d.section === 'workspace');
+  const toolNavDefs = navDefinitions.filter((d) => d.section === 'tools');
+
+  // Role switcher displays strictly authorized roles for live accounts,
+  // or clearly labeled demo explorer choices during offline preview mode.
+  const displayedRoleOptions = isLiveAuth
+    ? ROLE_OPTIONS.filter((opt) => authorizedRoles.includes(opt.role))
+    : ROLE_OPTIONS;
+
+  const handleThemeToggle = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    toggleTheme();
+    if (isLiveAuth) void saveAccountPreferences({ theme: next });
+  };
+
+  const handleFontPrefChange = (next: 'editorial' | 'system') => {
+    setFontPref(next);
+    if (isLiveAuth) void saveAccountPreferences({ fontPref: next });
+  };
+
+  const handleFontScaleChange = (next: 'default' | 'large' | 'xlarge') => {
+    setFontScale(next);
+    if (isLiveAuth) void saveAccountPreferences({ fontScale: next });
+  };
+
+  const renderSyncPill = () => {
+    const isSyncing = syncStatus === 'syncing';
+    const isOffline = syncStatus === 'offline';
+    const label = isOffline
+      ? 'Offline'
+      : isSyncing
+        ? 'Syncing…'
+        : syncStatus === 'synced'
+          ? 'Synced'
+          : 'Local';
+
+    return (
+      <button
+        type="button"
+        onClick={() => void refreshAccountContext()}
+        title={lastSyncedAt ? `Last synced ${formatEAT(lastSyncedAt)}` : 'Synchronize account'}
+        className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors ${
+          isOffline
+            ? 'border-[var(--tone-warning-border)] bg-[var(--tone-warning-soft)] text-[var(--tone-warning)]'
+            : syncStatus === 'synced'
+              ? 'border-[var(--tone-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+              : 'border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/60 text-[var(--tone-ink-muted)]'
+        }`}
+      >
+        {isOffline ? (
+          <CloudOff className="h-3 w-3 shrink-0" strokeWidth={1.9} />
+        ) : isSyncing ? (
+          <RefreshCw className="h-3 w-3 shrink-0 animate-spin" strokeWidth={1.9} />
+        ) : (
+          <CheckCircle2 className="h-3 w-3 shrink-0" strokeWidth={1.9} />
+        )}
+        <span>{label}</span>
+      </button>
+    );
+  };
 
   const renderMain = () => {
-    if (tab === 'setup' && canAccessSetup) {
+    if (safeTab === 'setup' && canAccessSetup) {
       return <SetupWorkspace onOpenInvitePreview={onOpenInvitePreview} />;
     }
-    if (tab === 'chat') return <ChatView />;
-    if (tab === 'reports') return <ReportsAndCertsView onVerifyCert={(c) => onOpenCertVerify(c)} />;
-    if (tab === 'notifications') {
+    if (safeTab === 'chat') return <ChatView />;
+    if (safeTab === 'reports') {
+      return <ReportsAndCertsView onVerifyCert={(c) => onOpenCertVerify(c)} />;
+    }
+    if (safeTab === 'notifications') {
       return <NotificationsView onNavigateTab={(next) => setTab(next)} />;
     }
     if (activeRole === 'student') return <StudentView />;
@@ -146,28 +196,205 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   };
 
   return (
-    <div className="min-h-dvh bg-[var(--tone-canvas)] pb-24 text-[var(--tone-ink)] md:pb-16">
-      <FloatingGlassNav
-        items={navItems}
-        onLogoClick={onGoLanding}
-        actionLabel={ROLE_OPTIONS.find((r) => r.role === activeRole)?.label || 'Role'}
-        onActionClick={() => setAccountOpen(true)}
-        actionVariant="contrast"
-        userInitials={currentUser?.avatarInitials || 'EQ'}
-        onUserClick={() => setAccountOpen(true)}
-        rightSlot={
-          <NotificationBell
-            onOpenCentre={() => setTab('notifications')}
-            onNavigate={(next) => setTab(next)}
+    <div className="min-h-dvh bg-[var(--tone-canvas)] pb-24 text-[var(--tone-ink)] md:pb-16 lg:flex lg:pb-0">
+      {/* Desktop / Laptop Persistent Unified Sidebar (driven by shared navConfig) */}
+      <aside
+        aria-label="Desktop workspace navigation"
+        className="no-print hidden lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-[252px] lg:shrink-0 lg:flex-col lg:border-r lg:border-[var(--tone-border)] lg:bg-[var(--tone-paper)]"
+      >
+        <div className="flex items-center justify-between border-b border-[var(--tone-border)] px-5 py-4">
+          <button
+            type="button"
+            onClick={onGoLanding}
+            className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-85"
+          >
+            <BrandLogo size={32} />
+            <div className="min-w-0">
+              <p className="text-[15.5px] font-semibold tracking-[-0.02em] text-[var(--tone-ink)]">
+                Eduquench
+              </p>
+              <p className="truncate text-[11px] text-[var(--tone-ink-subtle)]">
+                {activeOrg?.brandLabel || activeOrg?.name || 'Verified attendance'}
+              </p>
+            </div>
+          </button>
+        </div>
+
+        {/* Multi-institution selector when user belongs to > 1 school */}
+        {accessibleOrgs.length > 1 && (
+          <div className="border-b border-[var(--tone-border)] px-4 py-3">
+            <label
+              htmlFor="desktop-org-select"
+              className="mb-1 block text-[10.5px] font-semibold uppercase tracking-[0.05em] text-[var(--tone-ink-subtle)]"
+            >
+              Institution
+            </label>
+            <select
+              id="desktop-org-select"
+              value={activeOrgId}
+              onChange={(e) => switchActiveOrg(e.target.value)}
+              className="h-9 w-full rounded-[10px] border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/50 px-2.5 text-[12.5px] font-medium text-[var(--tone-ink)] focus:border-[var(--tone-accent)]"
+            >
+              {accessibleOrgs.map((org) => (
+                <option key={org.id} value={org.id}>
+                  {org.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
+          <div>
+            <p className="mb-1.5 px-2.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--tone-ink-subtle)]">
+              Workspace
+            </p>
+            <div className="space-y-0.5">
+              {workspaceNavDefs.map((item) => {
+                const Icon = item.icon;
+                const active = item.id === safeTab;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleNavClick(item.id)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-[12px] px-3 text-[13.5px] font-medium transition-colors ${
+                      active
+                        ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
+                        : 'text-[var(--tone-ink-muted)] hover:bg-[var(--tone-paper-muted)] hover:text-[var(--tone-ink)]'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" strokeWidth={active ? 2 : 1.7} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <p className="mb-1.5 px-2.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--tone-ink-subtle)]">
+              Tools
+            </p>
+            <div className="space-y-0.5">
+              {toolNavDefs.map((item) => {
+                const Icon = item.icon;
+                const active = item.id === safeTab;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleNavClick(item.id)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-[12px] px-3 text-[13.5px] font-medium transition-colors ${
+                      active
+                        ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
+                        : 'text-[var(--tone-ink-muted)] hover:bg-[var(--tone-paper-muted)] hover:text-[var(--tone-ink)]'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" strokeWidth={active ? 2 : 1.7} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </nav>
+
+        {/* Sidebar Footer: Sync Status, Theme, Account */}
+        <div className="space-y-2.5 border-t border-[var(--tone-border)] p-3.5">
+          <div className="flex items-center justify-between gap-2 px-1">
+            {renderSyncPill()}
+            <button
+              type="button"
+              onClick={handleThemeToggle}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--tone-border)] text-[var(--tone-ink-muted)] hover:bg-[var(--tone-paper-muted)] hover:text-[var(--tone-ink)]"
+            >
+              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setAccountOpen(true)}
+            className="flex w-full items-center gap-2.5 rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 p-2 text-left transition-colors hover:border-[var(--tone-accent-border)]"
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--tone-accent-soft)] text-[12px] font-semibold text-[var(--tone-accent)]">
+              {currentUser?.avatarInitials || 'EQ'}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[13px] font-semibold text-[var(--tone-ink)]">
+                {currentUser?.fullName || 'Eduquench Member'}
+              </p>
+              <p className="truncate text-[11.5px] text-[var(--tone-ink-subtle)]">
+                {ROLE_LABELS[activeRole]}
+              </p>
+            </div>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="min-w-0 flex-1">
+        {/* Mobile & Tablet Floating Glass Top Bar (hidden on lg where sidebar renders) */}
+        <div className="lg:hidden">
+          <FloatingGlassNav
+            items={navItems}
+            onLogoClick={onGoLanding}
+            actionLabel={ROLE_LABELS[activeRole]}
+            onActionClick={() => setAccountOpen(true)}
+            actionVariant="contrast"
+            userInitials={currentUser?.avatarInitials || 'EQ'}
+            onUserClick={() => setAccountOpen(true)}
+            rightSlot={
+              <NotificationBell
+                onOpenCentre={() => setTab('notifications')}
+                onNavigate={(next) => setTab(next)}
+              />
+            }
           />
-        }
-      />
+        </div>
 
-      <main className="mx-auto max-w-6xl px-5 pt-24 sm:px-6 sm:pt-28">
-        {renderMain()}
-      </main>
+        {/* Desktop Compact Top Utility Bar */}
+        <header className="no-print sticky top-0 z-20 hidden items-center justify-between border-b border-[var(--tone-border)] bg-[var(--tone-canvas)]/90 px-8 py-3 backdrop-blur-md lg:flex">
+          <div className="flex items-center gap-3 text-[13px] text-[var(--tone-ink-subtle)]">
+            <span className="font-semibold text-[var(--tone-ink)]">
+              {navDefinitions.find((d) => d.id === safeTab)?.label || 'Dashboard'}
+            </span>
+            <span>·</span>
+            <span>{activeOrg?.name || 'Eduquench'}</span>
+            {lastSyncedAt && (
+              <>
+                <span>·</span>
+                <span className="tabular-nums text-[12px]">
+                  Updated {formatEAT(lastSyncedAt)}
+                </span>
+              </>
+            )}
+          </div>
+          <div className="flex items-center gap-2.5">
+            <NotificationBell
+              onOpenCentre={() => setTab('notifications')}
+              onNavigate={(next) => setTab(next)}
+            />
+            <button
+              type="button"
+              onClick={() => setAccountOpen(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--tone-pill-bg)] px-4 text-[12.5px] font-medium text-[var(--tone-pill-ink)]"
+            >
+              <span>{ROLE_LABELS[activeRole]}</span>
+            </button>
+          </div>
+        </header>
 
-      {/* Mobile Bottom Navigation (<= 5 items, >= 44px touch targets) */}
+        <main className="mx-auto max-w-6xl px-5 pt-24 sm:px-6 sm:pt-28 lg:px-8 lg:pb-14 lg:pt-8">
+          {renderMain()}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Navigation (same authoritative items, >= 44px touch targets) */}
       <nav
         aria-label="Mobile workspace navigation"
         className="no-print fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-[var(--tone-border)] bg-[var(--tone-paper)] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5 backdrop-blur-md md:hidden"
@@ -179,6 +406,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               key={item.id}
               type="button"
               onClick={item.onClick}
+              aria-current={item.active ? 'page' : undefined}
               className={`flex min-h-[44px] min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 text-[11px] font-medium transition-colors ${
                 item.active ? 'text-[var(--tone-accent)]' : 'text-[var(--tone-ink-subtle)]'
               }`}
@@ -190,7 +418,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         })}
       </nav>
 
-      {/* Account, Multi-Role Switcher & Accessibility Drawer */}
+      {/* Account, Authorized Role Switcher, Institution & Preferences Drawer */}
       <AnimatePresence>
         {accountOpen && (
           <motion.div
@@ -209,13 +437,16 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               className="tone-paper flex max-h-[calc(100dvh-2rem)] w-full max-w-sm flex-col overflow-y-auto p-6"
             >
               <div className="flex items-start justify-between">
-                <div>
-                  <p className="text-[16px] font-semibold text-[var(--tone-ink)]">
+                <div className="min-w-0">
+                  <p className="truncate text-[16px] font-semibold text-[var(--tone-ink)]">
                     {currentUser?.fullName || 'Eduquench Member'}
                   </p>
-                  <p className="text-[13px] text-[var(--tone-ink-subtle)]">
+                  <p className="truncate text-[13px] text-[var(--tone-ink-subtle)]">
                     {currentUser?.email}
                   </p>
+                  <div className="mt-2 flex items-center gap-2">
+                    {renderSyncPill()}
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -227,14 +458,41 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 </button>
               </div>
 
-              {/* Role Switcher */}
+              {/* Active Institution Switcher */}
+              {accessibleOrgs.length > 1 && (
+                <div className="mt-6 border-t border-[var(--tone-border)] pt-5">
+                  <label
+                    htmlFor="drawer-org-select"
+                    className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--tone-ink)]"
+                  >
+                    <Building2 className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
+                    <span>Active institution</span>
+                  </label>
+                  <select
+                    id="drawer-org-select"
+                    value={activeOrgId}
+                    onChange={(e) => switchActiveOrg(e.target.value)}
+                    className="mt-2.5 h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/50 px-3 text-[13px] font-medium text-[var(--tone-ink)] focus:border-[var(--tone-accent)]"
+                  >
+                    {accessibleOrgs.map((org) => (
+                      <option key={org.id} value={org.id}>
+                        {org.name} ({org.county})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Role Switcher (Strictly authorized roles in live mode) */}
               <div className="mt-6 border-t border-[var(--tone-border)] pt-5">
                 <p className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--tone-ink)]">
                   <UserCheck className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
-                  <span>Active role workspace</span>
+                  <span>
+                    {isLiveAuth ? 'Your authorized roles' : 'Active role workspace (demo)'}
+                  </span>
                 </p>
                 <div className="mt-3 grid grid-cols-2 gap-2">
-                  {ROLE_OPTIONS.map((opt) => (
+                  {displayedRoleOptions.map((opt) => (
                     <button
                       key={opt.role}
                       type="button"
@@ -255,16 +513,16 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 </div>
               </div>
 
-              {/* Reading & Accessibility Preferences */}
+              {/* Synced Reading & Theme Preferences */}
               <div className="mt-6 border-t border-[var(--tone-border)] pt-5">
                 <p className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--tone-ink)]">
                   <Type className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
-                  <span>Reading preferences</span>
+                  <span>Reading &amp; display preferences</span>
                 </p>
                 <div className="mt-3 flex gap-2">
                   <button
                     type="button"
-                    onClick={() => setFontPref('editorial')}
+                    onClick={() => handleFontPrefChange('editorial')}
                     className={`h-9 flex-1 rounded-full border text-[12.5px] font-medium ${
                       fontPref === 'editorial'
                         ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
@@ -275,7 +533,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setFontPref('system')}
+                    onClick={() => handleFontPrefChange('system')}
                     className={`h-9 flex-1 rounded-full border text-[12.5px] font-medium ${
                       fontPref === 'system'
                         ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
@@ -290,7 +548,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     <button
                       key={sc}
                       type="button"
-                      onClick={() => setFontScale(sc)}
+                      onClick={() => handleFontScaleChange(sc)}
                       className={`h-9 rounded-full border text-[12px] font-medium capitalize ${
                         fontScale === sc
                           ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
@@ -301,21 +559,28 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     </button>
                   ))}
                 </div>
+                {isLiveAuth && (
+                  <p className="mt-2 text-[11.5px] text-[var(--tone-ink-subtle)]">
+                    Saved preferences sync automatically across your phone, laptop, and browser.
+                  </p>
+                )}
               </div>
 
               <div className="mt-6 space-y-2 border-t border-[var(--tone-border)] pt-5">
                 <PWAInstallButton variant="row" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetDemoData();
-                    setAccountOpen(false);
-                  }}
-                  className="flex h-10 w-full items-center justify-center gap-2 rounded-full border border-[var(--tone-border)] text-[13px] font-medium text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>Reset local sample data</span>
-                </button>
+                {!isLiveAuth && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetDemoData();
+                      setAccountOpen(false);
+                    }}
+                    className="flex h-10 w-full items-center justify-center gap-2 rounded-full border border-[var(--tone-border)] text-[13px] font-medium text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Reset local sample data</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
