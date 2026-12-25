@@ -21,6 +21,7 @@ import { EffectiveStatusBadge } from '../StatusBadge';
 import { SummaryStatCard } from '../dashboard/SummaryStatCard';
 import { PaymentStatusBadge } from '../dashboard/PaymentStatusBadge';
 import { StudentChallengeModal } from '../attendance/StudentChallengeModal';
+import { JoinSuccessModal } from '../attendance/JoinSuccessModal';
 import { StudentDeviceStatusCard } from '../device/StudentDeviceStatusCard';
 import {
   computeStudentPaymentStatus,
@@ -838,66 +839,14 @@ export const StudentView: React.FC = () => {
         </section>
       </div>
 
-      {/* Join Gateway Modal */}
-      <AnimatePresence>
-        {joinTokenInfo && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
-            onClick={() => setJoinTokenInfo(null)}
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 12 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 12 }}
-              transition={iosSpringSheet}
-              onClick={(e) => e.stopPropagation()}
-              className="tone-paper w-full max-w-md p-6"
-            >
-              <div className="flex items-start justify-between">
-                <div>
-                  <p className="text-[12.5px] font-semibold text-[var(--tone-success)]">
-                    Join event logged
-                  </p>
-                  <h3 className="mt-0.5 text-[19px] font-semibold text-[var(--tone-ink)]">
-                    {joinTokenInfo.title}
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setJoinTokenInfo(null)}
-                  className="rounded-full p-1 text-[var(--tone-ink-subtle)]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <p className="mt-3 text-[13.5px] text-[var(--tone-ink-muted)]">
-                Eduquench verified your payment entitlement and registered device, then issued a
-                single-use join token:
-              </p>
-              <div className="mt-3 rounded-xl border border-[var(--tone-accent-border)] bg-[var(--tone-accent-wash)] p-3 text-center">
-                <span className="font-mono-code text-[18px] font-semibold tracking-[0.16em] text-[var(--tone-accent)]">
-                  {joinTokenInfo.token}
-                </span>
-              </div>
-              <p className="mt-3 break-all text-[12.5px] text-[var(--tone-ink-subtle)]">
-                Destination: {joinTokenInfo.url}
-              </p>
-              <div className="mt-5 flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setJoinTokenInfo(null)}
-                  className="h-11 flex-1 rounded-full bg-[var(--tone-accent)] text-[14px] font-medium text-white"
-                >
-                  Return to live check panel
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Join Success Modal (redirects to live Google Meet / Teams / Zoom class) */}
+      <JoinSuccessModal
+        open={Boolean(joinTokenInfo)}
+        className={joinTokenInfo?.title ?? ''}
+        joinToken={joinTokenInfo?.token ?? ''}
+        meetingUrl={joinTokenInfo?.url}
+        onClose={() => setJoinTokenInfo(null)}
+      />
 
       {/* M-Pesa Daraja Payment Modal */}
       <AnimatePresence>
