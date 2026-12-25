@@ -93,6 +93,11 @@ interface ActionResult {
   code?: string;
 }
 
+export interface JoinSessionResult extends ActionResult {
+  meetingUrl?: string;
+  joinToken?: string;
+}
+
 export interface InvitationPreview {
   valid: boolean;
   reason?: 'not_found' | 'revoked' | 'expired' | 'max_uses_reached' | 'class_unavailable';
@@ -167,7 +172,7 @@ interface EduquenchContextValue {
     options?: { answerText?: string; selfieConsent?: boolean }
   ) => Promise<ActionResult>;
   markChallengeMissed: (challengeId: string) => void;
-  recordStudentJoin: (sessionId: string) => Promise<ActionResult>;
+  recordStudentJoin: (sessionId: string) => Promise<JoinSessionResult>;
   ensureStudentDeviceRegistered: () => Promise<DeviceBindingStatus>;
   verifyCurrentDeviceForAction: (
     action: 'join_session' | 'submit_rotating_code' | 'answer_challenge',
@@ -2148,7 +2153,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const recordStudentJoin = useCallback(
-    async (sessionId: string): Promise<ActionResult> => {
+    async (sessionId: string): Promise<JoinSessionResult> => {
       const ses = state.sessions.find((s) => s.id === sessionId);
       if (!ses) return { ok: false, message: 'Session not found.' };
       const studentId = currentUser?.id || 'usr-student-1';
@@ -2229,6 +2234,8 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ok: true,
         message: 'Join event logged with your bound device. Single-use token issued.',
         code: token,
+        joinToken: token,
+        meetingUrl: ses.meetingUrl,
       };
     },
     [currentUser, state.enrollments, state.sessions, verifyCurrentDeviceForAction]

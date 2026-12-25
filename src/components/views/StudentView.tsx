@@ -139,15 +139,20 @@ export const StudentView: React.FC = () => {
     ? Math.round((verifiedCount / myAttendance.length) * 100)
     : 0;
 
-  const handleJoin = async (sessionId: string, meetingUrl: string, title: string) => {
-    const res = await recordStudentJoin(sessionId);
-    if (!res.ok) {
-      setCodeFeedback({ ok: false, msg: res.message });
+  const handleJoin = async (sessionId: string, fallbackMeetingUrl: string, title: string) => {
+    const response = await recordStudentJoin(sessionId);
+    if (!response.ok) {
+      setCodeFeedback({ ok: false, msg: response.message });
       playSoftChime(false);
       return;
     }
+    const { meetingUrl, joinToken } = response;
     playSoftChime(true);
-    setJoinTokenInfo({ token: res.code || 'TOKEN', url: meetingUrl, title });
+    setJoinTokenInfo({
+      token: joinToken || response.code || 'TOKEN',
+      url: meetingUrl || fallbackMeetingUrl,
+      title,
+    });
   };
 
   const handleSubmitCode = async (e: React.FormEvent) => {
