@@ -24,6 +24,7 @@ import { StudentChallengeModal } from '../attendance/StudentChallengeModal';
 import { JoinSuccessModal } from '../attendance/JoinSuccessModal';
 import { StudentDeviceStatusCard } from '../device/StudentDeviceStatusCard';
 import { RequestDeviceChangeModal } from '../device/RequestDeviceChangeModal';
+import { isStrictDeviceBindingRole } from '../../lib/device/devicePolicy';
 import {
   computeStudentPaymentStatus,
   hasActiveClassAccess,
@@ -44,6 +45,7 @@ import type { ClassCourse, FeePlanType } from '../../types/eduquench';
 export const StudentView: React.FC = () => {
   const {
     state,
+    session,
     currentUser,
     deviceStatus,
     submitRotatingCode,
@@ -59,8 +61,10 @@ export const StudentView: React.FC = () => {
   } = useEduquench();
 
   const isOnline = useOnlineStatus();
+  const isStrictStudentPolicy = isStrictDeviceBindingRole(session?.activeRole);
   const isDeviceBlocked =
-    deviceStatus.status === 'pending_approval' || deviceStatus.status === 'rejected';
+    isStrictStudentPolicy &&
+    (deviceStatus.status === 'pending_approval' || deviceStatus.status === 'rejected');
 
   const studentId = currentUser?.id || 'usr-student-1';
   const myEnrollments = state.enrollments.filter((e) => e.studentId === studentId);
@@ -132,8 +136,13 @@ export const StudentView: React.FC = () => {
   const [showDeviceModal, setShowDeviceModal] = useState(false);
   const autoPromptedDeviceKeyRef = useRef<string | null>(null);
 
-  // Automatically open "Request device change" modal when a new/unregistered device is detected
+  // Automatically open "Request device change" modal ONLY for students on a new/unregistered device
   useEffect(() => {
+    if (!isStrictStudentPolicy) {
+      setShowDeviceModal(false);
+      autoPromptedDeviceKeyRef.current = null;
+      return;
+    }
     if (deviceStatus.status === 'pending_approval' || deviceStatus.status === 'rejected') {
       const key = `${deviceStatus.status}:${deviceStatus.requestId || deviceStatus.deviceName || 'new'}`;
       if (autoPromptedDeviceKeyRef.current !== key) {
@@ -143,7 +152,7 @@ export const StudentView: React.FC = () => {
     } else if (deviceStatus.status === 'matched' || deviceStatus.status === 'registered') {
       autoPromptedDeviceKeyRef.current = null;
     }
-  }, [deviceStatus.status, deviceStatus.requestId, deviceStatus.deviceName]);
+  }, [isStrictStudentPolicy, deviceStatus.status, deviceStatus.requestId, deviceStatus.deviceName]);
 
   const verifiedCount = myAttendance.filter((r) =>
     isCountedAsPresent(getEffectiveAttendanceStatus(r, state.overrides))
@@ -250,14 +259,16 @@ export const StudentView: React.FC = () => {
             Good afternoon, {currentUser?.fullName.split(' ')[0] || 'Wanjiku'}
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowDeviceModal(true)}
-          className="inline-flex h-10 items-center gap-2 self-start rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper)] px-4 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-accent-border)] sm:self-auto"
-        >
-          <Smartphone className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
-          <span>Request device change</span>
-        </button>
+        {isStrictStudentPolicy && (
+          <button
+            type="button"
+            onClick={() => setShowDeviceModal(true)}
+            className="inline-flex h-10 items-center gap-2 self-start rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper)] px-4 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-accent-border)] sm:self-auto"
+          >
+            <Smartphone className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
+            <span>Request device change</span>
+          </button>
+        )}
       </div>
 
       {!isOnline && (
@@ -1047,17 +1058,19 @@ export const StudentView: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Automated Device Detection & Request Change Modal */}
-      <RequestDeviceChangeModal
-        open={showDeviceModal}
-        onClose={() => setShowDeviceModal(false)}
-        deviceStatus={deviceStatus}
-        primaryDeviceFallback={currentUser?.registeredDevice}
-        onSubmit={(reason, deviceName) =>
-          submitManualDeviceChangeRequest(reason, deviceName)
-        }
-        onCheckStatus={ensureStudentDeviceRegistered}
-      />
+      {/* Automated Device Detection & Request Change Modal (students only) */}
+      {isStrictStudentPolicy && (
+        <RequestDeviceChangeModal
+          open={showDeviceModal}
+          onClose={() => setShowDeviceModal(false)}
+          deviceStatus={deviceStatus}
+          primaryDeviceFallback={currentUser?.registeredDevice}
+          onSubmit={(reason, deviceName) =>
+            submitManualDeviceChangeRequest(reason, deviceName)
+          }
+          onCheckStatus={ensureStudentDeviceRegistered}
+        />
+      )}
     </div>
   );
 };

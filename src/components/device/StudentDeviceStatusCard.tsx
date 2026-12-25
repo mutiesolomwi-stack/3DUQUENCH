@@ -30,6 +30,7 @@ export const StudentDeviceStatusCard: React.FC<StudentDeviceStatusCardProps> = (
   onOpenChangeModal,
 }) => {
   const {
+    session,
     deviceStatus,
     ensureStudentDeviceRegistered,
     submitManualDeviceChangeRequest,
@@ -71,7 +72,14 @@ export const StudentDeviceStatusCard: React.FC<StudentDeviceStatusCardProps> = (
     setFeedback({ ok: res.ok, msg: res.message });
   };
 
-  if (deviceStatus.status === 'none') return null;
+  // Never display student device binding UI to Teachers, School Admins, or flexible staff
+  if (
+    session?.activeRole !== 'student' ||
+    deviceStatus.status === 'none' ||
+    deviceStatus.status === 'flexible_allowed'
+  ) {
+    return null;
+  }
 
   return (
     <section

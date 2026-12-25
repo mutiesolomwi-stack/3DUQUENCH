@@ -25,6 +25,11 @@ import {
 } from '../lib/schemas/device';
 import type { DeviceType } from '../lib/device/deviceDetect';
 import {
+  getDevicePolicyForRole,
+  isStaffRole,
+  type DevicePolicyMode,
+} from '../lib/device/devicePolicy';
+import {
   getOrCreateDeviceIdentity,
   rotateSimulatedNewDeviceIdentity,
 } from '../lib/device/deviceService';
@@ -121,7 +126,15 @@ export interface CreateInvitationResult extends ActionResult {
 }
 
 export interface DeviceBindingStatus {
-  status: 'checking' | 'registered' | 'matched' | 'pending_approval' | 'rejected' | 'none';
+  status:
+    | 'checking'
+    | 'registered'
+    | 'matched'
+    | 'flexible_allowed'
+    | 'pending_approval'
+    | 'rejected'
+    | 'none';
+  policy?: DevicePolicyMode;
   deviceName?: string;
   deviceType?: DeviceType;
   browserName?: string;
@@ -533,16 +546,122 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ? state.profiles.find((p) => p.id === session.userId) ?? null
     : null;
 
-  const ensureStudentDeviceRegistered = useCallback(async (): Promise<DeviceBindingStatus> => {
-    if (!session || session.activeRole !== 'student' || !currentUser) {
+  // Flexible Staff Device Logger (Teachers, Assistants, School Admins, System Admins)
+  // Never blocks access and never creates device change requests — logs device for security visibility.
+  const recordStaffDeviceAccess = useCallback(async (): Promise<DeviceBindingStatus> => {
+    if (!session || !currentUser) {
       const idle: DeviceBindingStatus = { status: 'none' };
       setDeviceStatus(idle);
       return idle;
     }
 
+    const identity = await getOrCreateDeviceIdentity();
+    const orgId = session.activeOrgId || 'org-1';
+    const userId = currentUser.id;
+    const nowIso = new Date().toISOString();
+
+    // Mirror to Supabase RPC when connected with real UUIDs (server verifies role from public.memberships)
+    if (
+      supabase &&
+      isSupabaseConfigured() &&
+      /^[0-9a-f-]{36}$/i.test(orgId) &&
+      /^[0-9a-f-]{36}$/i.test(userId)
+    ) {
+      void supabase.rpc('register_or_verify_device', {
+        p_org_id: orgId,
+        p_device_token: identity.token,
+        p_device_name: identity.deviceName,
+        p_user_agent: identity.userAgent,
+        p_session_nonce: sessionNonce,
+      });
+    }
+
+    // Record or refresh staff device silently in local state for security logs (never primary-locked)
+    if (isStaffRole(session.activeRole)) {
+      setState((prev) => {
+        const existing = (prev.devices || []).find(
+          (d) =>
+            d.orgId === orgId &&
+            d.userId === userId &&
+            d.deviceTokenHash === identity.tokenHash
+        );
+        if (existing) {
+          return {
+            ...prev,
+            devices: prev.devices.map((d) =>
+              d.id === existing.id
+                ? {
+                    ...d,
+                    isActive: true,
+                    deviceName: identity.deviceName,
+                    userAgent: identity.userAgent,
+                    activeSessionId: sessionNonce,
+                    lastUsedAt: nowIso,
+                  }
+                : d
+            ),
+          };
+        }
+        const staffDevice: DeviceRecord = {
+          id: `dev-staff-${Date.now()}`,
+          orgId,
+          userId,
+          deviceTokenHash: identity.tokenHash,
+          deviceName: identity.deviceName,
+          userAgent: identity.userAgent,
+          isPrimary: false,
+          isActive: true,
+          activeSessionId: sessionNonce,
+          lastUsedAt: nowIso,
+          createdAt: nowIso,
+        };
+        return {
+          ...prev,
+          devices: [staffDevice, ...(prev.devices || [])],
+          auditLog: appendAudit(prev, {
+            orgId,
+            actorName: currentUser.fullName,
+            actorRole: session.activeRole,
+            action: 'device.staff_login_logged',
+            target: identity.deviceName,
+            newValue: 'flexible staff access (no approval required)',
+          }),
+          lastUpdatedAt: nowIso,
+        };
+      });
+    }
+
+    const flexible: DeviceBindingStatus = {
+      status: 'flexible_allowed',
+      policy: 'flexible_multi_device',
+      deviceName: identity.deviceName,
+      deviceType: identity.deviceType,
+      browserName: identity.browserName,
+      osName: identity.osName,
+      cookieSynced: identity.cookieSynced,
+      message: 'Flexible staff access enabled — you can work from any device without approval.',
+      checkedAt: nowIso,
+    };
+    setDeviceStatus(flexible);
+    return flexible;
+  }, [currentUser, session, sessionNonce]);
+
+  const ensureStudentDeviceRegistered = useCallback(async (): Promise<DeviceBindingStatus> => {
+    if (!session || !currentUser) {
+      const idle: DeviceBindingStatus = { status: 'none' };
+      setDeviceStatus(idle);
+      return idle;
+    }
+
+    // STEP 1: Check user role policy FIRST — teachers/admins bypass strict binding entirely
+    const policy = getDevicePolicyForRole(session.activeRole);
+    if (!policy.requiresPrimaryDevice) {
+      return recordStaffDeviceAccess();
+    }
+
     setDeviceStatus((prev) =>
-      prev.status === 'none'
-        ? { status: 'checking', message: 'Detecting your current device…' }
+      prev.status === 'none' || prev.status === 'flexible_allowed'
+        ? { status: 'checking', policy: 'strict_single_device', message: 'Detecting your current device…' }
         : prev
     );
 
@@ -569,6 +688,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const res = data as {
           ok?: boolean;
           status?: DeviceBindingStatus['status'];
+          policy?: DevicePolicyMode;
           device_name?: string;
           primary_device_name?: string;
           request_id?: string;
@@ -576,6 +696,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         };
         const nextStatus: DeviceBindingStatus = {
           status: res.status || (res.ok ? 'matched' : 'pending_approval'),
+          policy: res.policy || (res.status === 'flexible_allowed' ? 'flexible_multi_device' : 'strict_single_device'),
           deviceName: res.device_name || identity.deviceName,
           deviceType: identity.deviceType,
           browserName: identity.browserName,
@@ -759,24 +880,41 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
     setDeviceStatus(pending);
     return pending;
-  }, [currentUser, session, sessionNonce, state.deviceChangeRequests, state.devices]);
+  }, [currentUser, recordStaffDeviceAccess, session, sessionNonce, state.deviceChangeRequests, state.devices]);
 
-  // Automatically register/verify device whenever a student signs in or device list changes
+  // Automatically enforce student device binding OR silently log staff device access on sign-in / role switch
   useEffect(() => {
-    if (session?.activeRole === 'student' && currentUser) {
+    if (!session || !currentUser) {
+      setDeviceStatus({ status: 'none' });
+      return;
+    }
+    const policy = getDevicePolicyForRole(session.activeRole);
+    if (policy.requiresPrimaryDevice) {
       void ensureStudentDeviceRegistered();
     } else {
-      setDeviceStatus({ status: 'none' });
+      void recordStaffDeviceAccess();
     }
-  }, [session?.userId, session?.activeRole, state.devices?.length, state.deviceChangeRequests?.length]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.userId, session?.activeRole, session?.activeOrgId, state.devices?.length, state.deviceChangeRequests?.length]);
 
   const verifyCurrentDeviceForAction = useCallback(
     async (
       action: 'join_session' | 'submit_rotating_code' | 'answer_challenge',
       sessionId?: string
     ): Promise<ActionResult> => {
-      if (!session || session.activeRole !== 'student' || !currentUser) {
-        return { ok: true, message: 'Device check skipped for staff.' };
+      if (!session || !currentUser) {
+        return { ok: false, code: 'unauthorized', message: 'Sign in required.' };
+      }
+
+      // Role check FIRST: teachers & school admins bypass strict binding freely
+      const policy = getDevicePolicyForRole(session.activeRole);
+      if (!policy.requiresPrimaryDevice) {
+        await recordStaffDeviceAccess();
+        return {
+          ok: true,
+          code: 'flexible_allowed',
+          message: 'Flexible staff access — device approval not required.',
+        };
       }
 
       const identity = await getOrCreateDeviceIdentity();
@@ -863,13 +1001,21 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             : 'This is a new device. Waiting for teacher approval.',
       };
     },
-    [currentUser, ensureStudentDeviceRegistered, session, state.classes, state.sessions]
+    [currentUser, ensureStudentDeviceRegistered, recordStaffDeviceAccess, session, state.classes, state.sessions]
   );
 
   const submitManualDeviceChangeRequest = useCallback(
     async (reason: string, customDeviceName?: string): Promise<ActionResult> => {
       if (!session || !currentUser) {
         return { ok: false, message: 'Sign in required.' };
+      }
+      const policy = getDevicePolicyForRole(session.activeRole);
+      if (!policy.requiresApprovalForNewDevice) {
+        return {
+          ok: false,
+          code: 'not_required',
+          message: 'Teachers and school admins can sign in from any device without approval.',
+        };
       }
       const parsed = deviceChangeReasonSchema.safeParse({
         reason,
@@ -1125,8 +1271,16 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const simulateNewDevice = useCallback(async (): Promise<ActionResult> => {
-    if (!session || session.activeRole !== 'student' || !currentUser) {
-      return { ok: false, message: 'Switch to the student role to test a new device.' };
+    if (!session || !currentUser) {
+      return { ok: false, message: 'Sign in required.' };
+    }
+    const policy = getDevicePolicyForRole(session.activeRole);
+    if (!policy.requiresApprovalForNewDevice) {
+      return {
+        ok: true,
+        code: 'flexible_allowed',
+        message: 'Teachers and school admins have flexible multi-device access — no approval needed.',
+      };
     }
     const newIdentity = await rotateSimulatedNewDeviceIdentity();
     const orgId = session.activeOrgId || 'org-1';
