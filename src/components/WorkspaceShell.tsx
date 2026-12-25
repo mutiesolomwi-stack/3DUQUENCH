@@ -23,6 +23,7 @@ import { ReportsAndCertsView } from './views/ReportsAndCertsView';
 import { SetupWorkspace } from './setup/SetupWorkspace';
 import { NotificationBell } from './notifications/NotificationBell';
 import { NotificationsView } from './notifications/NotificationsView';
+import { PWAInstallButton } from './PWAInstallButton';
 import { useEduquench } from '../store/useEduquenchStore';
 import { useTheme } from '../lib/theme';
 import { iosSpringSheet } from '../lib/motion';
@@ -52,7 +53,20 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 }) => {
   const { session, currentUser, switchRole, signOut, resetDemoData } = useEduquench();
   const { fontPref, setFontPref, fontScale, setFontScale } = useTheme();
-  const [tab, setTab] = useState<WorkspaceTab>('dashboard');
+  const [tab, setTab] = useState<WorkspaceTab>(() => {
+    if (typeof window === 'undefined') return 'dashboard';
+    const param = new URLSearchParams(window.location.search).get('tab');
+    if (
+      param === 'dashboard' ||
+      param === 'setup' ||
+      param === 'chat' ||
+      param === 'reports' ||
+      param === 'notifications'
+    ) {
+      return param;
+    }
+    return 'dashboard';
+  });
   const [accountOpen, setAccountOpen] = useState(false);
 
   const activeRole = session?.activeRole || 'student';
@@ -290,6 +304,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               </div>
 
               <div className="mt-6 space-y-2 border-t border-[var(--tone-border)] pt-5">
+                <PWAInstallButton variant="row" />
                 <button
                   type="button"
                   onClick={() => {

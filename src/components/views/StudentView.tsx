@@ -35,6 +35,7 @@ import {
   isCountedAsPresent,
 } from '../../lib/attendance/effectiveStatus';
 import { formatDateShort, formatEAT, formatKES } from '../../lib/verification';
+import { useOnlineStatus } from '../../lib/pwa';
 import { iosSpringSheet, playSoftChime } from '../../lib/motion';
 import type { ClassCourse, FeePlanType } from '../../types/eduquench';
 
@@ -54,6 +55,7 @@ export const StudentView: React.FC = () => {
     toggleNotificationPref,
   } = useEduquench();
 
+  const isOnline = useOnlineStatus();
   const isDeviceBlocked =
     deviceStatus.status === 'pending_approval' || deviceStatus.status === 'rejected';
 
@@ -227,6 +229,25 @@ export const StudentView: React.FC = () => {
           <span>Request device change</span>
         </button>
       </div>
+
+      {!isOnline && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-2xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-soft)] px-4 py-3 text-[13px] text-[var(--tone-warning)]"
+        >
+          <WifiOff className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+          <div>
+            <p className="font-semibold">
+              You’re offline — showing last saved schedule, attendance &amp; receipts
+            </p>
+            <p className="mt-0.5 text-[12px] opacity-90">
+              Last updated {formatDateShort(state.lastUpdatedAt)} at{' '}
+              {formatEAT(state.lastUpdatedAt)}. Some data may be outdated. Joining live classes,
+              rotating codes, and M-Pesa payments require an internet connection.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Summary Row */}
       <div className="grid gap-4 sm:grid-cols-3">

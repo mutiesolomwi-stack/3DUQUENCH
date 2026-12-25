@@ -9,6 +9,7 @@ import {
   Settings2,
   ShieldAlert,
   Users,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
@@ -24,7 +25,8 @@ import {
   filterClassesForRole,
   subscribeToDashboardRealtime,
 } from '../../lib/dashboard/dashboardService';
-import { formatEAT } from '../../lib/verification';
+import { formatDateShort, formatEAT } from '../../lib/verification';
+import { useOnlineStatus } from '../../lib/pwa';
 import type { AttendanceRecord } from '../../types/eduquench';
 
 export const TeacherView: React.FC = () => {
@@ -39,6 +41,7 @@ export const TeacherView: React.FC = () => {
     approveRefundStage,
   } = useEduquench();
 
+  const isOnline = useOnlineStatus();
   const activeOrgId = session?.activeOrgId || state.organizations[0]?.id || 'org-1';
   const isAssistant = session?.activeRole === 'assistant';
   const myClasses = useMemo(
@@ -194,6 +197,25 @@ export const TeacherView: React.FC = () => {
           </button>
         )}
       </div>
+
+      {!isOnline && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-2xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-soft)] px-4 py-3 text-[13px] text-[var(--tone-warning)]"
+        >
+          <WifiOff className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+          <div>
+            <p className="font-semibold">
+              You’re offline — showing last saved roster &amp; schedule
+            </p>
+            <p className="mt-0.5 text-[12px] opacity-90">
+              Last updated {formatDateShort(state.lastUpdatedAt)} at{' '}
+              {formatEAT(state.lastUpdatedAt)}. Some data may be outdated. Live rotating codes,
+              random checks, and overrides require an internet connection.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Summary Stat Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

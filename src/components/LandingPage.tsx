@@ -24,6 +24,7 @@ import {
 import { FloatingGlassNav, type GlassNavItem } from './FloatingGlassNav';
 import { BrandLogo } from './BrandLogo';
 import { SchoolDemoModal, type InquiryModel } from './SchoolDemoModal';
+import { PWAInstallButton } from './PWAInstallButton';
 import { iosSpringSnappy, playSoftChime } from '../lib/motion';
 import { useTheme } from '../lib/theme';
 
@@ -358,6 +359,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGoToAuth, onOpenCert
         actionLabel="Sign in"
         onActionClick={() => onGoToAuth('signin')}
         actionVariant="accent"
+        rightSlot={
+          <div className="hidden sm:block">
+            <PWAInstallButton />
+          </div>
+        }
       />
 
       {/* SECTION 1: Hero Split (canvas) */}
