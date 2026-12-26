@@ -248,11 +248,23 @@ async function createApp() {
     }
   });
 
-  const serverBootVersion = `eduquench-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+  const serverBootTime = new Date().toISOString();
+  const serverBootVersion = `eduquench-dev-${serverBootTime.replace(/[:.]/g, '-')}`;
 
-  app.get('/api/version', (_req, res) => {
+  app.get('/api/version', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.json({ version: serverBootVersion, builtAt: new Date().toISOString() });
+    if (process.env.NODE_ENV === 'production') {
+      try {
+        const fs = await import('fs/promises');
+        const versionPath = path.resolve(__dirname, 'dist', 'version.json');
+        const raw = await fs.readFile(versionPath, 'utf-8');
+        res.type('application/json').send(raw);
+        return;
+      } catch {
+        // Fallback if version.json is missing
+      }
+    }
+    res.json({ appVersion: '1.0.0', version: serverBootVersion, builtAt: serverBootTime });
   });
 
   if (process.env.NODE_ENV === 'production') {

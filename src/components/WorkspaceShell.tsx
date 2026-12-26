@@ -1,13 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertCircle,
   Building2,
   CheckCircle2,
   CloudOff,
   LogOut,
+  Menu,
   Moon,
   RefreshCw,
   RotateCcw,
+  Stethoscope,
   Sun,
   Type,
   UserCheck,
@@ -25,18 +28,22 @@ import { SetupWorkspace } from './setup/SetupWorkspace';
 import { NotificationBell } from './notifications/NotificationBell';
 import { NotificationsView } from './notifications/NotificationsView';
 import { PWAInstallButton } from './PWAInstallButton';
+import { MenuDiagnosticModal } from './diagnostics/MenuDiagnosticModal';
 import { useEduquench } from '../store/useEduquenchStore';
 import { useTheme } from '../lib/theme';
 import { formatEAT } from '../lib/verification';
 import { iosSpringSheet } from '../lib/motion';
 import {
   canAccessSetupTab,
-  getAuthorizedNavItems,
+  hasPermission,
+  MENU_CONFIG_VERSION,
+  resolveAuthorizedMenu,
   resolveSafeTab,
-  ROLE_LABELS,
   ROLE_OPTIONS,
+  ROLE_SHORT_LABELS,
   type WorkspaceTab,
 } from '../lib/navigation/navConfig';
+import { APP_VERSION } from '../lib/appVersion';
 import { saveAccountPreferences } from '../lib/auth/accountContextSync';
 
 interface WorkspaceShellProps {
@@ -57,6 +64,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     isLiveAuth,
     syncStatus,
     lastSyncedAt,
+    accountContextError,
     authorizedRoles,
     refreshAccountContext,
     switchRole,
@@ -81,12 +89,39 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     return 'dashboard';
   });
   const [accountOpen, setAccountOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
 
-  const activeRole = session?.activeRole || 'student';
-  const activeOrgId = session?.activeOrgId || state.organizations[0]?.id || 'org-1';
+  const requestedRole = session?.activeRole || 'student';
+  const requestedOrgId = session?.activeOrgId || state.organizations[0]?.id || 'org-1';
+  const memberships = currentUser?.roles || [];
+
+  // Single authoritative menu & permission resolution shared by Android/mobile, tablet & web
+  const menuResolution = useMemo(
+    () =>
+      resolveAuthorizedMenu({
+        memberships,
+        activeRole: requestedRole,
+        activeOrgId: requestedOrgId,
+        isLiveAuth,
+      }),
+    [memberships, requestedRole, requestedOrgId, isLiveAuth]
+  );
+
+  const activeRole = menuResolution.activeRole;
+  const activeOrgId = menuResolution.activeOrgId || requestedOrgId;
   const activeOrg = state.organizations.find((o) => o.id === activeOrgId) || state.organizations[0];
   const safeTab = resolveSafeTab(tab, activeRole);
   const canAccessSetup = canAccessSetupTab(activeRole);
+  const navDefinitions = menuResolution.navItems;
+
+  // Allow diagnostics for admins, or during dev/localhost preview testing
+  const isLocalDevHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      import.meta.env.DEV);
+  const canViewDiagnostics =
+    hasPermission(activeRole, 'diagnostics:view') || isLocalDevHost || !isLiveAuth;
 
   // Organizations this user is permitted to switch between
   const accessibleOrgs = useMemo(() => {
@@ -96,9 +131,6 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     const filtered = state.organizations.filter((o) => allowedIds.has(o.id));
     return filtered.length > 0 ? filtered : activeOrg ? [activeOrg] : [];
   }, [activeOrg, currentUser, state.organizations]);
-
-  // Single authoritative navigation list shared across mobile, tablet, laptop/desktop & web
-  const navDefinitions = useMemo(() => getAuthorizedNavItems(activeRole), [activeRole]);
 
   const handleNavClick = (id: string) => {
     if (id === 'verify') {
@@ -116,7 +148,11 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     onClick: () => handleNavClick(def.id),
   }));
 
-  const mobileNavItems = navItems.slice(0, 5);
+  // Mobile bottom bar never silently drops authorized items:
+  // If > 5 authorized items exist, keep the first 4 primary items + a "More" button opening the full drawer.
+  const hasOverflowMobileNav = navItems.length > 5;
+  const mobileBarItems = hasOverflowMobileNav ? navItems.slice(0, 4) : navItems;
+
   const workspaceNavDefs = navDefinitions.filter((d) => d.section === 'workspace');
   const toolNavDefs = navDefinitions.filter((d) => d.section === 'tools');
 
@@ -145,13 +181,16 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const renderSyncPill = () => {
     const isSyncing = syncStatus === 'syncing';
     const isOffline = syncStatus === 'offline';
+    const isError = syncStatus === 'error';
     const label = isOffline
       ? 'Offline'
-      : isSyncing
-        ? 'Syncing…'
-        : syncStatus === 'synced'
-          ? 'Synced'
-          : 'Local';
+      : isError
+        ? 'Sync error'
+        : isSyncing
+          ? 'Syncing…'
+          : syncStatus === 'synced'
+            ? 'Synced'
+            : 'Local';
 
     return (
       <button
@@ -159,14 +198,18 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onClick={() => void refreshAccountContext()}
         title={lastSyncedAt ? `Last synced ${formatEAT(lastSyncedAt)}` : 'Synchronize account'}
         className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors ${
-          isOffline
-            ? 'border-[var(--tone-warning-border)] bg-[var(--tone-warning-soft)] text-[var(--tone-warning)]'
-            : syncStatus === 'synced'
-              ? 'border-[var(--tone-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
-              : 'border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/60 text-[var(--tone-ink-muted)]'
+          isError
+            ? 'border-[var(--tone-danger)]/30 bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
+            : isOffline
+              ? 'border-[var(--tone-warning-border)] bg-[var(--tone-warning-soft)] text-[var(--tone-warning)]'
+              : syncStatus === 'synced'
+                ? 'border-[var(--tone-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                : 'border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/60 text-[var(--tone-ink-muted)]'
         }`}
       >
-        {isOffline ? (
+        {isError ? (
+          <AlertCircle className="h-3 w-3 shrink-0" strokeWidth={1.9} />
+        ) : isOffline ? (
           <CloudOff className="h-3 w-3 shrink-0" strokeWidth={1.9} />
         ) : isSyncing ? (
           <RefreshCw className="h-3 w-3 shrink-0 animate-spin" strokeWidth={1.9} />
@@ -329,7 +372,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 {currentUser?.fullName || 'Eduquench Member'}
               </p>
               <p className="truncate text-[11.5px] text-[var(--tone-ink-subtle)]">
-                {ROLE_LABELS[activeRole]}
+                {ROLE_SHORT_LABELS[activeRole]}
               </p>
             </div>
           </button>
@@ -338,12 +381,13 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
       {/* Main Content Area */}
       <div className="min-w-0 flex-1">
-        {/* Mobile & Tablet Floating Glass Top Bar (hidden on lg where sidebar renders) */}
+        {/* Mobile & Tablet Floating Glass Top Bar (passes mobileMenuItems so mobile gets ONE clean drawer, never duplicate icon pills) */}
         <div className="lg:hidden">
           <FloatingGlassNav
             items={navItems}
+            mobileMenuItems={navItems}
             onLogoClick={onGoLanding}
-            actionLabel={ROLE_LABELS[activeRole]}
+            actionLabel={ROLE_SHORT_LABELS[activeRole]}
             onActionClick={() => setAccountOpen(true)}
             actionVariant="contrast"
             userInitials={currentUser?.avatarInitials || 'EQ'}
@@ -384,22 +428,40 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onClick={() => setAccountOpen(true)}
               className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--tone-pill-bg)] px-4 text-[12.5px] font-medium text-[var(--tone-pill-ink)]"
             >
-              <span>{ROLE_LABELS[activeRole]}</span>
+              <span>{ROLE_SHORT_LABELS[activeRole]}</span>
             </button>
           </div>
         </header>
 
         <main className="mx-auto max-w-6xl px-5 pt-24 sm:px-6 sm:pt-28 lg:px-8 lg:pb-14 lg:pt-8">
+          {accountContextError && (
+            <div
+              role="alert"
+              className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--tone-danger)]/30 bg-[var(--tone-danger-soft)] px-4 py-3 text-[13px] text-[var(--tone-danger)]"
+            >
+              <span className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.8} />
+                <span>Could not verify your role memberships: {accountContextError}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void refreshAccountContext()}
+                className="rounded-full border border-[var(--tone-danger)]/40 px-3 py-1 text-[12px] font-semibold"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           {renderMain()}
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (same authoritative items, >= 44px touch targets) */}
+      {/* Mobile Bottom Navigation (same authoritative items, >= 44px touch targets, never truncates without "More") */}
       <nav
         aria-label="Mobile workspace navigation"
         className="no-print fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-[var(--tone-border)] bg-[var(--tone-paper)] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5 backdrop-blur-md md:hidden"
       >
-        {mobileNavItems.map((item) => {
+        {mobileBarItems.map((item) => {
           const Icon = item.icon;
           return (
             <button
@@ -416,6 +478,17 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             </button>
           );
         })}
+        {hasOverflowMobileNav && (
+          <button
+            type="button"
+            onClick={() => setAccountOpen(true)}
+            aria-label="Open full navigation and account menu"
+            className="flex min-h-[44px] min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 text-[11px] font-medium text-[var(--tone-ink-subtle)] transition-colors hover:text-[var(--tone-ink)]"
+          >
+            <Menu className="h-5 w-5" strokeWidth={1.6} />
+            <span>More</span>
+          </button>
+        )}
       </nav>
 
       {/* Account, Authorized Role Switcher, Institution & Preferences Drawer */}
@@ -446,6 +519,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   </p>
                   <div className="mt-2 flex items-center gap-2">
                     {renderSyncPill()}
+                    <span className="font-mono-code text-[11px] text-[var(--tone-ink-subtle)]">
+                      v{APP_VERSION} · {MENU_CONFIG_VERSION}
+                    </span>
                   </div>
                 </div>
                 <button
@@ -456,6 +532,37 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 >
                   <X className="h-4 w-4" />
                 </button>
+              </div>
+
+              {/* Mobile drawer mirror of all authorized navigation sections */}
+              <div className="mt-5 border-t border-[var(--tone-border)] pt-4 lg:hidden">
+                <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--tone-ink-subtle)]">
+                  Sections ({navDefinitions.length})
+                </p>
+                <div className="space-y-1">
+                  {navDefinitions.map((item) => {
+                    const Icon = item.icon;
+                    const active = item.id === safeTab;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          handleNavClick(item.id);
+                          setAccountOpen(false);
+                        }}
+                        className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 text-[13px] font-medium transition-colors ${
+                          active
+                            ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
+                            : 'text-[var(--tone-ink-muted)] hover:bg-[var(--tone-paper-muted)] hover:text-[var(--tone-ink)]'
+                        }`}
+                      >
+                        <Icon className="h-4 w-4 shrink-0" strokeWidth={active ? 2 : 1.7} />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Active Institution Switcher */}
@@ -568,6 +675,19 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
               <div className="mt-6 space-y-2 border-t border-[var(--tone-border)] pt-5">
                 <PWAInstallButton variant="row" />
+                {canViewDiagnostics && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      setDiagnosticsOpen(true);
+                    }}
+                    className="flex h-10 w-full items-center justify-center gap-2 rounded-full border border-[var(--tone-border)] text-[13px] font-medium text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                  >
+                    <Stethoscope className="h-3.5 w-3.5" />
+                    <span>Menu &amp; role diagnostics</span>
+                  </button>
+                )}
                 {!isLiveAuth && (
                   <button
                     type="button"
@@ -598,6 +718,8 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           </motion.div>
         )}
       </AnimatePresence>
+
+      <MenuDiagnosticModal open={diagnosticsOpen} onClose={() => setDiagnosticsOpen(false)} />
     </div>
   );
 };

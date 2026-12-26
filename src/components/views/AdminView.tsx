@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useEduquench } from '../../store/useEduquenchStore';
 import { AuditLogViewer } from '../attendance/AuditLogViewer';
 import { DeviceApprovalQueue } from '../device/DeviceApprovalQueue';
@@ -16,7 +16,8 @@ export const AdminView: React.FC = () => {
   } = useEduquench();
 
   const isSystemAdmin = session?.activeRole === 'system_admin';
-  const org = state.organizations[0];
+  const activeOrgId = session?.activeOrgId || state.organizations[0]?.id;
+  const org = state.organizations.find((o) => o.id === activeOrgId) || state.organizations[0];
 
   const [exName, setExName] = useState('');
   const [exAdm, setExAdm] = useState('');
@@ -24,6 +25,10 @@ export const AdminView: React.FC = () => {
   const [exSaved, setExSaved] = useState(false);
 
   const [budgetInput, setBudgetInput] = useState(String(org.smsBudgetKES));
+
+  useEffect(() => {
+    setBudgetInput(String(org.smsBudgetKES));
+  }, [org.id, org.smsBudgetKES]);
 
   const totalCollected = state.payments
     .filter((p) => p.status !== 'refunded')

@@ -249,13 +249,23 @@ export const FloatingGlassNav: React.FC<FloatingGlassNavProps> = ({
                       key={item.id}
                       type="button"
                       role="menuitem"
+                      aria-current={item.active ? 'page' : undefined}
                       onClick={() => {
                         setMobileOpen(false);
                         item.onClick();
                       }}
-                      className="flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-[15px] font-medium text-[var(--tone-ink)] transition-colors hover:bg-[var(--tone-paper-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--tone-accent)]"
+                      className={`flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-[15px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--tone-accent)] ${
+                        item.active
+                          ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
+                          : 'text-[var(--tone-ink)] hover:bg-[var(--tone-paper-muted)]'
+                      }`}
                     >
-                      <Icon className="h-4.5 w-4.5 shrink-0 text-[var(--tone-accent)]" strokeWidth={1.7} />
+                      <Icon
+                        className={`h-4.5 w-4.5 shrink-0 ${
+                          item.active ? 'text-[var(--tone-pill-ink)]' : 'text-[var(--tone-accent)]'
+                        }`}
+                        strokeWidth={item.active ? 2 : 1.7}
+                      />
                       <span>{item.label}</span>
                     </button>
                   );

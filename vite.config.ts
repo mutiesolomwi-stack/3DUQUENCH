@@ -6,7 +6,18 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const pkgPath = path.resolve(__dirname, 'package.json');
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
+  const appVersion = pkg.version || '1.0.0';
+  const builtAt = new Date().toISOString();
+  const buildId = `eduquench-v${appVersion}-${builtAt.replace(/[:.]/g, '-')}`;
+
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion),
+      __BUILD_ID__: JSON.stringify(buildId),
+      __BUILD_TIME__: JSON.stringify(builtAt),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -104,11 +115,9 @@ export default defineConfig(() => {
           if (error) return;
           const distDir = path.resolve(__dirname, 'dist');
           if (!fs.existsSync(distDir)) return;
-          const builtAt = new Date().toISOString();
-          const version = `eduquench-${builtAt.replace(/[:.]/g, '-')}`;
           fs.writeFileSync(
             path.join(distDir, 'version.json'),
-            JSON.stringify({ version, builtAt }, null, 2)
+            JSON.stringify({ appVersion, version: buildId, builtAt }, null, 2)
           );
         },
       },

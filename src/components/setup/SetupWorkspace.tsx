@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertCircle, CheckCircle2, ChevronRight, Lock, X } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
+import { canAccessSetupTab, canManageSchool } from '../../lib/navigation/navConfig';
 import { SchoolSetupScreen } from './SchoolSetupScreen';
 import { ClassSetupScreen } from './ClassSetupScreen';
 import { SessionScheduleScreen } from './SessionScheduleScreen';
@@ -23,18 +24,20 @@ interface ToastMessage {
 export const SetupWorkspace: React.FC<SetupWorkspaceProps> = ({ onOpenInvitePreview }) => {
   const { state, session } = useEduquench();
   const role = session?.activeRole ?? 'student';
-  const canAccess =
-    role === 'system_admin' ||
-    role === 'school_admin' ||
-    role === 'teacher' ||
-    role === 'assistant';
-  const isAdmin = role === 'school_admin' || role === 'system_admin';
+  const canAccess = canAccessSetupTab(role);
+  const isAdmin = canManageSchool(role);
 
   const [subRoute, setSubRoute] = useState<SetupSubRoute>(() =>
     isAdmin ? 'school' : 'classes'
   );
   const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  useEffect(() => {
+    if (!isAdmin && subRoute === 'school') {
+      setSubRoute('classes');
+    }
+  }, [isAdmin, subRoute]);
 
   useEffect(() => {
     if (!toast) return;
@@ -83,26 +86,30 @@ export const SetupWorkspace: React.FC<SetupWorkspaceProps> = ({ onOpenInvitePrev
 
   return (
     <div className="space-y-6">
-      {/* Breadcrumb navigation: School -> Classes -> Sessions / Approvals */}
+      {/* Breadcrumb navigation: School (admins only) -> Classes -> Sessions / Approvals */}
       <nav aria-label="Setup navigation breadcrumbs" className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5 text-[13.5px]">
-          <button
-            type="button"
-            onClick={() => {
-              setSubRoute('school');
-              setSelectedClassId(null);
-            }}
-            aria-current={subRoute === 'school' ? 'page' : undefined}
-            className={`rounded-md px-1.5 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)] ${
-              subRoute === 'school'
-                ? 'text-[var(--tone-ink)]'
-                : 'text-[var(--tone-ink-subtle)] hover:text-[var(--tone-accent)]'
-            }`}
-          >
-            School
-          </button>
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setSubRoute('school');
+                  setSelectedClassId(null);
+                }}
+                aria-current={subRoute === 'school' ? 'page' : undefined}
+                className={`rounded-md px-1.5 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)] ${
+                  subRoute === 'school'
+                    ? 'text-[var(--tone-ink)]'
+                    : 'text-[var(--tone-ink-subtle)] hover:text-[var(--tone-accent)]'
+                }`}
+              >
+                School
+              </button>
 
-          <ChevronRight className="h-4 w-4 shrink-0 text-[var(--tone-ink-subtle)]" strokeWidth={1.6} />
+              <ChevronRight className="h-4 w-4 shrink-0 text-[var(--tone-ink-subtle)]" strokeWidth={1.6} />
+            </>
+          )}
 
           <button
             type="button"

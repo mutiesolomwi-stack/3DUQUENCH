@@ -25,6 +25,8 @@ export interface SyncedUserPreferences {
   updatedAt?: string;
 }
 
+export type AccountContextSource = 'rpc' | 'direct_fallback' | 'local';
+
 export interface AuthoritativeAccountContext {
   userId: string;
   profile: Profile | null;
@@ -32,6 +34,7 @@ export interface AuthoritativeAccountContext {
   organizations: Organization[];
   preferences: SyncedUserPreferences | null;
   syncedAt: string;
+  source: AccountContextSource;
 }
 
 export type SyncHealthStatus = 'synced' | 'syncing' | 'offline' | 'error' | 'local';
@@ -225,6 +228,7 @@ export async function fetchAuthoritativeAccountContext(user: {
           organizations,
           preferences,
           syncedAt: payload.synced_at || nowIso,
+          source: 'rpc',
         },
       };
     }
@@ -249,6 +253,15 @@ export async function fetchAuthoritativeAccountContext(user: {
         .maybeSingle(),
     ]);
 
+    // Never silently return empty memberships on a DB/RLS error (would wrongly downgrade staff to student)
+    if (membershipRes.error) {
+      return {
+        ok: false,
+        context: null,
+        error: `Failed to load role memberships: ${membershipRes.error.message}`,
+      };
+    }
+
     const memberships = ((membershipRes.data as RawMembershipRow[] | null) || []).map((m) => ({
       orgId: m.org_id,
       role: m.role,
@@ -261,12 +274,21 @@ export async function fetchAuthoritativeAccountContext(user: {
         .from('organizations')
         .select('*')
         .in('id', orgIds);
+      if (orgRes.error) {
+        return {
+          ok: false,
+          context: null,
+          error: `Failed to load institutions: ${orgRes.error.message}`,
+        };
+      }
       organizations = ((orgRes.data as RawOrgRow[] | null) || []).map(mapOrg);
     }
 
-    const preferences = mapPrefs((prefsRes.data as RawPrefsRow | null) || null);
+    const preferences = prefsRes.error
+      ? null
+      : mapPrefs((prefsRes.data as RawPrefsRow | null) || null);
     const profile = mapProfile(
-      (profileRes.data as RawProfileRow | null) || null,
+      profileRes.error ? null : ((profileRes.data as RawProfileRow | null) || null),
       memberships,
       email,
       user.id,
@@ -283,6 +305,7 @@ export async function fetchAuthoritativeAccountContext(user: {
         organizations,
         preferences,
         syncedAt: nowIso,
+        source: 'direct_fallback',
       },
     };
   } catch (err) {

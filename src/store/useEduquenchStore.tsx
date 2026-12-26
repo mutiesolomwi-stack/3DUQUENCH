@@ -38,9 +38,14 @@ import {
   fetchAuthoritativeAccountContext,
   saveAccountPreferences,
   subscribeToAccountContext,
+  type AccountContextSource,
   type SyncHealthStatus,
 } from '../lib/auth/accountContextSync';
-import { pickPrimaryRole } from '../lib/navigation/navConfig';
+import {
+  getPermissionsForRole,
+  pickPrimaryRole,
+  type Permission,
+} from '../lib/navigation/navConfig';
 import { notifyLocalDeviceRequestChange } from '../lib/device/deviceRequestsRealtime';
 import { generateSessionNonce } from '../lib/device/deviceToken';
 import { eatDateTimeToIso, generateSessionSlots } from '../lib/eatTime';
@@ -164,7 +169,10 @@ interface EduquenchContextValue {
   isLiveAuth: boolean;
   syncStatus: SyncHealthStatus;
   lastSyncedAt: string | null;
+  accountContextSource: AccountContextSource;
+  accountContextError: string | null;
   authorizedRoles: UserRole[];
+  authorizedPermissions: Permission[];
   refreshAccountContext: () => Promise<void>;
   signInAsDemo: (role: UserRole) => void;
   signInWithEmail: (email: string, password: string) => Promise<ActionResult>;
@@ -495,6 +503,8 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     isSupabaseConfigured() ? 'syncing' : 'local'
   );
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [accountContextSource, setAccountContextSource] = useState<AccountContextSource>('local');
+  const [accountContextError, setAccountContextError] = useState<string | null>(null);
 
   const hydrateFromSupabaseUser = useCallback(
     async (user: { id: string; email?: string; user_metadata?: Record<string, unknown> }) => {
@@ -502,12 +512,15 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const result = await fetchAuthoritativeAccountContext(user);
 
       if (!result.ok || !result.context) {
+        setAccountContextError(result.error || 'Unable to verify account memberships.');
         setSyncStatus(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error');
         return;
       }
 
       const ctx = result.context;
       setIsLiveAuth(true);
+      setAccountContextSource(ctx.source);
+      setAccountContextError(null);
       setLastSyncedAt(ctx.syncedAt);
       setSyncStatus('synced');
 
@@ -654,6 +667,8 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setIsLiveAuth(false);
         setSession(null);
         setLastSyncedAt(null);
+        setAccountContextSource('local');
+        setAccountContextError(null);
         setSyncStatus('local');
         clearUserSessionCaches({ storageKey: STORAGE_KEY, sessionKey: SESSION_KEY });
         return;
@@ -698,6 +713,10 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     : session
       ? [session.activeRole]
       : [];
+
+  const authorizedPermissions: Permission[] = session
+    ? getPermissionsForRole(session.activeRole)
+    : [];
 
   // Flexible Staff Device Logger (Teachers, Assistants, School Admins, System Admins)
   // Never blocks access and never creates device change requests — logs device for security visibility.
@@ -1733,6 +1752,8 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setIsLiveAuth(false);
     setSession(null);
     setLastSyncedAt(null);
+    setAccountContextSource('local');
+    setAccountContextError(null);
     setDeviceStatus({ status: 'none' });
     // Clear user-specific local caches so shared devices never expose another user's records
     // (IndexedDB device token is intentionally preserved to keep student device binding intact).
@@ -5107,7 +5128,10 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         isLiveAuth,
         syncStatus,
         lastSyncedAt,
+        accountContextSource,
+        accountContextError,
         authorizedRoles,
+        authorizedPermissions,
         refreshAccountContext,
         signInAsDemo,
         signInWithEmail,
