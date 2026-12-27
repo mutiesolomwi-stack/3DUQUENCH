@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  BookOpen,
   Check,
   KeyRound,
   Percent,
@@ -19,6 +18,8 @@ import { TeacherLiveCodePanel } from '../attendance/TeacherLiveCodePanel';
 import { AttendanceEventsFeed } from '../attendance/AttendanceEventsFeed';
 import { OverrideDialog } from '../attendance/OverrideDialog';
 import { DeviceApprovalQueue } from '../device/DeviceApprovalQueue';
+import { NoAssignedClassesEmpty } from '../ui/EmptyState';
+import { TeacherDashboardSkeleton } from '../ui/Skeleton';
 import {
   buildLiveRosterRows,
   computeSessionSummary,
@@ -29,7 +30,12 @@ import { formatDateShort, formatEAT } from '../../lib/verification';
 import { useOnlineStatus } from '../../lib/pwa';
 import type { AttendanceRecord } from '../../types/eduquench';
 
-export const TeacherView: React.FC = () => {
+interface TeacherViewProps {
+  isLoading?: boolean;
+  onOpenSetup?: () => void;
+}
+
+export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onOpenSetup }) => {
   const {
     state,
     session,
@@ -146,6 +152,10 @@ export const TeacherView: React.FC = () => {
     return res;
   };
 
+  if (isLoading) {
+    return <TeacherDashboardSkeleton />;
+  }
+
   if (myClasses.length === 0) {
     return (
       <div className="space-y-6">
@@ -157,16 +167,7 @@ export const TeacherView: React.FC = () => {
             My classes
           </h1>
         </div>
-        <section className="tone-paper flex flex-col items-center justify-center px-6 py-14 text-center">
-          <BookOpen className="h-7 w-7 text-[var(--tone-ink-subtle)]" strokeWidth={1.6} />
-          <h2 className="mt-3 text-[17px] font-semibold text-[var(--tone-ink)]">
-            No classes assigned yet
-          </h2>
-          <p className="mt-1 max-w-md text-[13.5px] text-[var(--tone-ink-muted)]">
-            Once a school admin assigns you to a class (or you create one in Class Setup), its live
-            attendance monitor will appear here automatically.
-          </p>
-        </section>
+        <NoAssignedClassesEmpty isAssistant={isAssistant} onCreateClass={onOpenSetup} />
       </div>
     );
   }

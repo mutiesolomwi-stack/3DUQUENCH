@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
-  CalendarClock,
   CheckCircle2,
   ExternalLink,
   KeyRound,
@@ -24,6 +23,8 @@ import { StudentChallengeModal } from '../attendance/StudentChallengeModal';
 import { JoinSuccessModal } from '../attendance/JoinSuccessModal';
 import { StudentDeviceStatusCard } from '../device/StudentDeviceStatusCard';
 import { RequestDeviceChangeModal } from '../device/RequestDeviceChangeModal';
+import { NoAttendanceRecordsEmpty, NoUpcomingClassesEmpty } from '../ui/EmptyState';
+import { StudentDashboardSkeleton } from '../ui/Skeleton';
 import { isStrictDeviceBindingRole } from '../../lib/device/devicePolicy';
 import {
   computeStudentPaymentStatus,
@@ -42,7 +43,11 @@ import { useOnlineStatus } from '../../lib/pwa';
 import { iosSpringSheet, playSoftChime } from '../../lib/motion';
 import type { ClassCourse, FeePlanType } from '../../types/eduquench';
 
-export const StudentView: React.FC = () => {
+interface StudentViewProps {
+  isLoading?: boolean;
+}
+
+export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) => {
   const {
     state,
     session,
@@ -249,6 +254,10 @@ export const StudentView: React.FC = () => {
     const res = lookupPastedSms(smsText);
     setSmsResult({ ok: res.ok, msg: res.message });
   };
+
+  if (isLoading) {
+    return <StudentDashboardSkeleton />;
+  }
 
   return (
     <div className="space-y-8">
@@ -492,16 +501,7 @@ export const StudentView: React.FC = () => {
           </div>
         </section>
       ) : (
-        <section className="tone-paper flex flex-col items-center justify-center px-6 py-12 text-center">
-          <CalendarClock className="h-7 w-7 text-[var(--tone-ink-subtle)]" strokeWidth={1.6} />
-          <h2 className="mt-3 text-[17px] font-semibold text-[var(--tone-ink)]">
-            No upcoming classes scheduled
-          </h2>
-          <p className="mt-1 max-w-md text-[13.5px] text-[var(--tone-ink-muted)]">
-            Your next live lessons will appear here automatically with East Africa Time schedules
-            and M-Pesa access status.
-          </p>
-        </section>
+        <NoUpcomingClassesEmpty />
       )}
 
       {/* Additional Upcoming Classes List */}
@@ -778,12 +778,8 @@ export const StudentView: React.FC = () => {
             <tbody className="divide-y divide-[var(--tone-border)]">
               {myAttendance.length === 0 ? (
                 <tr>
-                  <td
-                    colSpan={5}
-                    className="px-6 py-8 text-center text-[13.5px] text-[var(--tone-ink-subtle)]"
-                  >
-                    No sessions recorded yet. Your verified attendance history will appear after
-                    your first lesson.
+                  <td colSpan={5} className="p-0">
+                    <NoAttendanceRecordsEmpty variant="inline" />
                   </td>
                 </tr>
               ) : (

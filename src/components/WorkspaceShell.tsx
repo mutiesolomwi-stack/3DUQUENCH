@@ -233,7 +233,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       return <NotificationsView onNavigateTab={(next) => setTab(next)} />;
     }
     if (activeRole === 'student') return <StudentView />;
-    if (activeRole === 'teacher' || activeRole === 'assistant') return <TeacherView />;
+    if (activeRole === 'teacher' || activeRole === 'assistant') {
+      return <TeacherView onOpenSetup={canAccessSetup ? () => setTab('setup') : undefined} />;
+    }
     if (activeRole === 'school_admin' || activeRole === 'system_admin') return <AdminView />;
     return <ParentView />;
   };

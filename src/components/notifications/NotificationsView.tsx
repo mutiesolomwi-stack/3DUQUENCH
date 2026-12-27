@@ -20,6 +20,7 @@ import {
   checkEmailProviderHealth,
 } from '../../lib/notifications/notificationService';
 import { formatDateShort, formatEAT } from '../../lib/verification';
+import { NoNotificationsEmpty } from '../ui/EmptyState';
 import type { NotificationItem, NotificationPreferences } from '../../types/eduquench';
 
 type NavTarget = 'dashboard' | 'setup' | 'chat' | 'reports' | 'notifications';
@@ -404,17 +405,15 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ onNavigate
 
           <div className="tone-paper divide-y divide-[var(--tone-border)] overflow-hidden">
             {filteredNotifications.length === 0 ? (
-              <div className="px-6 py-12 text-center">
-                <Bell className="mx-auto h-6 w-6 text-[var(--tone-ink-subtle)]" strokeWidth={1.5} />
-                <p className="mt-2.5 text-[15px] font-semibold text-[var(--tone-ink)]">
-                  No notifications found
-                </p>
-                <p className="mt-1 text-[13px] text-[var(--tone-ink-subtle)]">
-                  {inboxFilter === 'unread'
-                    ? 'You have read all of your notifications.'
-                    : 'Payment confirmations, class reminders, overrides, and announcements appear here.'}
-                </p>
-              </div>
+              <NoNotificationsEmpty
+                variant="inline"
+                filtered={Boolean(searchQuery.trim() || inboxFilter !== 'all')}
+                unreadOnly={inboxFilter === 'unread'}
+                onClearFilters={() => {
+                  setInboxFilter('all');
+                  setSearchQuery('');
+                }}
+              />
             ) : (
               filteredNotifications.map((item) => {
                 const Icon =

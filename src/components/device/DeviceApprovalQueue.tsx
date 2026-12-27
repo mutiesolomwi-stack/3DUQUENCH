@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  History,
   RefreshCw,
   Smartphone,
   X,
@@ -18,6 +19,8 @@ import {
 } from '../../lib/device/deviceRequestsRealtime';
 import { formatEAT } from '../../lib/verification';
 import { playSoftChime } from '../../lib/motion';
+import { EmptyState, NoPendingDeviceRequestsEmpty } from '../ui/EmptyState';
+import { ApprovalQueueSkeleton } from '../ui/Skeleton';
 import type { DeviceChangeRequest } from '../../types/eduquench';
 
 interface DeviceApprovalQueueProps {
@@ -249,15 +252,22 @@ export const DeviceApprovalQueue: React.FC<DeviceApprovalQueueProps> = ({
 
       <div className="divide-y divide-[var(--tone-border)]">
         {loadingRemote && visible.length === 0 ? (
-          <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)] sm:px-6">
-            Loading device change requests…
-          </p>
+          <ApprovalQueueSkeleton rows={3} embedded />
         ) : visible.length === 0 ? (
-          <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)] sm:px-6">
-            {tab === 'pending'
-              ? 'No new student devices awaiting approval.'
-              : 'No reviewed device change requests yet.'}
-          </p>
+          tab === 'pending' ? (
+            <NoPendingDeviceRequestsEmpty
+              variant="inline"
+              onRefresh={useRemote ? () => void loadRemote() : undefined}
+            />
+          ) : (
+            <EmptyState
+              icon={History}
+              tone="neutral"
+              variant="inline"
+              title="No reviewed requests yet"
+              description="Approved and rejected student device change requests will be logged here for audit and reference."
+            />
+          )
         ) : (
           visible.map((req) => (
             <div key={req.id} className="space-y-3 p-5 sm:px-6">
