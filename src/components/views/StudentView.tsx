@@ -25,6 +25,12 @@ import { StudentDeviceStatusCard } from '../device/StudentDeviceStatusCard';
 import { RequestDeviceChangeModal } from '../device/RequestDeviceChangeModal';
 import { NoAttendanceRecordsEmpty, NoUpcomingClassesEmpty } from '../ui/EmptyState';
 import { StudentDashboardSkeleton } from '../ui/Skeleton';
+import { ExportCsvButton } from '../reports/ExportCsvButton';
+import {
+  buildAttendanceCsvFilename,
+  buildStudentAttendanceCsv,
+  formatEatDateLabel,
+} from '../../lib/reports/attendanceCsv';
 import { isStrictDeviceBindingRole } from '../../lib/device/devicePolicy';
 import {
   computeStudentPaymentStatus,
@@ -34,6 +40,7 @@ import {
   subscribeToDashboardRealtime,
 } from '../../lib/dashboard/dashboardService';
 import {
+  formatStatusLabel,
   getAttendanceStatusDetails,
   getEffectiveAttendanceStatus,
   isCountedAsPresent,
@@ -759,10 +766,38 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
 
       {/* Attendance History Table */}
       <section className="tone-paper overflow-hidden">
-        <div className="border-b border-[var(--tone-border)] px-5 py-4 sm:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--tone-border)] px-5 py-4 sm:px-6">
           <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
             Attendance history
           </h2>
+          <ExportCsvButton
+            size="sm"
+            serverUrl="/api/exports/student-attendance"
+            buildLocalCsv={() => {
+              const rows = myAttendance.map((rec) => {
+                const cls = state.classes.find((c) => c.id === rec.classId);
+                const ses = state.sessions.find((s) => s.id === rec.sessionId);
+                const effectiveStatus = getEffectiveAttendanceStatus(rec, state.overrides);
+                return {
+                  date: formatEatDateLabel(rec.joinedAt || ses?.startsAt),
+                  classTitle: cls?.title || rec.classId,
+                  sessionTitle: ses?.title || rec.sessionId,
+                  status: formatStatusLabel(effectiveStatus),
+                  timePresent: `${rec.minutesPresent} min`,
+                  checksPassed:
+                    rec.checksSent > 0
+                      ? `${rec.checksPassed} / ${rec.checksSent}`
+                      : `${rec.checksPassed}`,
+                };
+              });
+              const studentLabel = currentUser?.fullName || 'My-Attendance';
+              return {
+                csv: buildStudentAttendanceCsv(rows),
+                filename: buildAttendanceCsvFilename(studentLabel),
+                rowCount: rows.length,
+              };
+            }}
+          />
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[600px] text-left text-[13.5px]">

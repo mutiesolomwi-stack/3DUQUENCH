@@ -1,9 +1,17 @@
 import express from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
+import { createClient } from '@supabase/supabase-js';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+  buildAttendanceCsvFilename,
+  buildClassAttendanceCsv,
+  buildStudentAttendanceCsv,
+  formatEatDateLabel,
+  formatEatTimeLabel,
+} from './src/lib/reports/attendanceCsv';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -250,6 +258,209 @@ async function createApp() {
 
   const serverBootTime = new Date().toISOString();
   const serverBootVersion = `eduquench-dev-${serverBootTime.replace(/[:.]/g, '-')}`;
+
+  // ---------------------------------------------------------------------
+  // Server-Side Attendance CSV Exports (strictly RLS-enforced via Bearer JWT)
+  // ---------------------------------------------------------------------
+  const classExportQuerySchema = z.object({
+    classId: z.string().uuid('Valid classId UUID is required.'),
+    sessionId: z.string().uuid('Valid sessionId UUID is required.').optional(),
+  });
+
+  function formatStatusHuman(status: unknown): string {
+    const raw = String(status || 'absent').replace(/_/g, ' ').trim();
+    return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : 'Absent';
+  }
+
+  async function createAuthenticatedSupabase(req: express.Request, res: express.Response) {
+    const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+    const supabaseAnonKey =
+      process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+
+    if (!supabaseUrl || !supabaseAnonKey) {
+      res.status(503).json({
+        ok: false,
+        message: 'Supabase environment variables are not configured on the server.',
+      });
+      return null;
+    }
+
+    const authHeader = String(req.headers.authorization || '');
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (!match?.[1]) {
+      res.status(401).json({ ok: false, message: 'Authentication required to export CSV.' });
+      return null;
+    }
+
+    const token = match[1].trim();
+    const client = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { headers: { Authorization: `Bearer ${token}` } },
+    });
+
+    const { data, error } = await client.auth.getUser(token);
+    if (error || !data.user) {
+      res.status(401).json({ ok: false, message: 'Session expired. Please sign in again.' });
+      return null;
+    }
+
+    return { client, user: data.user };
+  }
+
+  app.get('/api/exports/student-attendance', async (req, res) => {
+    try {
+      const ctx = await createAuthenticatedSupabase(req, res);
+      if (!ctx) return;
+      const { client, user } = ctx;
+
+      const { data: records, error } = await client
+        .from('attendance_records')
+        .select(
+          'id, class_id, session_id, status, override_status, minutes_present, checks_passed, checks_sent, joined_at, classes(title), sessions(title, starts_at)'
+        )
+        .eq('student_id', user.id)
+        .order('joined_at', { ascending: false });
+
+      if (error) {
+        res.status(502).json({ ok: false, message: error.message });
+        return;
+      }
+
+      const rows = (records as Array<Record<string, unknown>>) || [];
+      if (rows.length === 0) {
+        res.status(404).json({
+          ok: false,
+          empty: true,
+          message: 'No records to export.',
+        });
+        return;
+      }
+
+      const csv = buildStudentAttendanceCsv(
+        rows.map((r) => {
+          const cls = r.classes as { title?: string } | null;
+          const ses = r.sessions as { title?: string; starts_at?: string } | null;
+          const effectiveStatus = r.override_status || r.status;
+          const dateIso = String(r.joined_at || ses?.starts_at || '');
+          const passed = Number(r.checks_passed || 0);
+          const sent = Number(r.checks_sent || 0);
+          return {
+            date: formatEatDateLabel(dateIso),
+            classTitle: String(cls?.title || r.class_id || 'Class'),
+            sessionTitle: String(ses?.title || r.session_id || 'Session'),
+            status: formatStatusHuman(effectiveStatus),
+            timePresent: `${Number(r.minutes_present || 0)} min`,
+            checksPassed: sent > 0 ? `${passed} / ${sent}` : `${passed}`,
+          };
+        })
+      );
+
+      const filename = buildAttendanceCsvFilename('My-Attendance');
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(csv);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to generate student attendance CSV.',
+      });
+    }
+  });
+
+  app.get('/api/exports/class-attendance', async (req, res) => {
+    try {
+      const parsed = classExportQuerySchema.safeParse({
+        classId: req.query.classId,
+        sessionId: req.query.sessionId || undefined,
+      });
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Invalid class export parameters.',
+        });
+        return;
+      }
+
+      const ctx = await createAuthenticatedSupabase(req, res);
+      if (!ctx) return;
+      const { client } = ctx;
+
+      const { data: cls, error: clsError } = await client
+        .from('classes')
+        .select('id, title')
+        .eq('id', parsed.data.classId)
+        .maybeSingle();
+
+      if (clsError) {
+        res.status(502).json({ ok: false, message: clsError.message });
+        return;
+      }
+      if (!cls) {
+        res.status(403).json({
+          ok: false,
+          message: 'Class not found or you are not authorized to export it.',
+        });
+        return;
+      }
+
+      let query = client
+        .from('attendance_records')
+        .select(
+          'id, student_name, admission_no, status, override_status, joined_at, checks_passed, checks_sent'
+        )
+        .eq('class_id', parsed.data.classId)
+        .order('student_name', { ascending: true });
+
+      if (parsed.data.sessionId) {
+        query = query.eq('session_id', parsed.data.sessionId);
+      }
+
+      const { data: records, error } = await query;
+      if (error) {
+        res.status(502).json({ ok: false, message: error.message });
+        return;
+      }
+
+      const rows = (records as Array<Record<string, unknown>>) || [];
+      if (rows.length === 0) {
+        res.status(404).json({
+          ok: false,
+          empty: true,
+          message: 'No records to export.',
+        });
+        return;
+      }
+
+      const csv = buildClassAttendanceCsv(
+        rows.map((r) => {
+          const hasOverride = Boolean(r.override_status);
+          const effectiveStatus = r.override_status || r.status;
+          const passed = Number(r.checks_passed || 0);
+          const sent = Number(r.checks_sent || 0);
+          return {
+            studentName: String(r.student_name || 'Student'),
+            admissionNo: String(r.admission_no || '—'),
+            status: formatStatusHuman(effectiveStatus),
+            joinTime: formatEatTimeLabel(r.joined_at ? String(r.joined_at) : null),
+            checksPassed: sent > 0 ? `${passed} / ${sent}` : `${passed}`,
+            override: hasOverride ? 'Yes' : 'No',
+          };
+        })
+      );
+
+      const filename = buildAttendanceCsvFilename(String(cls.title || 'Class'));
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(csv);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to generate class attendance CSV.',
+      });
+    }
+  });
 
   app.get('/api/version', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');

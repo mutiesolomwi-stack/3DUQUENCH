@@ -11,6 +11,12 @@ import {
   Users,
 } from 'lucide-react';
 import { LiveStatusBadge } from './LiveStatusBadge';
+import { ExportCsvButton } from '../reports/ExportCsvButton';
+import {
+  buildAttendanceCsvFilename,
+  buildClassAttendanceCsv,
+  formatEatTimeLabel,
+} from '../../lib/reports/attendanceCsv';
 import { formatStatusLabel } from '../../lib/attendance/effectiveStatus';
 import { formatEAT } from '../../lib/verification';
 import type { LiveRosterRow } from '../../lib/dashboard/dashboardService';
@@ -112,29 +118,54 @@ export const TeacherLiveAttendancePanel: React.FC<TeacherLiveAttendancePanelProp
           </p>
         </div>
 
-        {!isAssistant && (
-          <button
-            type="button"
-            onClick={() => onToggleWindow(session.id)}
-            className={`inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-full px-5 text-[13.5px] font-medium transition-transform active:scale-[0.98] ${
-              session.windowOpen
-                ? 'border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
-                : 'bg-[var(--tone-accent)] text-white hover:bg-[var(--tone-accent-hover)]'
-            }`}
-          >
-            {session.windowOpen ? (
-              <>
-                <Square className="h-3.5 w-3.5 fill-current" strokeWidth={1.8} />
-                <span>Close attendance window</span>
-              </>
-            ) : (
-              <>
-                <Play className="h-3.5 w-3.5 fill-current" strokeWidth={1.8} />
-                <span>Open attendance window</span>
-              </>
-            )}
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5 sm:justify-end">
+          <ExportCsvButton
+            size="sm"
+            serverUrl={`/api/exports/class-attendance?classId=${encodeURIComponent(session.classId)}&sessionId=${encodeURIComponent(session.id)}`}
+            buildLocalCsv={() => {
+              const csvRows = rows.map((row) => ({
+                studentName: row.studentName,
+                admissionNo: row.admissionNo || '—',
+                status: formatStatusLabel(row.effectiveStatus),
+                joinTime: formatEatTimeLabel(row.joinedAt),
+                checksPassed:
+                  row.checksSent > 0
+                    ? `${row.checksPassed} / ${row.checksSent}`
+                    : `${row.checksPassed}`,
+                override: row.isOverridden ? ('Yes' as const) : ('No' as const),
+              }));
+              return {
+                csv: buildClassAttendanceCsv(csvRows),
+                filename: buildAttendanceCsvFilename(classTitle),
+                rowCount: csvRows.length,
+              };
+            }}
+          />
+
+          {!isAssistant && (
+            <button
+              type="button"
+              onClick={() => onToggleWindow(session.id)}
+              className={`inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-full px-5 text-[13.5px] font-medium transition-transform active:scale-[0.98] ${
+                session.windowOpen
+                  ? 'border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
+                  : 'bg-[var(--tone-accent)] text-white hover:bg-[var(--tone-accent-hover)]'
+              }`}
+            >
+              {session.windowOpen ? (
+                <>
+                  <Square className="h-3.5 w-3.5 fill-current" strokeWidth={1.8} />
+                  <span>Close attendance window</span>
+                </>
+              ) : (
+                <>
+                  <Play className="h-3.5 w-3.5 fill-current" strokeWidth={1.8} />
+                  <span>Open attendance window</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
       {notice && (
