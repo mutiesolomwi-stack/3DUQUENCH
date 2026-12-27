@@ -73,6 +73,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     verifySignInOtp,
     signInWithGoogle,
     resetPassword,
+    resendConfirmationEmail,
     signUpWithRole,
     signInAsDemo,
   } = useEduquench();
@@ -102,7 +103,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [childName, setChildName] = useState('');
   const [childAdmissionNo, setChildAdmissionNo] = useState('');
 
-  const [banner, setBanner] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
+  const [banner, setBanner] = useState<{
+    kind: 'error' | 'info';
+    text: string;
+    resendEmail?: string;
+  } | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -136,7 +141,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
         const result = await signInWithIdentifier(identifier, password);
         if (!result.ok) {
-          setBanner({ kind: 'error', text: result.message });
+          setBanner({
+            kind: 'error',
+            text: result.message,
+            resendEmail:
+              result.needsEmailConfirm && identifier.includes('@')
+                ? identifier.trim().toLowerCase()
+                : undefined,
+          });
           return;
         }
         redirectToRoleRoute(result.dashboardRoute);
@@ -198,7 +210,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         return;
       }
       if (result.needsEmailConfirm) {
-        setBanner({ kind: 'info', text: result.message });
+        setBanner({
+          kind: 'info',
+          text: result.message,
+          resendEmail: email.trim().toLowerCase(),
+        });
         return;
       }
       redirectToRoleRoute(result.dashboardRoute);
@@ -774,7 +790,29 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   : 'border-[var(--tone-border)] bg-[var(--tone-paper-muted)] text-[var(--tone-ink)]'
               }`}
             >
-              {banner.text}
+              <p>{banner.text}</p>
+              {banner.resendEmail && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={async () => {
+                    setSubmitting(true);
+                    try {
+                      const res = await resendConfirmationEmail(banner.resendEmail!);
+                      setBanner({
+                        kind: res.ok ? 'info' : 'error',
+                        text: res.message,
+                        resendEmail: banner.resendEmail,
+                      });
+                    } finally {
+                      setSubmitting(false);
+                    }
+                  }}
+                  className="mt-2 text-[12.5px] font-semibold text-[var(--tone-accent)] underline underline-offset-2 disabled:opacity-60"
+                >
+                  Resend confirmation email
+                </button>
+              )}
             </div>
           )}
 

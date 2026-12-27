@@ -60,34 +60,46 @@ begin
     values (btrim(p_school_name), coalesce(nullif(btrim(p_county), ''), 'Nairobi'), 'pending')
     returning id into v_org_id;
   else
-    select id into v_org_id
-    from public.organizations
-    where p_school_name is not null
-      and lower(name) like '%' || lower(btrim(p_school_name)) || '%'
-    order by created_at asc
-    limit 1;
+    -- 1. Try matching a class invite code (e.g. SHA-M9E)
+    if p_school_name is not null and btrim(p_school_name) <> '' then
+      select c.org_id into v_org_id
+      from public.classes c
+      where upper(c.invite_code) = upper(btrim(p_school_name))
+      limit 1;
+    end if;
 
+    -- 2. Try matching school name
+    if v_org_id is null and p_school_name is not null and btrim(p_school_name) <> '' then
+      select id into v_org_id
+      from public.organizations
+      where lower(name) like '%' || lower(btrim(p_school_name)) || '%'
+      order by created_at asc
+      limit 1;
+    end if;
+
+    -- 3. Fall back to the first approved/active school if none matched
     if v_org_id is null then
       select id into v_org_id
       from public.organizations
-      where status = 'approved'
+      where status in ('approved', 'active')
       order by created_at asc
       limit 1;
     end if;
   end if;
 
   if v_org_id is null then
-    raise exception 'No school organization found. Please provide a valid school name or invite code.'
+    raise exception 'No school organization found. Please provide a valid school name or class invite code.'
       using errcode = '22023';
   end if;
 
   -- Upsert profile record (without trusting user_metadata for roles)
   insert into public.profiles (
-    id, full_name, phone, admission_no, is_minor, guardian_name, guardian_phone, guardian_consent_at
+    id, full_name, phone, email, admission_no, is_minor, guardian_name, guardian_phone, guardian_consent_at
   ) values (
     v_uid,
     v_name,
     btrim(coalesce(p_phone, '')),
+    nullif(lower(btrim(coalesce(auth.jwt() ->> 'email', ''))), ''),
     nullif(upper(btrim(coalesce(p_admission_no, ''))), ''),
     coalesce(p_is_minor, false),
     nullif(btrim(coalesce(p_guardian_name, '')), ''),
@@ -97,6 +109,7 @@ begin
   on conflict (id) do update set
     full_name = excluded.full_name,
     phone = case when excluded.phone <> '' then excluded.phone else public.profiles.phone end,
+    email = coalesce(public.profiles.email, excluded.email),
     admission_no = coalesce(excluded.admission_no, public.profiles.admission_no),
     is_minor = excluded.is_minor,
     guardian_name = coalesce(excluded.guardian_name, public.profiles.guardian_name),

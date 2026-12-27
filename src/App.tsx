@@ -14,6 +14,11 @@ import {
 } from './components/WireframeSkeletons';
 import { PwaPrompts } from './components/PwaPrompts';
 
+import {
+  extractRoleFromDashboardPath,
+  getDashboardRouteForRole,
+} from './lib/navigation/navConfig';
+
 type RouteView = 'landing' | 'auth' | 'workspace' | 'verify' | 'invite';
 
 function extractInviteToken(pathname: string): string | null {
@@ -22,12 +27,15 @@ function extractInviteToken(pathname: string): string | null {
 }
 
 const EduquenchRouter: React.FC = () => {
-  const { session } = useEduquench();
-  const initialInvite =
-    typeof window !== 'undefined' ? extractInviteToken(window.location.pathname) : null;
-  const [view, setView] = useState<RouteView>(() =>
-    initialInvite ? 'invite' : session ? 'workspace' : 'landing'
-  );
+  const { session, authorizedRoles } = useEduquench();
+  const initialPathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+  const initialInvite = extractInviteToken(initialPathname);
+  const initialDashboardRole = extractRoleFromDashboardPath(initialPathname);
+  const [view, setView] = useState<RouteView>(() => {
+    if (initialInvite) return 'invite';
+    if (initialDashboardRole) return session ? 'workspace' : 'auth';
+    return session ? 'workspace' : 'landing';
+  });
   const [inviteToken, setInviteToken] = useState<string>(initialInvite || '');
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [certCode, setCertCode] = useState<string>('EQ-2027-K9M2');
@@ -39,15 +47,34 @@ const EduquenchRouter: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [booting]);
 
+  // Keep /dashboard/<role> URL strictly aligned with the user's active authorized role
+  useEffect(() => {
+    if (!session || typeof window === 'undefined') return;
+    const pathRole = extractRoleFromDashboardPath(window.location.pathname);
+    if (!pathRole) return;
+    if (pathRole !== session.activeRole && !authorizedRoles.includes(pathRole)) {
+      try {
+        window.history.replaceState({}, '', getDashboardRouteForRole(session.activeRole));
+      } catch {
+        // Ignore history restrictions in sandboxed previews
+      }
+    }
+  }, [session, authorizedRoles]);
+
   useEffect(() => {
     const onPopState = () => {
       const token = extractInviteToken(window.location.pathname);
       if (token) {
         setInviteToken(token);
         setView('invite');
-      } else {
-        setView(session ? 'workspace' : 'landing');
+        return;
       }
+      const dashRole = extractRoleFromDashboardPath(window.location.pathname);
+      if (dashRole) {
+        setView(session ? 'workspace' : 'auth');
+        return;
+      }
+      setView(session ? 'workspace' : 'landing');
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);

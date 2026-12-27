@@ -67,7 +67,14 @@ import {
   type InvitationRequestInput,
 } from '../lib/schemas/invitations';
 import {
+  buildPendingSignUpPayload,
+  completeRoleOnboarding,
+  finalizePendingSignUpIfNeeded,
+} from '../lib/auth/authService';
+import {
+  isEmailNotConfirmedError,
   isKenyanPhoneIdentifier,
+  mapSupabaseAuthError,
   otpRequestSchema,
   otpVerifySchema,
   roleSignUpSchema,
@@ -206,6 +213,7 @@ interface EduquenchContextValue {
   verifySignInOtp: (identifier: string, token: string) => Promise<AuthActionResult>;
   signInWithGoogle: () => Promise<ActionResult>;
   resetPassword: (email: string) => Promise<ActionResult>;
+  resendConfirmationEmail: (email: string) => Promise<ActionResult>;
   signUpWithRole: (input: RoleSignUpInput) => Promise<AuthActionResult>;
   signUpStudent: (input: {
     fullName: string;
@@ -538,7 +546,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const hydrateFromSupabaseUser = useCallback(
     async (user: { id: string; email?: string; user_metadata?: Record<string, unknown> }) => {
       setSyncStatus(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'syncing');
-      const result = await fetchAuthoritativeAccountContext(user);
+      let result = await fetchAuthoritativeAccountContext(user);
 
       if (!result.ok || !result.context) {
         setAccountContextError(result.error || 'Unable to verify account memberships.');
@@ -546,10 +554,27 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
 
+      // If the user confirmed their email after signing up, finish creating their
+      // authoritative `profiles` + `memberships` rows on first login.
+      if (result.context.memberships.length === 0) {
+        const pendingResult = await finalizePendingSignUpIfNeeded(user);
+        if (pendingResult?.ok) {
+          const refreshed = await fetchAuthoritativeAccountContext(user);
+          if (refreshed.ok && refreshed.context) {
+            result = refreshed;
+          }
+        } else if (pendingResult && !pendingResult.ok) {
+          setAccountContextError(pendingResult.error || 'Account setup is incomplete.');
+        }
+      }
+
       const ctx = result.context;
+      if (!ctx) return;
       setIsLiveAuth(true);
       setAccountContextSource(ctx.source);
-      setAccountContextError(null);
+      if (ctx.memberships.length > 0) {
+        setAccountContextError(null);
+      }
       setLastSyncedAt(ctx.syncedAt);
       setSyncStatus('synced');
 
@@ -1734,12 +1759,13 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           password,
         });
         if (error) {
-          return { ok: false, message: error.message };
+          return { ok: false, message: mapSupabaseAuthError(error.message, 'signin') };
         }
         if (data.user) {
           await hydrateFromSupabaseUser(data.user);
           return { ok: true, message: `Signed in as ${data.user.email}.` };
         }
+        return { ok: false, message: 'Sign-in did not return an account. Please try again.' };
       }
 
       const matched = state.profiles.find((p) => p.email.toLowerCase() === normalized);
@@ -1748,11 +1774,12 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setSession({ userId: matched.id, activeRole: primary.role, activeOrgId: primary.orgId });
         return { ok: true, message: `Signed in as ${matched.fullName}.` };
       }
-      const fallback = state.profiles.find((p) => p.id === 'usr-student-1') ?? state.profiles[0];
-      setSession({ userId: fallback.id, activeRole: 'student', activeOrgId: state.organizations[0].id });
-      return { ok: true, message: `Welcome back. Opened ${fallback.fullName}'s workspace.` };
+      return {
+        ok: false,
+        message: 'No local preview account matched that email. Use Create account or pick a workspace role below.',
+      };
     },
-    [hydrateFromSupabaseUser, state.organizations, state.profiles]
+    [hydrateFromSupabaseUser, state.profiles]
   );
 
   const signInWithGoogle = useCallback(async (): Promise<ActionResult> => {
@@ -1942,18 +1969,28 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               password: parsed.data.password,
             });
         if (res.error) {
-          return { ok: false, message: res.error.message };
-        }
-        if (res.data.user) {
-          const ctx = await hydrateFromSupabaseUser(res.data.user);
-          const role = ctx?.role || 'student';
+          const needsConfirm = !isPhone && isEmailNotConfirmedError(res.error.message);
           return {
-            ok: true,
-            role,
-            dashboardRoute: getDashboardRouteForRole(role),
-            message: `Signed in as ${res.data.user.email || normalizedPhone}.`,
+            ok: false,
+            needsEmailConfirm: needsConfirm,
+            message: mapSupabaseAuthError(res.error.message, 'signin'),
           };
         }
+        if (!res.data.user) {
+          return {
+            ok: false,
+            message: 'Sign-in did not return an authenticated user. Please try again.',
+          };
+        }
+
+        const ctx = await hydrateFromSupabaseUser(res.data.user);
+        const role = ctx?.role || 'student';
+        return {
+          ok: true,
+          role,
+          dashboardRoute: getDashboardRouteForRole(role),
+          message: `Signed in as ${res.data.user.email || normalizedPhone}.`,
+        };
       }
 
       const matched = state.profiles.find((p) =>
@@ -1975,11 +2012,37 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       return {
         ok: false,
-        message: 'No account matched that email or phone number. Use Create account or choose a workspace role below.',
+        message:
+          'No local preview account matched that email or phone number. Use Create account or choose a workspace role below.',
       };
     },
     [hydrateFromSupabaseUser, state.profiles]
   );
+
+  const resendConfirmationEmail = useCallback(async (email: string): Promise<ActionResult> => {
+    const clean = email.trim().toLowerCase();
+    if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      return { ok: false, message: 'Enter a valid email address to resend confirmation.' };
+    }
+    if (supabase && isSupabaseConfigured()) {
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email: clean,
+        options: { emailRedirectTo: `${window.location.origin}/dashboard/student` },
+      });
+      if (error) {
+        return { ok: false, message: mapSupabaseAuthError(error.message, 'reset') };
+      }
+      return {
+        ok: true,
+        message: `Confirmation email resent to ${clean}. Check your inbox and spam folder.`,
+      };
+    }
+    return {
+      ok: true,
+      message: `Local preview: email delivery requires live Supabase Auth (${clean}).`,
+    };
+  }, []);
 
   const requestSignInOtp = useCallback(
     async (identifier: string): Promise<AuthActionResult> => {
@@ -2108,52 +2171,86 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       let resolvedOrgId = state.organizations[0]?.id || 'org-1';
 
       if (supabase && isSupabaseConfigured()) {
+        // STRICT ORDER:
+        // Step 1: Create Supabase Auth user FIRST (never touch profiles/memberships if this fails).
+        const pendingPayload = buildPendingSignUpPayload(data);
         const signUpRes = await supabase.auth.signUp({
           email: data.email,
           password: data.password,
           options: {
+            emailRedirectTo: `${window.location.origin}/dashboard/${data.role.replace('_', '-')}`,
             data: {
               full_name: data.fullName,
               phone: data.phone,
+              // Transient onboarding payload only — never trusted for authorization.
+              pending_signup: pendingPayload,
             },
           },
         });
-        if (signUpRes.error) {
-          return { ok: false, message: signUpRes.error.message };
-        }
-        if (signUpRes.data.user) {
-          userId = signUpRes.data.user.id;
-          needsEmailConfirm = !signUpRes.data.session;
 
-          if (!needsEmailConfirm) {
-            const rpcRes = await supabase.rpc('complete_role_signup', {
-              p_role: data.role,
-              p_full_name: data.fullName,
-              p_phone: data.phone,
-              p_school_name:
-                data.role === 'school_admin'
-                  ? data.schoolName
-                  : 'schoolCode' in data
-                    ? data.schoolCode || null
-                    : null,
-              p_county: data.role === 'school_admin' ? data.county || 'Nairobi' : null,
-              p_admission_no:
-                data.role === 'student'
-                  ? data.admissionNo
-                  : data.role === 'parent'
-                    ? data.childAdmissionNo
-                    : null,
-              p_is_minor: data.role === 'student' ? data.isMinor : false,
-              p_guardian_name: data.role === 'student' ? data.guardianName || null : null,
-              p_guardian_phone: data.role === 'student' ? data.guardianPhone || null : null,
-            });
-            if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
-              const payload = rpcRes.data as { org_id?: string };
-              if (payload.org_id) resolvedOrgId = String(payload.org_id);
-            }
-            await hydrateFromSupabaseUser(signUpRes.data.user);
-          }
+        if (signUpRes.error) {
+          return {
+            ok: false,
+            message: mapSupabaseAuthError(signUpRes.error.message, 'signup'),
+          };
         }
+
+        const authUser = signUpRes.data.user;
+        if (!authUser) {
+          return {
+            ok: false,
+            message: 'Account creation did not complete in Supabase Auth. Please try again.',
+          };
+        }
+
+        // Catch Supabase's silent duplicate-email response when email confirmation is enabled
+        if (Array.isArray(authUser.identities) && authUser.identities.length === 0) {
+          return {
+            ok: false,
+            message: 'An account with this email already exists. Switch to Sign in instead.',
+          };
+        }
+
+        userId = authUser.id;
+        needsEmailConfirm = !signUpRes.data.session;
+
+        // If email confirmation is required, do NOT write fake local profile/membership state.
+        // `finalizePendingSignUpIfNeeded` completes profiles -> memberships on first confirmed login.
+        if (needsEmailConfirm) {
+          return {
+            ok: true,
+            role: data.role,
+            needsEmailConfirm: true,
+            message: `Account created! We sent a confirmation link to ${data.email}. Click it first, then sign in here to finish setting up your ${data.role.replace('_', ' ')} workspace.`,
+          };
+        }
+
+        // Step 2 & 3: Auth succeeded WITH a live session -> create profiles & memberships atomically
+        const onboarding = await completeRoleOnboarding(userId, pendingPayload);
+        if (!onboarding.ok) {
+          return {
+            ok: false,
+            message:
+              onboarding.error ||
+              'Your login was created, but role setup failed. Please sign in again to retry.',
+          };
+        }
+
+        if (onboarding.orgId) resolvedOrgId = onboarding.orgId;
+        const chosen = await hydrateFromSupabaseUser(authUser);
+        const activeRole = chosen?.role || onboarding.role || data.role;
+
+        return {
+          ok: true,
+          role: activeRole,
+          dashboardRoute: getDashboardRouteForRole(activeRole),
+          message:
+            data.role === 'school_admin'
+              ? `${data.schoolName} has been submitted for System Admin approval.`
+              : data.role === 'student'
+                ? 'Account created. Your enrollment request is queued for teacher approval.'
+                : 'Account created. Opening your dashboard…',
+        };
       }
 
       const initials = data.fullName
@@ -5691,6 +5788,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         verifySignInOtp,
         signInWithGoogle,
         resetPassword,
+        resendConfirmationEmail,
         signUpWithRole,
         signUpStudent,
         signOut,

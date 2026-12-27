@@ -110,13 +110,21 @@ export const ROLE_OPTIONS: { role: UserRole; label: string }[] = ALL_ROLES.map((
 }));
 
 export const ROLE_DASHBOARD_ROUTES: Record<UserRole, string> = {
-  student: '/?tab=dashboard#student',
-  teacher: '/?tab=dashboard#teacher',
-  assistant: '/?tab=dashboard#assistant',
-  school_admin: '/?tab=dashboard#school-admin',
-  system_admin: '/?tab=dashboard#system-admin',
-  parent: '/?tab=dashboard#parent',
+  student: '/dashboard/student',
+  teacher: '/dashboard/teacher',
+  assistant: '/dashboard/assistant',
+  school_admin: '/dashboard/school-admin',
+  system_admin: '/dashboard/system-admin',
+  parent: '/dashboard/parent',
 };
+
+export function extractRoleFromDashboardPath(pathname: string): UserRole | null {
+  const clean = pathname.replace(/\/+$/, '').toLowerCase();
+  const entry = (Object.entries(ROLE_DASHBOARD_ROUTES) as Array<[UserRole, string]>).find(
+    ([, route]) => route === clean
+  );
+  return entry ? entry[0] : null;
+}
 
 /**
  * Authoritative least-privilege permission matrix mapped strictly to existing
