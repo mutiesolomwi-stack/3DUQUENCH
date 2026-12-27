@@ -306,6 +306,9 @@ declare
     'public.challenge_responses',
     'public.overrides',
     'public.payments',
+    'public.payment_intents',
+    'public.entitlements',
+    'public.access_credentials',
     'public.notifications',
     'public.notification_preferences',
     'public.notification_templates',
@@ -334,6 +337,7 @@ $$;
 
 -- 3.1 public.organizations
 drop policy if exists "members read own organizations" on public.organizations;
+drop policy if exists "Members can view their organization" on public.organizations;
 drop policy if exists "school admins update own organization" on public.organizations;
 drop policy if exists "system admins manage organizations" on public.organizations;
 drop policy if exists "system admins insert organizations" on public.organizations;
@@ -400,6 +404,7 @@ create policy "Users can update their own profile"
 
 -- 3.3 public.memberships (read-only for clients; writes via RPC / service_role only)
 drop policy if exists "Users can see memberships of their organizations" on public.memberships;
+drop policy if exists "Users can view memberships in their organizations" on public.memberships;
 drop policy if exists "System admins can view all memberships" on public.memberships;
 
 create policy "Users can see memberships of their organizations"
@@ -455,6 +460,7 @@ $$;
 drop policy if exists "Org members can view classes" on public.classes;
 drop policy if exists "School admins and teachers can create classes" on public.classes;
 drop policy if exists "Class staff and admins can update classes" on public.classes;
+drop policy if exists "School admins and class staff can update classes" on public.classes;
 drop policy if exists "School admins can delete classes" on public.classes;
 
 create policy "Org members can view classes"
@@ -495,6 +501,7 @@ do $$
 begin
   if to_regclass('public.class_staff') is not null then
     execute 'drop policy if exists "org members view class staff" on public.class_staff';
+    execute 'drop policy if exists "Org members can view class staff" on public.class_staff';
     execute 'drop policy if exists "org admins manage class staff" on public.class_staff';
     execute 'drop policy if exists "org admins insert class staff" on public.class_staff';
     execute 'drop policy if exists "org admins update class staff" on public.class_staff';
@@ -541,16 +548,20 @@ do $$
 begin
   if to_regclass('public.sessions') is not null then
     execute 'drop policy if exists "org members read sessions" on public.sessions';
+    execute 'drop policy if exists "Class members and staff can view sessions" on public.sessions';
+    execute 'drop policy if exists "Teachers and school admins can manage sessions" on public.sessions';
     execute 'drop policy if exists "staff create class sessions" on public.sessions';
     execute 'drop policy if exists "staff update class sessions" on public.sessions';
     execute 'drop policy if exists "admins delete class sessions" on public.sessions';
 
     execute $p$
-      create policy "org members read sessions"
+      create policy "Class members and staff can view sessions"
         on public.sessions for select
         to authenticated
         using (
-          (select private.is_org_member(org_id))
+          (select private.is_class_member(class_id))
+          or (select private.is_class_staff(class_id))
+          or (select private.is_org_admin(org_id))
           or (select private.is_system_admin())
         );
     $p$;
@@ -609,6 +620,10 @@ $$;
 
 -- 4.5 public.enrollments (uses `student_id`; students/anon cannot self-approve)
 drop policy if exists "students read own enrollments or staff read org" on public.enrollments;
+drop policy if exists "Students can view their own enrollments" on public.enrollments;
+drop policy if exists "Teachers and school admins can view class enrollments" on public.enrollments;
+drop policy if exists "Students can request enrollment" on public.enrollments;
+drop policy if exists "Teachers and school admins can update enrollments" on public.enrollments;
 drop policy if exists "staff update class enrollments" on public.enrollments;
 drop policy if exists "org admins delete enrollments" on public.enrollments;
 
@@ -698,6 +713,9 @@ do $$
 begin
   if to_regclass('public.devices') is not null then
     execute 'drop policy if exists "students read own devices or staff read org devices" on public.devices';
+    execute 'drop policy if exists "Users can view their own devices" on public.devices';
+    execute 'drop policy if exists "Users can insert their own devices" on public.devices';
+    execute 'drop policy if exists "Teachers and school admins can view devices of their students" on public.devices';
 
     execute $p$
       create policy "students read own devices or staff read org devices"
@@ -732,9 +750,13 @@ begin
   if to_regclass('public.device_change_requests') is not null then
     execute 'drop policy if exists "students read own device requests or staff read org requests" on public.device_change_requests';
     execute 'drop policy if exists "Students can create their own device requests" on public.device_change_requests';
+    execute 'drop policy if exists "Students can create their own device change requests" on public.device_change_requests';
     execute 'drop policy if exists "Students can view their own device requests" on public.device_change_requests';
+    execute 'drop policy if exists "Students can view their own device change requests" on public.device_change_requests';
     execute 'drop policy if exists "Teachers and school admins can view device requests in their school" on public.device_change_requests';
+    execute 'drop policy if exists "Teachers and school admins can view device change requests" on public.device_change_requests';
     execute 'drop policy if exists "Teachers and school admins can update device requests" on public.device_change_requests';
+    execute 'drop policy if exists "Teachers and school admins can update device change requests" on public.device_change_requests';
     execute 'drop policy if exists "device_change_requests_select" on public.device_change_requests';
     execute 'drop policy if exists "device_change_requests_insert_own" on public.device_change_requests';
     execute 'drop policy if exists "device_change_requests_update_staff" on public.device_change_requests';
@@ -871,7 +893,9 @@ $$;
 -- 6.4 public.attendance_records (uses `student_id`; read-only for clients)
 drop policy if exists "students read own attendance or staff read class attendance" on public.attendance_records;
 drop policy if exists "Students can view their own attendance" on public.attendance_records;
+drop policy if exists "Students can view their own attendance records" on public.attendance_records;
 drop policy if exists "Teachers can view attendance of their classes" on public.attendance_records;
+drop policy if exists "Teachers and school admins can view attendance records" on public.attendance_records;
 drop policy if exists "Admins can view org attendance" on public.attendance_records;
 
 create policy "Students can view their own attendance"
@@ -898,6 +922,7 @@ begin
     execute 'drop policy if exists "students read own events or staff read org events" on public.attendance_events';
     execute 'drop policy if exists "Students can view their own attendance events" on public.attendance_events';
     execute 'drop policy if exists "Class staff and admins can view attendance events" on public.attendance_events';
+    execute 'drop policy if exists "Teachers and school admins can view attendance events" on public.attendance_events';
 
     execute $p$
       create policy "Students can view their own attendance events"
@@ -926,6 +951,7 @@ do $$
 begin
   if to_regclass('public.overrides') is not null then
     execute 'drop policy if exists "students read own overrides or staff read org overrides" on public.overrides';
+    execute 'drop policy if exists "Teachers and school admins can manage overrides" on public.overrides';
 
     execute $p$
       create policy "students read own overrides or staff read org overrides"
@@ -945,17 +971,20 @@ end;
 $$;
 
 -- =====================================================================
--- SECTION 7: Payments (Daraja-Verified, Server-Written Only)
+-- SECTION 7: Payments, Payment Intents, Entitlements & Access Credentials
 -- =====================================================================
 
--- Safe guard: applied automatically if `public.payments` exists in your DB.
--- Clients can NEVER insert, update, or delete payments; only Safaricom
--- Daraja webhooks / backend service_role may write payment records.
+-- 7.1 public.payments (Daraja-verified, server-written only)
+--     Note: Staff/teacher SELECT matches Eduquench's live app refund review
+--     flow; restrict to private.is_org_admin(org_id) if only admins/bursars
+--     should view payments.
 do $$
 begin
   if to_regclass('public.payments') is not null then
     execute 'drop policy if exists "Students can view their own payments" on public.payments';
+    execute 'drop policy if exists "Users can view their own payments" on public.payments';
     execute 'drop policy if exists "Staff and admins can view org payments" on public.payments';
+    execute 'drop policy if exists "School admins can view payments in their organization" on public.payments';
 
     execute $p$
       create policy "Students can view their own payments"
@@ -978,6 +1007,97 @@ begin
 end;
 $$;
 
+-- 7.2 public.payment_intents (planned architecture table; server-written only)
+do $$
+declare
+  v_owner_col text;
+begin
+  if to_regclass('public.payment_intents') is not null then
+    select column_name into v_owner_col
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'payment_intents'
+      and column_name in ('student_id', 'user_id')
+    order by case column_name when 'student_id' then 1 else 2 end
+    limit 1;
+
+    execute 'drop policy if exists "Users can view their own payment intents" on public.payment_intents';
+    execute 'drop policy if exists "School admins can view org payment intents" on public.payment_intents';
+
+    if v_owner_col is not null then
+      execute format($p$
+        create policy "Users can view their own payment intents"
+          on public.payment_intents for select
+          to authenticated
+          using (%I = (select auth.uid()));
+      $p$, v_owner_col);
+    end if;
+
+    execute $p$
+      create policy "School admins can view org payment intents"
+        on public.payment_intents for select
+        to authenticated
+        using ((select private.is_org_admin(org_id)));
+    $p$;
+
+    execute 'revoke insert, update, delete, truncate on public.payment_intents from public, anon, authenticated';
+  else
+    raise notice 'Skipped public.payment_intents policies (table not found yet)';
+  end if;
+end;
+$$;
+
+-- 7.3 public.entitlements (planned architecture table; server-written only)
+do $$
+declare
+  v_owner_col text;
+begin
+  if to_regclass('public.entitlements') is not null then
+    select column_name into v_owner_col
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'entitlements'
+      and column_name in ('student_id', 'user_id')
+    order by case column_name when 'student_id' then 1 else 2 end
+    limit 1;
+
+    execute 'drop policy if exists "Users can view their own entitlements" on public.entitlements';
+    execute 'drop policy if exists "School staff can view entitlements" on public.entitlements';
+
+    if v_owner_col is not null then
+      execute format($p$
+        create policy "Users can view their own entitlements"
+          on public.entitlements for select
+          to authenticated
+          using (%I = (select auth.uid()));
+      $p$, v_owner_col);
+    end if;
+
+    execute $p$
+      create policy "School staff can view entitlements"
+        on public.entitlements for select
+        to authenticated
+        using ((select private.is_org_admin_or_teacher(org_id)));
+    $p$;
+
+    execute 'revoke insert, update, delete, truncate on public.entitlements from public, anon, authenticated';
+  else
+    raise notice 'Skipped public.entitlements policies (table not found yet)';
+  end if;
+end;
+$$;
+
+-- 7.4 public.access_credentials (planned architecture table; strictly server-only)
+do $$
+begin
+  if to_regclass('public.access_credentials') is not null then
+    execute 'revoke all on public.access_credentials from public, anon, authenticated';
+  else
+    raise notice 'Skipped public.access_credentials (table not found yet)';
+  end if;
+end;
+$$;
+
 -- =====================================================================
 -- SECTION 8: Notifications & Preferences
 -- =====================================================================
@@ -987,7 +1107,9 @@ do $$
 begin
   if to_regclass('public.notifications') is not null then
     execute 'drop policy if exists "users read own notifications" on public.notifications';
+    execute 'drop policy if exists "Users can view their own notifications" on public.notifications';
     execute 'drop policy if exists "users mark own notifications read" on public.notifications';
+    execute 'drop policy if exists "Users can update their own notifications" on public.notifications';
 
     execute $p$
       create policy "users read own notifications"
@@ -1149,6 +1271,7 @@ do $$
 begin
   if to_regclass('public.audit_log') is not null then
     execute 'drop policy if exists "admins read org audit log" on public.audit_log';
+    execute 'drop policy if exists "School admins can view their organization audit log" on public.audit_log';
 
     execute $p$
       create policy "admins read org audit log"
