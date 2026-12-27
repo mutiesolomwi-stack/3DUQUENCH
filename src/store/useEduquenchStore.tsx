@@ -72,6 +72,8 @@ import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   announcementSchema,
   buildNotificationIdempotencyKey,
+  markAllNotificationsReadRemote,
+  markNotificationReadRemote,
   reminderScheduleSchema,
   sendEmailViaBackend,
   shouldDeliverInApp,
@@ -3763,8 +3765,13 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             : n
         ),
       }));
+      if (isLiveAuth && isSupabaseConfigured()) {
+        void markNotificationReadRemote(notificationId, currentUser.id).then((res) => {
+          if (!res.ok) void refreshWorkspaceData('notifications');
+        });
+      }
     },
-    [currentUser]
+    [currentUser, isLiveAuth, refreshWorkspaceData]
   );
 
   const markNotificationsRead = useCallback(() => {
@@ -3776,7 +3783,12 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         n.userId === currentUser.id ? { ...n, read: true, readAt: n.readAt || nowIso } : n
       ),
     }));
-  }, [currentUser]);
+    if (isLiveAuth && isSupabaseConfigured()) {
+      void markAllNotificationsReadRemote(currentUser.id).then((res) => {
+        if (!res.ok) void refreshWorkspaceData('notifications');
+      });
+    }
+  }, [currentUser, isLiveAuth, refreshWorkspaceData]);
 
   const sendAnnouncement = useCallback(
     async (input: AnnouncementInput): Promise<ActionResult> => {

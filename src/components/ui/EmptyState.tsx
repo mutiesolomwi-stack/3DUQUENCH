@@ -203,11 +203,13 @@ export const NoNotificationsEmpty: React.FC<{
   unreadOnly?: boolean;
   onClearFilters?: () => void;
   variant?: 'card' | 'inline';
-}> = ({ filtered = false, unreadOnly = false, onClearFilters, variant = 'inline' }) => (
+  className?: string;
+}> = ({ filtered = false, unreadOnly = false, onClearFilters, variant = 'inline', className }) => (
   <EmptyState
     icon={BellOff}
     tone={unreadOnly ? 'success' : 'neutral'}
     variant={variant}
+    className={className}
     title={unreadOnly ? 'You are all caught up' : filtered ? 'No matching notifications' : 'No notifications yet'}
     description={
       unreadOnly

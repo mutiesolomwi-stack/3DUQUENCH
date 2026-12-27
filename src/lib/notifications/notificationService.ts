@@ -1,5 +1,17 @@
 import { z } from 'zod';
-import type { NotificationPreferences } from '../../types/eduquench';
+import {
+  CalendarClock,
+  ClipboardCheck,
+  CreditCard,
+  Megaphone,
+  ShieldAlert,
+  ShieldCheck,
+  UserPlus,
+  type LucideIcon,
+} from 'lucide-react';
+import { isSupabaseConfigured, supabase } from '../supabase';
+import { formatDateShort, formatEAT } from '../verification';
+import type { NotificationItem, NotificationPreferences } from '../../types/eduquench';
 
 export const announcementSchema = z.object({
   scope: z.enum(['institution', 'program', 'class', 'students', 'parents']),
@@ -157,4 +169,246 @@ export function shouldDeliverInApp(
 
 export function buildNotificationIdempotencyKey(parts: (string | number)[]): string {
   return parts.map((p) => String(p).trim().toLowerCase()).join(':');
+}
+
+// ---------------------------------------------------------------------------
+// MVP Notification Display Metadata, Sorting & Time Formatting
+// ---------------------------------------------------------------------------
+
+export type NotificationKind =
+  | 'payment_confirmed'
+  | 'device_approved'
+  | 'device_rejected'
+  | 'class_starting_soon'
+  | 'attendance_updated'
+  | 'invitation_or_approval'
+  | 'general';
+
+export type NotificationVisualTone = 'accent' | 'success' | 'warning' | 'danger' | 'neutral';
+
+export interface NotificationMeta {
+  kind: NotificationKind;
+  label: string;
+  icon: LucideIcon;
+  tone: NotificationVisualTone;
+}
+
+export function getNotificationMeta(item: Pick<NotificationItem, 'category' | 'eventType' | 'title' | 'body' | 'critical'>): NotificationMeta {
+  const event = (item.eventType || '').toLowerCase();
+  const text = `${item.title} ${item.body}`.toLowerCase();
+
+  // 1. Payment confirmed / updated
+  if (event.startsWith('payment.') || item.category === 'payments') {
+    return {
+      kind: 'payment_confirmed',
+      label: 'Payment',
+      icon: CreditCard,
+      tone: event.includes('fail') || item.critical ? 'warning' : 'success',
+    };
+  }
+
+  // 2. Device change request approved / rejected
+  if (
+    event.startsWith('device.') ||
+    (item.category === 'security' && text.includes('device'))
+  ) {
+    if (event.includes('reject') || event.includes('declin') || text.includes('rejected') || text.includes('declined')) {
+      return {
+        kind: 'device_rejected',
+        label: 'Device',
+        icon: ShieldAlert,
+        tone: 'danger',
+      };
+    }
+    if (event.includes('approv') || text.includes('approved')) {
+      return {
+        kind: 'device_approved',
+        label: 'Device',
+        icon: ShieldCheck,
+        tone: 'success',
+      };
+    }
+    return {
+      kind: 'invitation_or_approval',
+      label: 'Approval',
+      icon: UserPlus,
+      tone: 'warning',
+    };
+  }
+
+  // 3. New invitation or approval needed
+  if (
+    event.startsWith('invitation.') ||
+    event.startsWith('approval.') ||
+    text.includes('invitation') ||
+    text.includes('approval needed') ||
+    text.includes('awaiting your review') ||
+    text.includes('requested a device')
+  ) {
+    return {
+      kind: 'invitation_or_approval',
+      label: event.startsWith('invitation.') || text.includes('invitation') ? 'Invitation' : 'Approval',
+      icon: UserPlus,
+      tone: 'warning',
+    };
+  }
+
+  // 4. Class starting soon / reminder
+  if (event.startsWith('class.') || item.category === 'classes') {
+    return {
+      kind: 'class_starting_soon',
+      label: 'Class',
+      icon: CalendarClock,
+      tone: event.includes('cancel') ? 'danger' : 'accent',
+    };
+  }
+
+  // 5. Attendance marked / updated
+  if (event.startsWith('attendance.') || item.category === 'attendance') {
+    return {
+      kind: 'attendance_updated',
+      label: 'Attendance',
+      icon: ClipboardCheck,
+      tone: 'accent',
+    };
+  }
+
+  if (item.category === 'security' || item.critical) {
+    return {
+      kind: 'invitation_or_approval',
+      label: 'Security',
+      icon: ShieldAlert,
+      tone: 'warning',
+    };
+  }
+
+  return {
+    kind: 'general',
+    label: 'Announcement',
+    icon: Megaphone,
+    tone: 'neutral',
+  };
+}
+
+/** Deterministic most-recent-first ordering for dropdown and full inbox. */
+export function sortNotificationsByRecent(items: NotificationItem[]): NotificationItem[] {
+  return [...items].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}
+
+/** Concise relative timestamp for fresh alerts, falling back to EAT date/time. */
+export function formatNotificationTime(iso: string): string {
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return iso;
+  const diffSec = Math.floor((Date.now() - ts) / 1000);
+  if (diffSec >= 0 && diffSec < 60) return 'Just now';
+  if (diffSec >= 60 && diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec >= 3600 && diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return `${formatDateShort(iso)} · ${formatEAT(iso)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Supabase RLS-Scoped Notification Queries & Mutations
+// ---------------------------------------------------------------------------
+
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+export async function fetchMyNotifications(
+  userId: string,
+  limit = 100
+): Promise<{ ok: boolean; notifications: NotificationItem[]; error?: string }> {
+  if (!supabase || !isSupabaseConfigured() || !isUuid(userId)) {
+    return { ok: false, notifications: [], error: 'Supabase session not active.' };
+  }
+
+  const { data, error } = await supabase
+    .from('notifications')
+    .select(
+      'id, org_id, user_id, title, body, channel, category, event_type, action_label, action_target, class_id, session_id, payment_id, critical, is_read, read_at, created_at'
+    )
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    return { ok: false, notifications: [], error: error.message };
+  }
+
+  const notifications: NotificationItem[] = ((data as Array<Record<string, unknown>>) || []).map(
+    (row) => ({
+      id: String(row.id),
+      orgId: row.org_id ? String(row.org_id) : undefined,
+      userId: String(row.user_id || userId),
+      title: String(row.title || 'Update'),
+      body: String(row.body || ''),
+      channel: (row.channel as NotificationItem['channel']) || 'in_app',
+      category: (row.category as NotificationItem['category']) || 'general',
+      eventType: row.event_type ? String(row.event_type) : undefined,
+      actionLabel: row.action_label ? String(row.action_label) : undefined,
+      actionTarget: (row.action_target as NotificationItem['actionTarget']) || undefined,
+      classId: row.class_id ? String(row.class_id) : undefined,
+      sessionId: row.session_id ? String(row.session_id) : undefined,
+      paymentId: row.payment_id ? String(row.payment_id) : undefined,
+      critical: Boolean(row.critical),
+      read: Boolean(row.is_read ?? row.read),
+      readAt: row.read_at ? String(row.read_at) : undefined,
+      createdAt: String(row.created_at || new Date().toISOString()),
+    })
+  );
+
+  return { ok: true, notifications: sortNotificationsByRecent(notifications) };
+}
+
+/**
+ * Marks a single notification read via the `mark_notification_read` RPC,
+ * falling back cleanly to an RLS-guarded update on `is_read` / `read_at`.
+ */
+export async function markNotificationReadRemote(
+  notificationId: string,
+  userId: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase || !isSupabaseConfigured() || !isUuid(notificationId) || !isUuid(userId)) {
+    return { ok: true };
+  }
+
+  const rpcRes = await supabase.rpc('mark_notification_read', {
+    p_notification_id: notificationId,
+  });
+  if (!rpcRes.error) return { ok: true };
+
+  // Fallback for projects that applied 20261223 before 20261227_notifications_centre_rls.sql
+  const { error } = await supabase
+    .from('notifications')
+    .update({ is_read: true, read_at: new Date().toISOString() })
+    .eq('id', notificationId)
+    .eq('user_id', userId);
+
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
+}
+
+/**
+ * Marks all unread notifications owned by the current user as read.
+ */
+export async function markAllNotificationsReadRemote(
+  userId: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase || !isSupabaseConfigured() || !isUuid(userId)) {
+    return { ok: true };
+  }
+
+  const rpcRes = await supabase.rpc('mark_all_notifications_read');
+  if (!rpcRes.error) return { ok: true };
+
+  const { error } = await supabase
+    .from('notifications')
+    .update({ is_read: true, read_at: new Date().toISOString() })
+    .eq('user_id', userId)
+    .eq('is_read', false);
+
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
 }

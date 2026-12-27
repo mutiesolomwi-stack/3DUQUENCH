@@ -223,7 +223,7 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
         const { data, error } = await supabase
           .from('notifications')
           .select(
-            'id, org_id, user_id, title, body, channel, category, event_type, action_label, action_target, class_id, session_id, payment_id, critical, read, read_at, created_at'
+            'id, org_id, user_id, title, body, channel, category, event_type, action_label, action_target, class_id, session_id, payment_id, critical, is_read, read_at, created_at'
           )
           .eq('user_id', userId)
           .order('created_at', { ascending: false })
@@ -247,7 +247,7 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
           sessionId: row.session_id ? String(row.session_id) : undefined,
           paymentId: row.payment_id ? String(row.payment_id) : undefined,
           critical: Boolean(row.critical),
-          read: Boolean(row.read),
+          read: Boolean(row.is_read ?? row.read),
           readAt: row.read_at ? String(row.read_at) : undefined,
           createdAt: String(row.created_at || new Date().toISOString()),
         }));

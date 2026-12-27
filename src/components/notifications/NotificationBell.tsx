@@ -1,17 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import {
-  Bell,
-  CalendarClock,
-  Check,
-  CheckCheck,
-  CreditCard,
-  Megaphone,
-  ShieldAlert,
-} from 'lucide-react';
+import { Bell, CheckCheck } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
-import { formatDateShort, formatEAT } from '../../lib/verification';
+import { sortNotificationsByRecent } from '../../lib/notifications/notificationService';
 import { iosSpringSnappy } from '../../lib/motion';
+import { NotificationList } from './NotificationList';
 import type { NotificationItem } from '../../types/eduquench';
 
 type NavTarget = 'dashboard' | 'setup' | 'chat' | 'reports' | 'notifications';
@@ -19,13 +12,6 @@ type NavTarget = 'dashboard' | 'setup' | 'chat' | 'reports' | 'notifications';
 interface NotificationBellProps {
   onOpenCentre: () => void;
   onNavigate: (target: NavTarget) => void;
-}
-
-function getCategoryIcon(category: NotificationItem['category']) {
-  if (category === 'payments') return CreditCard;
-  if (category === 'classes' || category === 'attendance') return CalendarClock;
-  if (category === 'security') return ShieldAlert;
-  return Megaphone;
 }
 
 export const NotificationBell: React.FC<NotificationBellProps> = ({
@@ -36,11 +22,22 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const userNotifications = currentUser
-    ? state.notifications.filter((n) => n.userId === currentUser.id)
-    : [];
-  const unreadCount = userNotifications.filter((n) => !n.read).length;
-  const recent = userNotifications.slice(0, 6);
+  const userNotifications = useMemo(
+    () =>
+      currentUser
+        ? sortNotificationsByRecent(
+            state.notifications.filter((n) => n.userId === currentUser.id)
+          )
+        : [],
+    [currentUser, state.notifications]
+  );
+
+  const unreadCount = useMemo(
+    () => userNotifications.filter((n) => !n.read).length,
+    [userNotifications]
+  );
+
+  const recent = useMemo(() => userNotifications.slice(0, 6), [userNotifications]);
 
   useEffect(() => {
     if (!open) return;
@@ -80,9 +77,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label={
-          unreadCount > 0
-            ? `Notifications (${unreadCount} unread)`
-            : 'Notifications'
+          unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'
         }
         className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--tone-ink-muted)] transition-colors hover:bg-[var(--tone-paper-muted)] hover:text-[var(--tone-ink)] active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]"
       >
@@ -103,13 +98,11 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 6, scale: 0.98 }}
             transition={iosSpringSnappy}
-            className="tone-paper fixed right-3 top-[68px] z-50 w-[min(360px,calc(100vw-24px))] overflow-hidden shadow-[0_18px_40px_rgba(12,12,10,0.16)] sm:absolute sm:right-0 sm:top-11"
+            className="tone-paper fixed right-3 top-[68px] z-50 w-[min(372px,calc(100vw-24px))] overflow-hidden shadow-[0_18px_40px_rgba(12,12,10,0.16)] sm:absolute sm:right-0 sm:top-11"
           >
             <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border)] px-4 py-3">
               <div>
-                <p className="text-[14px] font-semibold text-[var(--tone-ink)]">
-                  Notifications
-                </p>
+                <p className="text-[14px] font-semibold text-[var(--tone-ink)]">Notifications</p>
                 <p className="tabular-nums text-[11.5px] text-[var(--tone-ink-subtle)]">
                   {unreadCount} unread
                 </p>
@@ -126,67 +119,13 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
               )}
             </div>
 
-            <div className="max-h-[340px] divide-y divide-[var(--tone-border)]/70 overflow-y-auto">
-              {recent.length === 0 ? (
-                <div className="px-4 py-8 text-center">
-                  <Bell className="mx-auto h-5 w-5 text-[var(--tone-ink-subtle)]" strokeWidth={1.5} />
-                  <p className="mt-2 text-[13px] font-medium text-[var(--tone-ink)]">
-                    All caught up
-                  </p>
-                  <p className="mt-0.5 text-[12px] text-[var(--tone-ink-subtle)]">
-                    Class reminders, payments, and announcements will appear here.
-                  </p>
-                </div>
-              ) : (
-                recent.map((item) => {
-                  const Icon = getCategoryIcon(item.category);
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => handleItemClick(item)}
-                      className={`flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--tone-paper-muted)]/60 ${
-                        !item.read ? 'bg-[var(--tone-accent-soft)]/35' : ''
-                      }`}
-                    >
-                      <span
-                        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
-                          item.critical
-                            ? 'bg-[var(--tone-warning)]/12 text-[var(--tone-warning)]'
-                            : 'bg-[var(--tone-accent-soft)] text-[var(--tone-accent)]'
-                        }`}
-                      >
-                        <Icon className="h-4 w-4" strokeWidth={1.7} />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-start justify-between gap-2">
-                          <p className="truncate text-[13px] font-semibold text-[var(--tone-ink)]">
-                            {item.title}
-                          </p>
-                          {!item.read ? (
-                            <span
-                              className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[var(--tone-accent)]"
-                              aria-label="Unread"
-                            />
-                          ) : (
-                            <Check
-                              className="mt-1 h-3 w-3 shrink-0 text-[var(--tone-ink-subtle)]"
-                              strokeWidth={2}
-                            />
-                          )}
-                        </div>
-                        <p className="mt-0.5 line-clamp-2 text-[12.5px] leading-snug text-[var(--tone-ink-muted)]">
-                          {item.body}
-                        </p>
-                        <p className="tabular-nums mt-1 text-[11px] text-[var(--tone-ink-subtle)]">
-                          {formatDateShort(item.createdAt)} · {formatEAT(item.createdAt)}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
+            <div className="max-h-[360px] overflow-y-auto">
+              <NotificationList
+                items={recent}
+                variant="compact"
+                onMarkRead={markNotificationRead}
+                onItemAction={handleItemClick}
+              />
             </div>
 
             <div className="border-t border-[var(--tone-border)] p-2">

@@ -6,7 +6,6 @@ import {
   CheckCheck,
   CheckCircle2,
   Clock,
-  CreditCard,
   Mail,
   Megaphone,
   Search,
@@ -18,9 +17,10 @@ import { useEduquench } from '../../store/useEduquenchStore';
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   checkEmailProviderHealth,
+  sortNotificationsByRecent,
 } from '../../lib/notifications/notificationService';
 import { formatDateShort, formatEAT } from '../../lib/verification';
-import { NoNotificationsEmpty } from '../ui/EmptyState';
+import { NotificationList } from './NotificationList';
 import type { NotificationItem, NotificationPreferences } from '../../types/eduquench';
 
 type NavTarget = 'dashboard' | 'setup' | 'chat' | 'reports' | 'notifications';
@@ -32,7 +32,7 @@ type SectionTab =
   | 'delivery_log'
   | 'preferences';
 
-type InboxFilter = 'all' | 'unread' | 'payments' | 'classes' | 'general';
+type InboxFilter = 'all' | 'unread' | 'payments' | 'classes' | 'approvals' | 'general';
 
 interface NotificationsViewProps {
   onNavigateTab: (tab: NavTarget) => void;
@@ -126,7 +126,9 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ onNavigate
   const userNotifications = useMemo(
     () =>
       currentUser
-        ? state.notifications.filter((n) => n.userId === currentUser.id)
+        ? sortNotificationsByRecent(
+            state.notifications.filter((n) => n.userId === currentUser.id)
+          )
         : [],
     [currentUser, state.notifications]
   );
@@ -147,6 +149,19 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ onNavigate
         n.category !== 'attendance'
       ) {
         return false;
+      }
+      if (inboxFilter === 'approvals') {
+        const event = (n.eventType || '').toLowerCase();
+        const text = `${n.title} ${n.body}`.toLowerCase();
+        const isApprovalOrDevice =
+          n.category === 'security' ||
+          event.startsWith('device.') ||
+          event.startsWith('approval.') ||
+          event.startsWith('invitation.') ||
+          text.includes('device') ||
+          text.includes('invitation') ||
+          text.includes('approval');
+        if (!isApprovalOrDevice) return false;
       }
       if (inboxFilter === 'general' && n.category !== 'general') return false;
       if (q) {
@@ -371,7 +386,8 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ onNavigate
                   { id: 'all', label: 'All' },
                   { id: 'unread', label: 'Unread' },
                   { id: 'payments', label: 'Payments' },
-                  { id: 'classes', label: 'Classes' },
+                  { id: 'classes', label: 'Classes & Attendance' },
+                  { id: 'approvals', label: 'Devices & Approvals' },
                   { id: 'general', label: 'General' },
                 ] as { id: InboxFilter; label: string }[]
               ).map((flt) => (
@@ -403,90 +419,19 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({ onNavigate
             </div>
           </div>
 
-          <div className="tone-paper divide-y divide-[var(--tone-border)] overflow-hidden">
-            {filteredNotifications.length === 0 ? (
-              <NoNotificationsEmpty
-                variant="inline"
-                filtered={Boolean(searchQuery.trim() || inboxFilter !== 'all')}
-                unreadOnly={inboxFilter === 'unread'}
-                onClearFilters={() => {
-                  setInboxFilter('all');
-                  setSearchQuery('');
-                }}
-              />
-            ) : (
-              filteredNotifications.map((item) => {
-                const Icon =
-                  item.category === 'payments'
-                    ? CreditCard
-                    : item.category === 'classes' || item.category === 'attendance'
-                      ? CalendarClock
-                      : item.category === 'security'
-                        ? ShieldAlert
-                        : Megaphone;
-                return (
-                  <article
-                    key={item.id}
-                    className={`flex flex-col gap-3 p-4 transition-colors sm:flex-row sm:items-start sm:justify-between sm:p-5 ${
-                      !item.read ? 'bg-[var(--tone-accent-soft)]/30' : ''
-                    }`}
-                  >
-                    <div className="flex min-w-0 flex-1 items-start gap-3.5">
-                      <span
-                        className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
-                          item.critical
-                            ? 'bg-[var(--tone-warning)]/12 text-[var(--tone-warning)]'
-                            : 'bg-[var(--tone-accent-soft)] text-[var(--tone-accent)]'
-                        }`}
-                      >
-                        <Icon className="h-4.5 w-4.5" strokeWidth={1.7} />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-[14.5px] font-semibold text-[var(--tone-ink)]">
-                            {item.title}
-                          </h3>
-                          {!item.read && (
-                            <span className="h-2 w-2 rounded-full bg-[var(--tone-accent)]" aria-label="Unread" />
-                          )}
-                          <span className="rounded-full border border-[var(--tone-border)] px-2 py-0.5 text-[11px] font-medium capitalize text-[var(--tone-ink-subtle)]">
-                            {item.category || 'general'}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-[13.5px] leading-relaxed text-[var(--tone-ink-muted)]">
-                          {item.body}
-                        </p>
-                        <p className="tabular-nums mt-1.5 text-[12px] text-[var(--tone-ink-subtle)]">
-                          {formatDateShort(item.createdAt)} · {formatEAT(item.createdAt)} · via{' '}
-                          {item.channel.replace('_', ' ')}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 flex-wrap items-center gap-2 pl-12 sm:pl-0">
-                      {!item.read && (
-                        <button
-                          type="button"
-                          onClick={() => markNotificationRead(item.id)}
-                          className="min-h-[38px] rounded-full border border-[var(--tone-border)] px-3.5 text-[12px] font-medium text-[var(--tone-ink-muted)] hover:border-[var(--tone-accent)] hover:text-[var(--tone-ink)]"
-                        >
-                          Mark read
-                        </button>
-                      )}
-                      {item.actionTarget && item.actionTarget !== 'notifications' && (
-                        <button
-                          type="button"
-                          onClick={() => handleNotificationAction(item)}
-                          className="min-h-[38px] rounded-full bg-[var(--tone-accent)] px-4 text-[12px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
-                        >
-                          {item.actionLabel || 'Open'}
-                        </button>
-                      )}
-                    </div>
-                  </article>
-                );
-              })
-            )}
+          <div className="tone-paper overflow-hidden">
+            <NotificationList
+              items={filteredNotifications}
+              variant="full"
+              emptyFiltered={Boolean(searchQuery.trim() || inboxFilter !== 'all')}
+              emptyUnreadOnly={inboxFilter === 'unread'}
+              onClearFilters={() => {
+                setInboxFilter('all');
+                setSearchQuery('');
+              }}
+              onMarkRead={markNotificationRead}
+              onItemAction={handleNotificationAction}
+            />
           </div>
         </section>
       )}
