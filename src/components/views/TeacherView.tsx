@@ -34,6 +34,7 @@ export const TeacherView: React.FC = () => {
     state,
     session,
     currentUser,
+    refreshWorkspaceData,
     toggleSessionWindow,
     overrideAttendance,
     resolveReview,
@@ -89,8 +90,9 @@ export const TeacherView: React.FC = () => {
     if (!liveSession) return;
     return subscribeToDashboardRealtime(liveSession.id, () => {
       setRefreshNonce((n) => n + 1);
+      void refreshWorkspaceData('*');
     });
-  }, [liveSession?.id]);
+  }, [liveSession?.id, refreshWorkspaceData]);
 
   const liveRosterRows = useMemo(
     () =>

@@ -91,7 +91,24 @@ export const DeviceApprovalQueue: React.FC<DeviceApprovalQueueProps> = ({
       },
     });
 
-    return () => unsubscribe();
+    const onWake = () => {
+      if (useRemote && document.visibilityState === 'visible') {
+        void loadRemote({ silent: true });
+      }
+    };
+    const onOnline = () => {
+      if (useRemote) void loadRemote({ silent: true });
+    };
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    window.addEventListener('online', onOnline);
+
+    return () => {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('online', onOnline);
+    };
   }, [loadRemote, targetOrgId, useRemote]);
 
   // Merge remote Supabase rows (authoritative when connected) with local demo rows

@@ -20,7 +20,7 @@ export const BUILD_TIME =
     ? __BUILD_TIME__
     : 'dev-runtime';
 
-export const EXPECTED_SW_VERSION = 'eduquench-sw-v2';
+export const EXPECTED_SW_VERSION = 'eduquench-sw-v3';
 
 export type ClientPlatformId =
   | 'android_pwa'

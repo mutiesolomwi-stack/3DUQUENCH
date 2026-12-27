@@ -47,6 +47,11 @@ import {
   type Permission,
 } from '../lib/navigation/navConfig';
 import { notifyLocalDeviceRequestChange } from '../lib/device/deviceRequestsRealtime';
+import {
+  subscribeRealtimeTables,
+  type RealtimeSyncStatus,
+} from '../lib/realtime/useRealtimeSync';
+import { fetchCriticalWorkspaceSnapshot } from '../lib/realtime/workspaceSync';
 import { generateSessionNonce } from '../lib/device/deviceToken';
 import { eatDateTimeToIso, generateSessionSlots } from '../lib/eatTime';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -173,7 +178,9 @@ interface EduquenchContextValue {
   accountContextError: string | null;
   authorizedRoles: UserRole[];
   authorizedPermissions: Permission[];
+  realtimeStatus: RealtimeSyncStatus;
   refreshAccountContext: () => Promise<void>;
+  refreshWorkspaceData: (table?: string) => Promise<void>;
   signInAsDemo: (role: UserRole) => void;
   signInWithEmail: (email: string, password: string) => Promise<ActionResult>;
   signInWithGoogle: () => Promise<ActionResult>;
@@ -1069,6 +1076,147 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.userId, session?.activeRole, session?.activeOrgId, state.devices?.length, state.deviceChangeRequests?.length]);
+
+  const [realtimeStatus, setRealtimeStatus] = useState<RealtimeSyncStatus>(() =>
+    isSupabaseConfigured() ? 'connecting' : 'local'
+  );
+
+  // Server-authoritative workspace refresh (merges fresh Supabase rows idempotently by id)
+  const refreshWorkspaceData = useCallback(
+    async (table?: string) => {
+      if (!session || !isLiveAuth || !isSupabaseConfigured()) return;
+      const res = await fetchCriticalWorkspaceSnapshot({
+        orgId: session.activeOrgId,
+        userId: session.userId,
+        role: session.activeRole,
+        table,
+      });
+      if (!res.ok || !res.snapshot) return;
+      const snap = res.snapshot;
+      setLastSyncedAt(snap.fetchedAt);
+      setSyncStatus('synced');
+
+      setState((prev) => {
+        const mergeById = <T extends { id: string }>(existing: T[], incoming?: T[]): T[] => {
+          if (!incoming) return existing;
+          const map = new Map<string, T>();
+          for (const item of existing) map.set(item.id, item);
+          for (const item of incoming) map.set(item.id, item);
+          return Array.from(map.values());
+        };
+        return {
+          ...prev,
+          sessions: mergeById(prev.sessions, snap.sessions),
+          enrollments: mergeById(prev.enrollments, snap.enrollments),
+          attendance: mergeById(prev.attendance, snap.attendance),
+          attendanceEvents: snap.attendanceEvents
+            ? mergeById(prev.attendanceEvents, snap.attendanceEvents).sort(
+                (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+              ).slice(0, 300)
+            : prev.attendanceEvents,
+          notifications: snap.notifications
+            ? mergeById(prev.notifications, snap.notifications).sort(
+                (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+              )
+            : prev.notifications,
+          payments: snap.payments
+            ? mergeById(prev.payments, snap.payments).sort(
+                (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+              )
+            : prev.payments,
+          lastUpdatedAt: snap.fetchedAt,
+        };
+      });
+    },
+    [isLiveAuth, session]
+  );
+
+  // Global cross-device Supabase Realtime subscription across ALL critical entities
+  // (device_change_requests, attendance_records, attendance_events, overrides,
+  //  sessions, notifications, enrollments, payments)
+  useEffect(() => {
+    if (!session || !isLiveAuth || !isSupabaseConfigured()) {
+      setRealtimeStatus(
+        typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'local'
+      );
+      return;
+    }
+
+    const isStudent = session.activeRole === 'student';
+    const userFilter = `user_id=eq.${session.userId}`;
+    const orgFilter = `org_id=eq.${session.activeOrgId}`;
+
+    // Hydrate critical workspace records immediately on sign-in / role / org switch
+    void refreshWorkspaceData('*');
+
+    const unsubscribe = subscribeRealtimeTables({
+      channelName: `workspace-sync:${session.activeOrgId}:${session.userId}:${session.activeRole}`,
+      broadcastChannelName: `eduquench-workspace:${session.activeOrgId}`,
+      debounceMs: 250,
+      syncOnFocus: true,
+      tables: [
+        {
+          table: 'device_change_requests',
+          filter: isStudent ? userFilter : orgFilter,
+        },
+        {
+          table: 'attendance_records',
+          filter: isStudent ? `student_id=eq.${session.userId}` : orgFilter,
+        },
+        {
+          table: 'attendance_events',
+          filter: isStudent ? `student_id=eq.${session.userId}` : orgFilter,
+        },
+        {
+          table: 'overrides',
+          filter: orgFilter,
+        },
+        {
+          table: 'sessions',
+          filter: orgFilter,
+        },
+        {
+          table: 'notifications',
+          filter: userFilter,
+        },
+        {
+          table: 'enrollments',
+          filter: isStudent ? `student_id=eq.${session.userId}` : orgFilter,
+        },
+        {
+          table: 'payments',
+          filter: isStudent ? `student_id=eq.${session.userId}` : orgFilter,
+        },
+      ],
+      onStatus: setRealtimeStatus,
+      onSync: (signal) => {
+        if (signal.table === 'device_change_requests' || signal.table === '*' || signal.table === 'RECONNECT') {
+          if (isStudent) {
+            // Teacher approved or rejected a device on laptop/web -> immediately re-verify on student phone!
+            void ensureStudentDeviceRegistered();
+          }
+        }
+        if (signal.table === '*' || signal.eventType === 'RECONNECT' || signal.eventType === 'FOCUS' || signal.eventType === 'ONLINE') {
+          void refreshAccountContext();
+          void refreshWorkspaceData('*');
+          return;
+        }
+        if (signal.table !== 'device_change_requests') {
+          void refreshWorkspaceData(signal.table);
+        }
+      },
+    });
+
+    return () => unsubscribe();
+  }, [
+    ensureStudentDeviceRegistered,
+    isLiveAuth,
+    refreshAccountContext,
+    refreshWorkspaceData,
+    session?.activeOrgId,
+    session?.activeRole,
+    session?.userId,
+  ]);
 
   const verifyCurrentDeviceForAction = useCallback(
     async (
@@ -5132,7 +5280,9 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         accountContextError,
         authorizedRoles,
         authorizedPermissions,
+        realtimeStatus,
         refreshAccountContext,
+        refreshWorkspaceData,
         signInAsDemo,
         signInWithEmail,
         signInWithGoogle,

@@ -48,6 +48,7 @@ export const StudentView: React.FC = () => {
     session,
     currentUser,
     deviceStatus,
+    refreshWorkspaceData,
     submitRotatingCode,
     answerChallenge,
     markChallengeMissed,
@@ -95,8 +96,10 @@ export const StudentView: React.FC = () => {
     if (!liveSession) return;
     return subscribeToDashboardRealtime(liveSession.id, () => {
       setChallengeTick((t) => t + 1);
+      // Always pull fresh server truth when session/attendance/check events arrive
+      void refreshWorkspaceData('*');
     });
-  }, [liveSession?.id]);
+  }, [liveSession?.id, refreshWorkspaceData]);
 
   // Show the newest active challenge for this session not yet answered, missed, or expired
   const activeChallenge =

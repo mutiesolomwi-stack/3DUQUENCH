@@ -8,23 +8,24 @@ import {
   type PrecacheEntry,
 } from 'workbox-precaching';
 import { registerRoute } from 'workbox-routing';
-import { CacheFirst, NetworkFirst, StaleWhileRevalidate } from 'workbox-strategies';
+import { CacheFirst, NetworkFirst, NetworkOnly, StaleWhileRevalidate } from 'workbox-strategies';
 
 /**
  * Eduquench Service Worker (Workbox injectManifest)
  *
  * Strategy:
- *  - Prioritize fresh code when online (NetworkFirst for HTML navigations +
- *    no caching on /version.json and /api/*).
- *  - Keep reliable offline viewing of class schedules, attendance history,
- *    and M-Pesa receipts (NetworkFirst with 4s timeout for slow Kenyan 3G/4G).
- *  - Prompt-safe updates: first install activates immediately with skipWaiting();
- *    subsequent deployments pause in the "waiting" state so the UI displays
- *    "New version available" -> user taps "Update Now" -> SKIP_WAITING ->
- *    clients.claim() -> old cache cleanup -> clean single reload.
+ *  - Prioritize fresh code & live data when online:
+ *      • NetworkOnly for mutable real-time tables (device_change_requests,
+ *        notifications, user_preferences, memberships, profiles,
+ *        attendance_events) and all Supabase RPCs so stale approvals or
+ *        roles are NEVER served from cache.
+ *      • NetworkFirst (5s timeout, 24h maxAge) for offline-readable schedules,
+ *        attendance history, and payment receipts.
+ *  - Prompt-safe updates: bumping SW_VERSION forces deleteOutdatedCaches() to
+ *    purge previous API/page caches when the new worker activates.
  */
 
-export const SW_VERSION = 'eduquench-sw-v2';
+export const SW_VERSION = 'eduquench-sw-v3';
 
 const CACHE_NAMES = {
   pages: `eduquench-pages-${SW_VERSION}`,
@@ -100,7 +101,7 @@ registerRoute(
       networkTimeoutSeconds: 4,
       plugins: [
         new CacheableResponsePlugin({ statuses: [0, 200] }),
-        new ExpirationPlugin({ maxEntries: 12, maxAgeSeconds: 60 * 60 * 24 * 7 }),
+        new ExpirationPlugin({ maxEntries: 12, maxAgeSeconds: 60 * 60 * 24 }),
       ],
     });
     try {
@@ -118,6 +119,17 @@ registerRoute(
   }
 );
 
+// 2b. Live mutable status, approval, role, notification & RPC routes: NEVER cache
+registerRoute(
+  ({ url }) =>
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/version.json' ||
+    /\/rest\/v1\/(device_change_requests|notifications|user_preferences|memberships|profiles|attendance_events|rpc\/)/i.test(
+      url.pathname
+    ),
+  new NetworkOnly()
+);
+
 // 3. Supabase REST reads: Offline-resilient schedule, classes, enrollments & organizations
 registerRoute(
   ({ url, request }) =>
@@ -125,10 +137,10 @@ registerRoute(
     /\/rest\/v1\/(sessions|classes|enrollments|organizations)/i.test(url.pathname),
   new NetworkFirst({
     cacheName: CACHE_NAMES.schedule,
-    networkTimeoutSeconds: 4,
+    networkTimeoutSeconds: 5,
     plugins: [
       new CacheableResponsePlugin({ statuses: [0, 200] }),
-      new ExpirationPlugin({ maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 * 7 }),
+      new ExpirationPlugin({ maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 }),
     ],
   })
 );
@@ -137,13 +149,13 @@ registerRoute(
 registerRoute(
   ({ url, request }) =>
     request.method === 'GET' &&
-    /\/rest\/v1\/(attendance_records|attendance_overrides)/i.test(url.pathname),
+    /\/rest\/v1\/(attendance_records|attendance_overrides|overrides)/i.test(url.pathname),
   new NetworkFirst({
     cacheName: CACHE_NAMES.attendance,
-    networkTimeoutSeconds: 4,
+    networkTimeoutSeconds: 5,
     plugins: [
       new CacheableResponsePlugin({ statuses: [0, 200] }),
-      new ExpirationPlugin({ maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 * 7 }),
+      new ExpirationPlugin({ maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 }),
     ],
   })
 );
@@ -153,10 +165,10 @@ registerRoute(
   ({ url, request }) => request.method === 'GET' && /\/rest\/v1\/payments/i.test(url.pathname),
   new NetworkFirst({
     cacheName: CACHE_NAMES.payments,
-    networkTimeoutSeconds: 4,
+    networkTimeoutSeconds: 5,
     plugins: [
       new CacheableResponsePlugin({ statuses: [0, 200] }),
-      new ExpirationPlugin({ maxEntries: 40, maxAgeSeconds: 60 * 60 * 24 * 7 }),
+      new ExpirationPlugin({ maxEntries: 40, maxAgeSeconds: 60 * 60 * 24 }),
     ],
   })
 );
