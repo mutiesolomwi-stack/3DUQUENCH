@@ -1,13 +1,31 @@
 import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Eye, EyeOff, Moon, Sun } from 'lucide-react';
+import {
+  ArrowLeft,
+  Building2,
+  Eye,
+  EyeOff,
+  GraduationCap,
+  Lock,
+  Moon,
+  Sun,
+  UserCheck,
+  Users,
+} from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { iosSpringSheet, iosSpringSnappy } from '../lib/motion';
 import { useTheme } from '../lib/theme';
 import { useEduquench } from '../store/useEduquenchStore';
+import {
+  SELF_SIGNUP_ROLE_OPTIONS,
+  type RoleSignUpInput,
+  type SelfSignUpRole,
+} from '../lib/schemas/auth';
+import { getDashboardRouteForRole } from '../lib/navigation/navConfig';
 import type { UserRole } from '../types/eduquench';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
+type SignInMethod = 'password' | 'otp';
 
 interface AuthPageProps {
   initialMode?: 'signin' | 'signup';
@@ -24,30 +42,65 @@ const DEMO_ROLES: { role: UserRole; label: string; name: string }[] = [
   { role: 'parent', label: 'Parent', name: 'Esther Kamau' },
 ];
 
+const ROLE_ICONS: Record<SelfSignUpRole, React.ComponentType<{ className?: string; strokeWidth?: number }>> = {
+  student: GraduationCap,
+  teacher: UserCheck,
+  school_admin: Building2,
+  parent: Users,
+};
+
+const INPUT_CLASS =
+  'h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper)]/85 px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus:border-[var(--tone-accent)] sm:text-[14px]';
+
+function redirectToRoleRoute(route?: string) {
+  if (!route || typeof window === 'undefined') return;
+  try {
+    window.history.replaceState({}, '', route);
+  } catch {
+    // Ignore history API restrictions in sandboxed previews
+  }
+}
+
 export const AuthPage: React.FC<AuthPageProps> = ({
   initialMode = 'signin',
   onBack,
   onSuccess,
 }) => {
   const { theme, toggleTheme } = useTheme();
-  const { signInWithEmail, signInWithGoogle, resetPassword, signUpStudent, signInAsDemo } =
-    useEduquench();
+  const {
+    signInWithIdentifier,
+    requestSignInOtp,
+    verifySignInOtp,
+    signInWithGoogle,
+    resetPassword,
+    signUpWithRole,
+    signInAsDemo,
+  } = useEduquench();
 
   const [mode, setMode] = useState<AuthMode>(initialMode);
-  const [email, setEmail] = useState('');
+  const [signInMethod, setSignInMethod] = useState<SignInMethod>('password');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  // Sign-up fields
+  // Multi-role Sign-Up State
+  const [selectedRole, setSelectedRole] = useState<SelfSignUpRole>('student');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
+  const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('+2547');
   const [admissionNo, setAdmissionNo] = useState('');
   const [schoolCode, setSchoolCode] = useState('SHA-M9E');
+  const [schoolName, setSchoolName] = useState('');
+  const [county, setCounty] = useState('Nairobi');
   const [isMinor, setIsMinor] = useState(true);
   const [guardianName, setGuardianName] = useState('');
   const [guardianPhone, setGuardianPhone] = useState('+2547');
+  const [childName, setChildName] = useState('');
+  const [childAdmissionNo, setChildAdmissionNo] = useState('');
 
   const [banner, setBanner] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
 
@@ -58,40 +111,97 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
     try {
       if (mode === 'reset') {
-        const result = await resetPassword(email);
+        const result = await resetPassword(identifier || email);
         setBanner({ kind: result.ok ? 'info' : 'error', text: result.message });
         return;
       }
 
       if (mode === 'signin') {
-        const result = await signInWithEmail(email, password);
+        if (signInMethod === 'otp') {
+          if (!otpSent) {
+            const res = await requestSignInOtp(identifier);
+            setBanner({ kind: res.ok ? 'info' : 'error', text: res.message });
+            if (res.ok) setOtpSent(true);
+            return;
+          }
+          const res = await verifySignInOtp(identifier, otpCode);
+          if (!res.ok) {
+            setBanner({ kind: 'error', text: res.message });
+            return;
+          }
+          redirectToRoleRoute(res.dashboardRoute);
+          onSuccess();
+          return;
+        }
+
+        const result = await signInWithIdentifier(identifier, password);
         if (!result.ok) {
           setBanner({ kind: 'error', text: result.message });
           return;
         }
+        redirectToRoleRoute(result.dashboardRoute);
         onSuccess();
         return;
       }
 
-      const result = await signUpStudent({
-        fullName: `${firstName.trim()} ${lastName.trim()}`.trim(),
-        email,
-        password,
-        phone,
-        admissionNo,
-        guardianName,
-        guardianPhone,
-        isMinor,
-        schoolCode,
-      });
+      const fullName = `${firstName.trim()} ${lastName.trim()}`.trim();
+      let payload: RoleSignUpInput;
+
+      if (selectedRole === 'student') {
+        payload = {
+          role: 'student',
+          fullName,
+          phone,
+          email,
+          password,
+          admissionNo,
+          schoolCode,
+          isMinor,
+          guardianName: isMinor ? guardianName : undefined,
+          guardianPhone: isMinor ? guardianPhone : undefined,
+        };
+      } else if (selectedRole === 'teacher') {
+        payload = {
+          role: 'teacher',
+          fullName,
+          phone,
+          email,
+          password,
+          schoolCode,
+        };
+      } else if (selectedRole === 'school_admin') {
+        payload = {
+          role: 'school_admin',
+          fullName,
+          phone,
+          email,
+          password,
+          schoolName,
+          county,
+        };
+      } else {
+        payload = {
+          role: 'parent',
+          fullName,
+          phone,
+          email,
+          password,
+          childName,
+          childAdmissionNo,
+          schoolCode: schoolCode || undefined,
+        };
+      }
+
+      const result = await signUpWithRole(payload);
       if (!result.ok) {
         setBanner({ kind: 'error', text: result.message });
         return;
       }
-      if (result.message.toLowerCase().includes('confirm your email')) {
+      if (result.needsEmailConfirm) {
         setBanner({ kind: 'info', text: result.message });
         return;
       }
+      redirectToRoleRoute(result.dashboardRoute);
       onSuccess();
     } finally {
       setSubmitting(false);
@@ -124,9 +234,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
   const subtitle =
     mode === 'signin'
-      ? 'Sign in to join classes, verify attendance, or review school records.'
+      ? 'Sign in with email or Kenyan mobile (+254) to open your role dashboard.'
       : mode === 'signup'
-        ? 'Self sign-ups enter your school’s approval queue before payment.'
+        ? 'Choose your role so we set up the right workspace and permissions.'
         : 'Enter your email and we will prepare a reset link.';
 
   return (
@@ -139,10 +249,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       <div
         aria-hidden="true"
         className="pointer-events-none absolute -bottom-24 right-0 h-[420px] w-[420px] rounded-full bg-[var(--tone-accent-teal)] opacity-20 blur-[100px] dark:opacity-25"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute left-1/2 top-1/2 h-[320px] w-[320px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--tone-accent)] opacity-15 blur-[95px]"
       />
 
       {/* Floating Top Utility Row */}
@@ -173,20 +279,21 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         </button>
       </div>
 
-      {/* Frosted Glass Pop-up Card */}
+      {/* Frosted Glass Auth Card */}
       <motion.main
         initial={{ opacity: 0, y: 20, scale: 0.97 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={iosSpringSheet}
-        className="auth-glass-card relative z-10 w-full max-w-[460px] rounded-[28px] p-7 sm:p-9"
+        className={`auth-glass-card relative z-10 w-full rounded-[28px] p-6 sm:p-8 ${
+          mode === 'signup' ? 'max-w-[520px]' : 'max-w-[460px]'
+        }`}
       >
-        {/* Sculptural Brand Logo over soft halo */}
-        <div className="relative mx-auto flex h-[112px] w-[112px] items-center justify-center">
+        <div className="relative mx-auto flex h-[100px] w-[100px] items-center justify-center">
           <div
             aria-hidden="true"
             className="absolute inset-0 rounded-full bg-[var(--tone-accent-soft)] blur-2xl"
           />
-          <BrandLogo size={104} className="relative z-10" />
+          <BrandLogo size={92} className="relative z-10" />
         </div>
 
         <div className="mt-2 text-center">
@@ -198,7 +305,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           </p>
         </div>
 
-        {/* Sliding Segmented Tab Toggle */}
+        {/* Sign In / Create Account Toggle */}
         {mode !== 'reset' && (
           <div
             role="tablist"
@@ -215,6 +322,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   aria-selected={active}
                   onClick={() => {
                     setMode(tab);
+                    setOtpSent(false);
                     setBanner(null);
                   }}
                   className={`relative h-9 rounded-full text-[13.5px] font-medium transition-colors ${
@@ -238,7 +346,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         )}
 
         {/* Continue with Google */}
-        {mode !== 'reset' && (
+        {mode === 'signin' && (
           <>
             <button
               type="button"
@@ -266,15 +374,38 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               <span>Continue with Google</span>
             </button>
 
-            <div className="my-5 flex items-center gap-3 text-[12px] text-[var(--tone-ink-subtle)]">
+            <div className="my-4 flex items-center gap-3 text-[12px] text-[var(--tone-ink-subtle)]">
               <span className="h-px flex-1 bg-[var(--tone-border)]" />
-              <span>or continue with email</span>
+              <span>or</span>
               <span className="h-px flex-1 bg-[var(--tone-border)]" />
+            </div>
+
+            {/* Password vs OTP toggle */}
+            <div className="mb-3 flex justify-center gap-2">
+              {(['password', 'otp'] as const).map((method) => (
+                <button
+                  key={method}
+                  type="button"
+                  onClick={() => {
+                    setSignInMethod(method);
+                    setOtpSent(false);
+                    setBanner(null);
+                  }}
+                  className={`rounded-full px-3.5 py-1.5 text-[12px] font-medium transition-colors ${
+                    signInMethod === method
+                      ? 'bg-[var(--tone-accent-soft)] text-[var(--tone-accent)] ring-1 ring-[var(--tone-accent-border)]'
+                      : 'text-[var(--tone-ink-subtle)] hover:text-[var(--tone-ink)]'
+                  }`}
+                >
+                  {method === 'password' ? 'Email / phone + password' : 'One-time code (OTP)'}
+                </button>
+              ))}
             </div>
           </>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-3.5">
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
+          {/* SIGN UP: Role Selection + Dynamic Fields */}
           <AnimatePresence initial={false}>
             {mode === 'signup' && (
               <motion.div
@@ -282,8 +413,55 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 animate={{ opacity: 1, height: 'auto' }}
                 exit={{ opacity: 0, height: 0 }}
                 transition={iosSpringSnappy}
-                className="space-y-3.5 overflow-hidden"
+                className="space-y-4 overflow-hidden"
               >
+                <div>
+                  <p className="mb-2 text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                    Select your role
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {SELF_SIGNUP_ROLE_OPTIONS.map((opt) => {
+                      const Icon = ROLE_ICONS[opt.role];
+                      const active = selectedRole === opt.role;
+                      return (
+                        <button
+                          key={opt.role}
+                          type="button"
+                          onClick={() => {
+                            setSelectedRole(opt.role);
+                            setBanner(null);
+                          }}
+                          className={`flex items-start gap-2.5 rounded-[14px] border p-3 text-left transition-colors ${
+                            active
+                              ? 'border-[var(--tone-accent)] bg-[var(--tone-accent-soft)]/55'
+                              : 'border-[var(--tone-border)] bg-[var(--tone-paper)]/70 hover:border-[var(--tone-accent-border)]'
+                          }`}
+                        >
+                          <Icon
+                            className={`mt-0.5 h-4 w-4 shrink-0 ${
+                              active ? 'text-[var(--tone-accent)]' : 'text-[var(--tone-ink-subtle)]'
+                            }`}
+                            strokeWidth={1.8}
+                          />
+                          <div className="min-w-0">
+                            <p className="text-[13px] font-semibold text-[var(--tone-ink)]">
+                              {opt.title}
+                            </p>
+                            <p className="text-[11px] leading-snug text-[var(--tone-ink-subtle)]">
+                              {opt.subtitle}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-2 inline-flex items-center gap-1.5 text-[11.5px] text-[var(--tone-ink-subtle)]">
+                    <Lock className="h-3 w-3 shrink-0" />
+                    <span>System Admin accounts are provisioned by existing System Admins only.</span>
+                  </p>
+                </div>
+
+                {/* Common Name & Phone */}
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
@@ -291,10 +469,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                     </label>
                     <input
                       type="text"
+                      required
                       value={firstName}
                       onChange={(e) => setFirstName(e.target.value)}
                       placeholder="Wanjiku"
-                      className="h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper)]/85 px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus:border-[var(--tone-accent)] sm:text-[14px]"
+                      className={INPUT_CLASS}
                     />
                   </div>
                   <div>
@@ -303,88 +482,181 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                     </label>
                     <input
                       type="text"
+                      required
                       value={lastName}
                       onChange={(e) => setLastName(e.target.value)}
                       placeholder="Kamau"
-                      className="h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper)]/85 px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus:border-[var(--tone-accent)] sm:text-[14px]"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
-                      Phone (+254)
-                    </label>
-                    <input
-                      type="tel"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="+254712345678"
-                      className="tabular-nums h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper)]/85 px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus:border-[var(--tone-accent)] sm:text-[14px]"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
-                      Admission no.
-                    </label>
-                    <input
-                      type="text"
-                      value={admissionNo}
-                      onChange={(e) => setAdmissionNo(e.target.value)}
-                      placeholder="ADM-1088"
-                      className="font-mono-code h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper)]/85 px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus:border-[var(--tone-accent)] sm:text-[14px]"
+                      className={INPUT_CLASS}
                     />
                   </div>
                 </div>
 
                 <div>
                   <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
-                    Class invite code
+                    Phone (+254)
                   </label>
                   <input
-                    type="text"
-                    value={schoolCode}
-                    onChange={(e) => setSchoolCode(e.target.value)}
-                    placeholder="SHA-M9E"
-                    className="font-mono-code h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper)]/85 px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus:border-[var(--tone-accent)] sm:text-[14px]"
+                    type="tel"
+                    required
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+254712345678"
+                    className={`tabular-nums ${INPUT_CLASS}`}
                   />
                 </div>
 
-                <label className="flex items-start gap-2.5 text-[12.5px] text-[var(--tone-ink-muted)]">
-                  <input
-                    type="checkbox"
-                    checked={isMinor}
-                    onChange={(e) => setIsMinor(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 accent-[var(--tone-accent)]"
-                  />
-                  <span>Learner is under 18 (records parent/guardian consent under Kenya DPA 2019).</span>
-                </label>
+                {/* STUDENT FIELDS */}
+                {selectedRole === 'student' && (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                          Admission no.
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={admissionNo}
+                          onChange={(e) => setAdmissionNo(e.target.value)}
+                          placeholder="ADM-1088"
+                          className={`font-mono-code ${INPUT_CLASS}`}
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                          Class invite code
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={schoolCode}
+                          onChange={(e) => setSchoolCode(e.target.value)}
+                          placeholder="SHA-M9E"
+                          className={`font-mono-code ${INPUT_CLASS}`}
+                        />
+                      </div>
+                    </div>
 
-                {isMinor && (
-                  <div className="grid grid-cols-2 gap-3">
+                    <label className="flex items-start gap-2.5 text-[12.5px] text-[var(--tone-ink-muted)]">
+                      <input
+                        type="checkbox"
+                        checked={isMinor}
+                        onChange={(e) => setIsMinor(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 accent-[var(--tone-accent)]"
+                      />
+                      <span>
+                        Student is under 18 (captures parent/guardian consent under Kenya DPA 2019).
+                      </span>
+                    </label>
+
+                    {isMinor && (
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                            Guardian name
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={guardianName}
+                            onChange={(e) => setGuardianName(e.target.value)}
+                            placeholder="Esther Kamau"
+                            className={INPUT_CLASS}
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                            Guardian phone
+                          </label>
+                          <input
+                            type="tel"
+                            required
+                            value={guardianPhone}
+                            onChange={(e) => setGuardianPhone(e.target.value)}
+                            placeholder="+254722110099"
+                            className={`tabular-nums ${INPUT_CLASS}`}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {/* TEACHER FIELDS */}
+                {selectedRole === 'teacher' && (
+                  <div>
+                    <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                      School name or code
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={schoolCode}
+                      onChange={(e) => setSchoolCode(e.target.value)}
+                      placeholder="Starehe Horizon Academy"
+                      className={INPUT_CLASS}
+                    />
+                  </div>
+                )}
+
+                {/* SCHOOL ADMIN FIELDS */}
+                {selectedRole === 'school_admin' && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                       <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
-                        Guardian name
+                        School name
                       </label>
                       <input
                         type="text"
-                        value={guardianName}
-                        onChange={(e) => setGuardianName(e.target.value)}
-                        placeholder="Esther Kamau"
-                        className="h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper)]/85 px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus:border-[var(--tone-accent)] sm:text-[14px]"
+                        required
+                        value={schoolName}
+                        onChange={(e) => setSchoolName(e.target.value)}
+                        placeholder="Alliance High School"
+                        className={INPUT_CLASS}
                       />
                     </div>
                     <div>
                       <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
-                        Guardian phone
+                        County
                       </label>
                       <input
-                        type="tel"
-                        value={guardianPhone}
-                        onChange={(e) => setGuardianPhone(e.target.value)}
-                        placeholder="+254722110099"
-                        className="tabular-nums h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper)]/85 px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus:border-[var(--tone-accent)] sm:text-[14px]"
+                        type="text"
+                        value={county}
+                        onChange={(e) => setCounty(e.target.value)}
+                        placeholder="Kiambu"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* PARENT FIELDS */}
+                {selectedRole === 'parent' && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                        Child’s full name
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={childName}
+                        onChange={(e) => setChildName(e.target.value)}
+                        placeholder="Wanjiku Kamau"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                        Child’s admission no.
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={childAdmissionNo}
+                        onChange={(e) => setChildAdmissionNo(e.target.value)}
+                        placeholder="ADM-1042"
+                        className={`font-mono-code ${INPUT_CLASS}`}
                       />
                     </div>
                   </div>
@@ -393,21 +665,62 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             )}
           </AnimatePresence>
 
-          <div>
-            <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
-              Email address
-            </label>
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@school.ac.ke"
-              autoComplete="email"
-              className="h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper)]/85 px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus:border-[var(--tone-accent)] sm:text-[14px]"
-            />
-          </div>
+          {/* Email or Phone Identifier */}
+          {mode === 'signup' ? (
+            <div>
+              <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                Email address
+              </label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@school.ac.ke"
+                autoComplete="email"
+                className={INPUT_CLASS}
+              />
+            </div>
+          ) : (
+            <div>
+              <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                {mode === 'reset' ? 'Email address' : 'Email or phone (+254)'}
+              </label>
+              <input
+                type="text"
+                required
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder={
+                  mode === 'reset' ? 'name@school.ac.ke' : 'name@school.ac.ke or +254712345678'
+                }
+                autoComplete="username"
+                className={INPUT_CLASS}
+              />
+            </div>
+          )}
 
-          {mode !== 'reset' && (
+          {/* OTP Verification Input */}
+          {mode === 'signin' && signInMethod === 'otp' && otpSent && (
+            <div>
+              <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                6-digit verification code
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                required
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
+                placeholder="123456"
+                className={`font-mono-code text-center tracking-[0.25em] ${INPUT_CLASS}`}
+              />
+            </div>
+          )}
+
+          {/* Password Field */}
+          {(mode === 'signup' || (mode === 'signin' && signInMethod === 'password')) && (
             <div>
               <div className="mb-1 flex items-center justify-between">
                 <label className="text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
@@ -429,11 +742,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               <div className="relative">
                 <input
                   type={showPassword ? 'text' : 'password'}
+                  required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your password"
+                  placeholder={mode === 'signup' ? 'Minimum 8 characters' : 'Enter your password'}
                   autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-                  className="h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper)]/85 pl-3.5 pr-11 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus:border-[var(--tone-accent)] sm:text-[14px]"
+                  className={`${INPUT_CLASS} pr-11`}
                 />
                 <button
                   type="button"
@@ -456,7 +770,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               role="status"
               className={`rounded-[12px] border px-3.5 py-2.5 text-[13px] ${
                 banner.kind === 'error'
-                  ? 'border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)] text-[var(--tone-accent)]'
+                  ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
                   : 'border-[var(--tone-border)] bg-[var(--tone-paper-muted)] text-[var(--tone-ink)]'
               }`}
             >
@@ -471,11 +785,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           >
             {submitting
               ? 'Please wait…'
-              : mode === 'signin'
-                ? 'Sign in'
+              : mode === 'reset'
+                ? 'Send reset link'
                 : mode === 'signup'
-                  ? 'Submit enrollment'
-                  : 'Send reset link'}
+                  ? `Create ${SELF_SIGNUP_ROLE_OPTIONS.find((r) => r.role === selectedRole)?.title || ''} account`
+                  : signInMethod === 'otp'
+                    ? otpSent
+                      ? 'Verify & sign in'
+                      : 'Send one-time code'
+                    : 'Sign in'}
           </button>
 
           {mode === 'reset' && (
@@ -492,7 +810,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           )}
         </form>
 
-        {/* Quiet Role Explorer inside Auth Card */}
+        {/* Workspace Role Preview Selector */}
         <div className="mt-7 border-t border-[var(--tone-border)]/80 pt-5">
           <p className="text-center text-[12px] font-medium text-[var(--tone-ink-subtle)]">
             Explore a workspace role
@@ -504,11 +822,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 type="button"
                 onClick={() => {
                   signInAsDemo(item.role);
+                  redirectToRoleRoute(getDashboardRouteForRole(item.role));
                   onSuccess();
                 }}
                 className="rounded-[10px] border border-[var(--tone-border)] bg-[var(--tone-paper)]/75 px-2.5 py-2 text-center transition-colors hover:border-[var(--tone-accent-border)] hover:bg-[var(--tone-accent-wash)] active:scale-[0.98]"
               >
-                <span className="block text-[12.5px] font-medium text-[var(--tone-ink)] whitespace-nowrap">
+                <span className="block whitespace-nowrap text-[12.5px] font-medium text-[var(--tone-ink)]">
                   {item.label}
                 </span>
                 <span className="block truncate text-[11px] text-[var(--tone-ink-subtle)]">

@@ -1,23 +1,32 @@
 import React, { useEffect, useState } from 'react';
+import { BookOpen, FileSpreadsheet, Users } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
 import { AuditLogViewer } from '../attendance/AuditLogViewer';
 import { DeviceApprovalQueue } from '../device/DeviceApprovalQueue';
 import { formatKES } from '../../lib/verification';
+import { ROLE_SHORT_LABELS } from '../../lib/navigation/navConfig';
 
-export const AdminView: React.FC = () => {
+interface AdminViewProps {
+  onNavigateTab?: (tab: 'dashboard' | 'setup' | 'chat' | 'reports' | 'notifications') => void;
+}
+
+export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   const {
     state,
     session,
     grantExemption,
-    approveOrganization,
-    approveRefundStage,
     updateOrgSettings,
     verifyAuditChain,
   } = useEduquench();
 
-  const isSystemAdmin = session?.activeRole === 'system_admin';
   const activeOrgId = session?.activeOrgId || state.organizations[0]?.id;
   const org = state.organizations.find((o) => o.id === activeOrgId) || state.organizations[0];
+  const orgClasses = state.classes.filter((c) => c.orgId === org.id);
+  const orgMembers = state.profiles.filter((p) => p.roles.some((r) => r.orgId === org.id));
+  const orgSessions = state.sessions.filter((s) => orgClasses.some((c) => c.id === s.classId));
+  const orgPayments = state.payments.filter((p) => p.orgId === org.id);
+  const orgAttendance = state.attendance.filter((a) => orgClasses.some((c) => c.id === a.classId));
+  const orgAudit = state.auditLog.filter((a) => !a.orgId || a.orgId === org.id);
 
   const [exName, setExName] = useState('');
   const [exAdm, setExAdm] = useState('');
@@ -30,26 +39,20 @@ export const AdminView: React.FC = () => {
     setBudgetInput(String(org.smsBudgetKES));
   }, [org.id, org.smsBudgetKES]);
 
-  const totalCollected = state.payments
+  const totalCollected = orgPayments
     .filter((p) => p.status !== 'refunded')
     .reduce((sum, p) => sum + p.amountKES, 0);
-  const totalCommission = state.payments
-    .filter((p) => p.status !== 'refunded')
-    .reduce((sum, p) => sum + p.commissionKES, 0);
-  const teacherApprovedRefunds = state.payments.filter(
-    (p) => p.status === 'refund_teacher_approved'
-  );
 
-  const verifiedAll = state.attendance.filter((r) =>
+  const verifiedAll = orgAttendance.filter((r) =>
     ['verified_present', 'excused', 'overridden'].includes(r.status)
   ).length;
-  const overallRate = state.attendance.length
-    ? Math.round((verifiedAll / state.attendance.length) * 100)
+  const overallRate = orgAttendance.length
+    ? Math.round((verifiedAll / orgAttendance.length) * 100)
     : 0;
 
   const handleGrantExemption = (e: React.FormEvent) => {
     e.preventDefault();
-    grantExemption('cls-math-9e', exName, exAdm, exReason);
+    grantExemption(orgClasses[0]?.id || 'cls-math-9e', exName, exAdm, exReason);
     setExName('');
     setExAdm('');
     setExReason('');
@@ -59,13 +62,35 @@ export const AdminView: React.FC = () => {
 
   return (
     <div className="space-y-8">
-      <div>
-        <p className="text-[13px] font-medium text-[var(--tone-ink-subtle)]">
-          {isSystemAdmin ? 'System administration · All Kenyan schools' : `School administration · ${org.name}`}
-        </p>
-        <h1 className="font-greeting mt-1 text-[38px] leading-tight text-[var(--tone-ink)] sm:text-[44px]">
-          {isSystemAdmin ? 'Approvals, commissions & audit log' : 'Analytics, exemptions & budget'}
-        </h1>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="text-[13px] font-medium text-[var(--tone-ink-subtle)]">
+            School administration · {org.name} ({org.county})
+          </p>
+          <h1 className="font-greeting mt-1 text-[38px] leading-tight text-[var(--tone-ink)] sm:text-[44px]">
+            Overview, users, classes &amp; reports
+          </h1>
+        </div>
+        {onNavigateTab && (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('setup')}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-full border border-[var(--tone-border-strong)] bg-[var(--tone-paper)] px-4 text-[13px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)]"
+            >
+              <BookOpen className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
+              <span>Manage classes</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('reports')}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-full bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+            >
+              <FileSpreadsheet className="h-4 w-4" strokeWidth={1.7} />
+              <span>Open reports</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* KPI Row */}
@@ -76,7 +101,7 @@ export const AdminView: React.FC = () => {
             {overallRate}%
           </p>
           <p className="mt-1 text-[12px] text-[var(--tone-ink-muted)]">
-            Across {state.sessions.length} Term 1 sessions
+            Across {orgSessions.length} sessions
           </p>
         </div>
         <div className="tone-paper p-5">
@@ -85,110 +110,101 @@ export const AdminView: React.FC = () => {
             {formatKES(totalCollected)}
           </p>
           <p className="mt-1 text-[12px] text-[var(--tone-ink-muted)]">
-            Paybill {org.shortCode} · Daraja reconciled
+            {org.shortCodeType} {org.shortCode} · Daraja reconciled
           </p>
         </div>
         <div className="tone-paper p-5">
-          <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">Platform commission</p>
+          <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">School users</p>
           <p className="tabular-nums mt-1 text-[28px] font-semibold text-[var(--tone-accent)]">
-            {formatKES(totalCommission)}
-          </p>
-          <p className="mt-1 tabular-nums text-[12px] text-[var(--tone-ink-muted)]">
-            {org.commissionPct}% rate · School keeps remainder
-          </p>
-        </div>
-        <div className="tone-paper p-5">
-          <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">Audit chain entries</p>
-          <p className="tabular-nums mt-1 text-[28px] font-semibold text-[var(--tone-ink)]">
-            {state.auditLog.length}
+            {orgMembers.length}
           </p>
           <p className="mt-1 text-[12px] text-[var(--tone-ink-muted)]">
-            Append-only · Locked for all roles
+            Staff, students &amp; linked parents
+          </p>
+        </div>
+        <div className="tone-paper p-5">
+          <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">Active classes</p>
+          <p className="tabular-nums mt-1 text-[28px] font-semibold text-[var(--tone-ink)]">
+            {orgClasses.length}
+          </p>
+          <p className="mt-1 text-[12px] text-[var(--tone-ink-muted)]">
+            Status: <span className="capitalize font-medium">{org.status}</span>
           </p>
         </div>
       </div>
 
-      {/* System Admin: School Approval Queue + Final Refunds */}
-      {isSystemAdmin && (
-        <div className="grid gap-5 lg:grid-cols-2">
-          <section className="tone-paper overflow-hidden">
-            <div className="border-b border-[var(--tone-border)] px-5 py-4">
-              <h2 className="text-[16px] font-semibold text-[var(--tone-ink)]">
-                School approval queue
-              </h2>
-            </div>
-            <div className="divide-y divide-[var(--tone-border)]">
-              {state.organizations.map((o) => (
-                <div key={o.id} className="flex flex-wrap items-center justify-between gap-3 p-5">
-                  <div>
-                    <p className="text-[15px] font-semibold text-[var(--tone-ink)]">{o.name}</p>
-                    <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
-                      {o.county} · {o.shortCodeType} {o.shortCode} ·{' '}
-                      <span className="capitalize font-medium text-[var(--tone-ink)]">
-                        {o.status}
-                      </span>
+      {/* School Users & Classes Directory */}
+      <div className="grid gap-5 lg:grid-cols-2">
+        <section className="tone-paper overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-[var(--tone-border)] px-5 py-4">
+            <Users className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.8} />
+            <h2 className="text-[16px] font-semibold text-[var(--tone-ink)]">
+              School users ({orgMembers.length})
+            </h2>
+          </div>
+          <div className="max-h-72 divide-y divide-[var(--tone-border)] overflow-y-auto">
+            {orgMembers.map((member) => {
+              const orgRoles = member.roles
+                .filter((r) => r.orgId === org.id)
+                .map((r) => ROLE_SHORT_LABELS[r.role]);
+              return (
+                <div key={member.id} className="flex items-center justify-between gap-3 px-5 py-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-[14px] font-medium text-[var(--tone-ink)]">
+                      {member.fullName}
+                    </p>
+                    <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">
+                      {member.email}
                     </p>
                   </div>
-                  <div className="flex gap-2">
-                    {o.status !== 'approved' && (
-                      <button
-                        type="button"
-                        onClick={() => approveOrganization(o.id, 'approved')}
-                        className="h-9 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white"
+                  <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                    {orgRoles.map((label) => (
+                      <span
+                        key={label}
+                        className="rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/60 px-2.5 py-0.5 text-[11px] font-medium text-[var(--tone-ink-muted)]"
                       >
-                        Approve school
-                      </button>
-                    )}
-                    {o.status === 'approved' && o.id !== 'org-1' && (
-                      <button
-                        type="button"
-                        onClick={() => approveOrganization(o.id, 'suspended')}
-                        className="h-9 rounded-full border border-[var(--tone-border)] px-4 text-[12.5px] font-medium text-[var(--tone-ink-muted)]"
-                      >
-                        Suspend
-                      </button>
-                    )}
+                        {label}
+                      </span>
+                    ))}
                   </div>
                 </div>
-              ))}
-            </div>
-          </section>
+              );
+            })}
+          </div>
+        </section>
 
-          <section className="tone-paper overflow-hidden">
-            <div className="border-b border-[var(--tone-border)] px-5 py-4">
-              <h2 className="text-[16px] font-semibold text-[var(--tone-ink)]">
-                Final refund approvals ({teacherApprovedRefunds.length})
-              </h2>
-            </div>
-            <div className="divide-y divide-[var(--tone-border)]">
-              {teacherApprovedRefunds.length === 0 ? (
-                <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)]">
-                  No refunds awaiting final system admin sign-off.
-                </p>
-              ) : (
-                teacherApprovedRefunds.map((pay) => (
-                  <div key={pay.id} className="p-5">
-                    <p className="text-[14.5px] font-semibold text-[var(--tone-ink)]">
-                      {pay.studentName} · {formatKES(pay.amountKES)}
+        <section className="tone-paper overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-[var(--tone-border)] px-5 py-4">
+            <BookOpen className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.8} />
+            <h2 className="text-[16px] font-semibold text-[var(--tone-ink)]">
+              Classes ({orgClasses.length})
+            </h2>
+          </div>
+          <div className="max-h-72 divide-y divide-[var(--tone-border)] overflow-y-auto">
+            {orgClasses.length === 0 ? (
+              <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)]">
+                No classes registered for {org.name} yet.
+              </p>
+            ) : (
+              orgClasses.map((cls) => (
+                <div key={cls.id} className="flex items-center justify-between gap-3 px-5 py-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-[14px] font-medium text-[var(--tone-ink)]">
+                      {cls.title}
                     </p>
-                    <p className="mt-1 text-[13px] text-[var(--tone-ink-muted)]">
-                      Teacher approved · {pay.refundReason} ·{' '}
-                      <span className="font-mono-code">{pay.mpesaReceipt}</span>
+                    <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">
+                      {cls.academicLevel} · {cls.scheduleSummary}
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => approveRefundStage(pay.id, 'system_admin')}
-                      className="mt-3 h-9 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white"
-                    >
-                      Approve final refund
-                    </button>
                   </div>
-                ))
-              )}
-            </div>
-          </section>
-        </div>
-      )}
+                  <span className="font-mono-code shrink-0 rounded-full border border-[var(--tone-border)] px-2.5 py-0.5 text-[11px] text-[var(--tone-accent)]">
+                    {cls.inviteCode}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+      </div>
 
       {/* Device Change Requests Approval Queue */}
       <DeviceApprovalQueue orgId={org.id} />
@@ -322,9 +338,9 @@ export const AdminView: React.FC = () => {
         )}
       </section>
 
-      {/* Immutable Hash-Chained Audit Log Viewer */}
+      {/* Scoped Immutable Hash-Chained Audit Log Viewer */}
       <AuditLogViewer
-        entries={state.auditLog}
+        entries={orgAudit}
         onVerifyChain={verifyAuditChain}
       />
     </div>

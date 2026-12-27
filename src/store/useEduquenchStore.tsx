@@ -66,6 +66,15 @@ import {
   type InvitationCreateInput,
   type InvitationRequestInput,
 } from '../lib/schemas/invitations';
+import {
+  isKenyanPhoneIdentifier,
+  otpRequestSchema,
+  otpVerifySchema,
+  roleSignUpSchema,
+  signInCredentialsSchema,
+  type RoleSignUpInput,
+} from '../lib/schemas/auth';
+import { getDashboardRouteForRole } from '../lib/navigation/navConfig';
 import { createOverrideSchema } from '../lib/schemas/override';
 import { getEffectiveAttendanceStatus } from '../lib/attendance/effectiveStatus';
 import {
@@ -168,6 +177,13 @@ export interface DeviceBindingStatus {
   checkedAt?: string;
 }
 
+export interface AuthActionResult extends ActionResult {
+  role?: UserRole;
+  dashboardRoute?: string;
+  needsEmailConfirm?: boolean;
+  availableRoles?: UserRole[];
+}
+
 interface EduquenchContextValue {
   state: AppState;
   session: SessionUser | null;
@@ -185,8 +201,12 @@ interface EduquenchContextValue {
   refreshWorkspaceData: (table?: string) => Promise<void>;
   signInAsDemo: (role: UserRole) => void;
   signInWithEmail: (email: string, password: string) => Promise<ActionResult>;
+  signInWithIdentifier: (identifier: string, password: string) => Promise<AuthActionResult>;
+  requestSignInOtp: (identifier: string) => Promise<AuthActionResult>;
+  verifySignInOtp: (identifier: string, token: string) => Promise<AuthActionResult>;
   signInWithGoogle: () => Promise<ActionResult>;
   resetPassword: (email: string) => Promise<ActionResult>;
+  signUpWithRole: (input: RoleSignUpInput) => Promise<AuthActionResult>;
   signUpStudent: (input: {
     fullName: string;
     email: string;
@@ -622,6 +642,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           // Ignore storage restrictions
         }
       }
+      return chosen;
     },
     []
   );
@@ -1893,6 +1914,374 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
     },
     []
+  );
+
+  const signInWithIdentifier = useCallback(
+    async (identifier: string, password: string): Promise<AuthActionResult> => {
+      const parsed = signInCredentialsSchema.safeParse({ identifier, password });
+      if (!parsed.success) {
+        return {
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Check your sign-in details.',
+        };
+      }
+
+      const rawId = parsed.data.identifier.trim();
+      const isPhone = isKenyanPhoneIdentifier(rawId);
+      const normalizedPhone = isPhone ? normalizeKenyanPhone(rawId) : '';
+      const normalizedEmail = isPhone ? '' : rawId.toLowerCase();
+
+      if (supabase && isSupabaseConfigured()) {
+        const res = isPhone
+          ? await supabase.auth.signInWithPassword({
+              phone: normalizedPhone,
+              password: parsed.data.password,
+            })
+          : await supabase.auth.signInWithPassword({
+              email: normalizedEmail,
+              password: parsed.data.password,
+            });
+        if (res.error) {
+          return { ok: false, message: res.error.message };
+        }
+        if (res.data.user) {
+          const ctx = await hydrateFromSupabaseUser(res.data.user);
+          const role = ctx?.role || 'student';
+          return {
+            ok: true,
+            role,
+            dashboardRoute: getDashboardRouteForRole(role),
+            message: `Signed in as ${res.data.user.email || normalizedPhone}.`,
+          };
+        }
+      }
+
+      const matched = state.profiles.find((p) =>
+        isPhone
+          ? normalizeKenyanPhone(p.phone) === normalizedPhone
+          : p.email.toLowerCase() === normalizedEmail
+      );
+      if (matched && matched.roles.length > 0) {
+        const primary = pickPrimaryRole(matched.roles);
+        setSession({ userId: matched.id, activeRole: primary.role, activeOrgId: primary.orgId });
+        return {
+          ok: true,
+          role: primary.role,
+          dashboardRoute: getDashboardRouteForRole(primary.role),
+          availableRoles: Array.from(new Set(matched.roles.map((r) => r.role))),
+          message: `Signed in as ${matched.fullName}.`,
+        };
+      }
+
+      return {
+        ok: false,
+        message: 'No account matched that email or phone number. Use Create account or choose a workspace role below.',
+      };
+    },
+    [hydrateFromSupabaseUser, state.profiles]
+  );
+
+  const requestSignInOtp = useCallback(
+    async (identifier: string): Promise<AuthActionResult> => {
+      const parsed = otpRequestSchema.safeParse({ identifier });
+      if (!parsed.success) {
+        return {
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Enter a valid email or Kenyan phone.',
+        };
+      }
+
+      const rawId = parsed.data.identifier.trim();
+      const isPhone = isKenyanPhoneIdentifier(rawId);
+      const normalizedPhone = isPhone ? normalizeKenyanPhone(rawId) : '';
+      const normalizedEmail = isPhone ? '' : rawId.toLowerCase();
+
+      if (supabase && isSupabaseConfigured()) {
+        const { error } = isPhone
+          ? await supabase.auth.signInWithOtp({ phone: normalizedPhone })
+          : await supabase.auth.signInWithOtp({
+              email: normalizedEmail,
+              options: { emailRedirectTo: window.location.origin },
+            });
+        if (error) return { ok: false, message: error.message };
+        return {
+          ok: true,
+          message: isPhone
+            ? `One-time code sent by SMS to ${normalizedPhone}.`
+            : `One-time sign-in code sent to ${normalizedEmail}.`,
+        };
+      }
+
+      return {
+        ok: true,
+        message: `Local preview: OTP delivery requires live Supabase Auth. Enter any 6 digits to test the matched profile for ${isPhone ? normalizedPhone : normalizedEmail}.`,
+      };
+    },
+    []
+  );
+
+  const verifySignInOtp = useCallback(
+    async (identifier: string, token: string): Promise<AuthActionResult> => {
+      const parsed = otpVerifySchema.safeParse({ identifier, token });
+      if (!parsed.success) {
+        return {
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Enter the 6-digit code.',
+        };
+      }
+
+      const rawId = parsed.data.identifier.trim();
+      const isPhone = isKenyanPhoneIdentifier(rawId);
+      const normalizedPhone = isPhone ? normalizeKenyanPhone(rawId) : '';
+      const normalizedEmail = isPhone ? '' : rawId.toLowerCase();
+
+      if (supabase && isSupabaseConfigured()) {
+        const { data, error } = isPhone
+          ? await supabase.auth.verifyOtp({
+              phone: normalizedPhone,
+              token: parsed.data.token,
+              type: 'sms',
+            })
+          : await supabase.auth.verifyOtp({
+              email: normalizedEmail,
+              token: parsed.data.token,
+              type: 'email',
+            });
+        if (error) return { ok: false, message: error.message };
+        if (data.user) {
+          const ctx = await hydrateFromSupabaseUser(data.user);
+          const role = ctx?.role || 'student';
+          return {
+            ok: true,
+            role,
+            dashboardRoute: getDashboardRouteForRole(role),
+            message: 'Verification complete. Opening your workspace…',
+          };
+        }
+      }
+
+      const matched =
+        state.profiles.find((p) =>
+          isPhone
+            ? normalizeKenyanPhone(p.phone) === normalizedPhone
+            : p.email.toLowerCase() === normalizedEmail
+        ) || state.profiles.find((p) => p.id === 'usr-student-1');
+
+      if (!matched || matched.roles.length === 0) {
+        return { ok: false, message: 'No matching account found for that identifier.' };
+      }
+
+      const primary = pickPrimaryRole(matched.roles);
+      setSession({ userId: matched.id, activeRole: primary.role, activeOrgId: primary.orgId });
+      return {
+        ok: true,
+        role: primary.role,
+        dashboardRoute: getDashboardRouteForRole(primary.role),
+        availableRoles: Array.from(new Set(matched.roles.map((r) => r.role))),
+        message: `Verified as ${matched.fullName}.`,
+      };
+    },
+    [hydrateFromSupabaseUser, state.profiles]
+  );
+
+  const signUpWithRole = useCallback(
+    async (input: RoleSignUpInput): Promise<AuthActionResult> => {
+      // Defensive runtime guard against privilege escalation
+      if ((input as { role?: string }).role === 'system_admin') {
+        return {
+          ok: false,
+          message: 'System Admin accounts can only be created by an existing System Admin.',
+        };
+      }
+
+      const parsed = roleSignUpSchema.safeParse(input);
+      if (!parsed.success) {
+        return {
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Check all required fields.',
+        };
+      }
+
+      const data = parsed.data;
+      let userId = `usr-${Date.now()}`;
+      let needsEmailConfirm = false;
+      let resolvedOrgId = state.organizations[0]?.id || 'org-1';
+
+      if (supabase && isSupabaseConfigured()) {
+        const signUpRes = await supabase.auth.signUp({
+          email: data.email,
+          password: data.password,
+          options: {
+            data: {
+              full_name: data.fullName,
+              phone: data.phone,
+            },
+          },
+        });
+        if (signUpRes.error) {
+          return { ok: false, message: signUpRes.error.message };
+        }
+        if (signUpRes.data.user) {
+          userId = signUpRes.data.user.id;
+          needsEmailConfirm = !signUpRes.data.session;
+
+          if (!needsEmailConfirm) {
+            const rpcRes = await supabase.rpc('complete_role_signup', {
+              p_role: data.role,
+              p_full_name: data.fullName,
+              p_phone: data.phone,
+              p_school_name:
+                data.role === 'school_admin'
+                  ? data.schoolName
+                  : 'schoolCode' in data
+                    ? data.schoolCode || null
+                    : null,
+              p_county: data.role === 'school_admin' ? data.county || 'Nairobi' : null,
+              p_admission_no:
+                data.role === 'student'
+                  ? data.admissionNo
+                  : data.role === 'parent'
+                    ? data.childAdmissionNo
+                    : null,
+              p_is_minor: data.role === 'student' ? data.isMinor : false,
+              p_guardian_name: data.role === 'student' ? data.guardianName || null : null,
+              p_guardian_phone: data.role === 'student' ? data.guardianPhone || null : null,
+            });
+            if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+              const payload = rpcRes.data as { org_id?: string };
+              if (payload.org_id) resolvedOrgId = String(payload.org_id);
+            }
+            await hydrateFromSupabaseUser(signUpRes.data.user);
+          }
+        }
+      }
+
+      const initials = data.fullName
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((n) => n[0])
+        .slice(0, 2)
+        .join('')
+        .toUpperCase();
+
+      let linkedChildIds: string[] | undefined;
+      if (data.role === 'parent') {
+        const matchedChild = state.profiles.find(
+          (p) =>
+            p.admissionNo &&
+            p.admissionNo.toUpperCase() === data.childAdmissionNo.toUpperCase()
+        );
+        linkedChildIds = matchedChild ? [matchedChild.id] : [];
+      }
+
+      let newOrg: Organization | null = null;
+      if (data.role === 'school_admin') {
+        const newOrgId = `org-${Date.now()}`;
+        resolvedOrgId = newOrgId;
+        newOrg = {
+          id: newOrgId,
+          name: data.schoolName.trim(),
+          county: data.county?.trim() || 'Nairobi',
+          shortCode: 'PENDING',
+          shortCodeType: 'Paybill',
+          status: 'pending',
+          brandLabel: data.schoolName.trim(),
+          accentHex: '#0B3D91',
+          commissionPct: 5,
+          smsBudgetKES: 10000,
+          smsSpentKES: 0,
+          whatsappEnabled: false,
+          createdAt: new Date().toISOString(),
+        };
+      }
+
+      const profile: Profile = {
+        id: userId,
+        fullName: data.fullName,
+        email: data.email,
+        phone: data.phone,
+        admissionNo:
+          data.role === 'student'
+            ? data.admissionNo
+            : data.role === 'parent'
+              ? data.childAdmissionNo
+              : undefined,
+        guardianName: data.role === 'student' ? data.guardianName : undefined,
+        guardianPhone: data.role === 'student' ? data.guardianPhone : undefined,
+        guardianConsentAt:
+          data.role === 'student' && data.isMinor ? new Date().toISOString() : undefined,
+        isMinor: data.role === 'student' ? data.isMinor : false,
+        linkedChildIds,
+        roles: [{ orgId: resolvedOrgId, role: data.role }],
+        registeredDevice: 'Current Browser Device',
+        deviceId: `dev-${Date.now()}`,
+        avatarInitials: initials || 'EQ',
+        approved: data.role !== 'student',
+        notificationsEnabled: { push: true, email: true, sms: true, whatsapp: false },
+      };
+
+      setState((prev) => ({
+        ...prev,
+        organizations: newOrg ? [...prev.organizations, newOrg] : prev.organizations,
+        profiles: [
+          ...prev.profiles.filter((p) => p.id !== profile.id),
+          profile,
+        ],
+        reviews:
+          data.role === 'student'
+            ? [
+                {
+                  id: `rev-${Date.now()}`,
+                  orgId: resolvedOrgId,
+                  classId: prev.classes[0]?.id || 'cls-math-9e',
+                  classTitle: prev.classes[0]?.title || 'Class enrollment',
+                  studentId: userId,
+                  studentName: profile.fullName,
+                  type: 'join_request',
+                  detail: `Student sign-up using code ${data.schoolCode} · ADM ${data.admissionNo}. Awaiting teacher approval before payment.`,
+                  status: 'pending',
+                  createdAt: new Date().toISOString(),
+                },
+                ...prev.reviews,
+              ]
+            : prev.reviews,
+        auditLog: appendAudit(prev, {
+          orgId: resolvedOrgId,
+          actorName: profile.fullName,
+          actorRole: data.role,
+          action: 'account.registered',
+          target:
+            data.role === 'school_admin'
+              ? `${profile.fullName} · ${data.schoolName}`
+              : `${profile.fullName} (${data.role})`,
+          newValue: data.role === 'school_admin' ? 'school pending approval' : 'membership created',
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+
+      if (needsEmailConfirm) {
+        return {
+          ok: true,
+          role: data.role,
+          needsEmailConfirm: true,
+          message: 'Account created. Check your email to confirm your address before signing in.',
+        };
+      }
+
+      setSession({ userId, activeRole: data.role, activeOrgId: resolvedOrgId });
+      return {
+        ok: true,
+        role: data.role,
+        dashboardRoute: getDashboardRouteForRole(data.role),
+        message:
+          data.role === 'school_admin'
+            ? `${data.schoolName} has been submitted for System Admin approval.`
+            : data.role === 'student'
+              ? 'Account created. Your enrollment request is queued for teacher approval.'
+              : 'Account created. Opening your dashboard…',
+      };
+    },
+    [hydrateFromSupabaseUser, state.organizations, state.profiles]
   );
 
   const signOut = useCallback(() => {
@@ -5297,8 +5686,12 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         refreshWorkspaceData,
         signInAsDemo,
         signInWithEmail,
+        signInWithIdentifier,
+        requestSignInOtp,
+        verifySignInOtp,
         signInWithGoogle,
         resetPassword,
+        signUpWithRole,
         signUpStudent,
         signOut,
         switchRole,

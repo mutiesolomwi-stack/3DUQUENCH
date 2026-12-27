@@ -21,6 +21,7 @@ import { FloatingGlassNav, type GlassNavItem } from './FloatingGlassNav';
 import { StudentView } from './views/StudentView';
 import { TeacherView } from './views/TeacherView';
 import { AdminView } from './views/AdminView';
+import { SystemAdminView } from './views/SystemAdminView';
 import { ParentView } from './views/ParentView';
 import { ChatView } from './views/ChatView';
 import { ReportsAndCertsView } from './views/ReportsAndCertsView';
@@ -236,7 +237,10 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     if (activeRole === 'teacher' || activeRole === 'assistant') {
       return <TeacherView onOpenSetup={canAccessSetup ? () => setTab('setup') : undefined} />;
     }
-    if (activeRole === 'school_admin' || activeRole === 'system_admin') return <AdminView />;
+    if (activeRole === 'system_admin') return <SystemAdminView />;
+    if (activeRole === 'school_admin') {
+      return <AdminView onNavigateTab={(next) => setTab(next)} />;
+    }
     return <ParentView />;
   };
 

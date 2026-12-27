@@ -307,6 +307,57 @@ async function createApp() {
     return { client, user: data.user };
   }
 
+  app.get('/api/auth/me/roles', async (req, res) => {
+    try {
+      const ctx = await createAuthenticatedSupabase(req, res);
+      if (!ctx) return;
+      const { client, user } = ctx;
+
+      const { data, error } = await client
+        .from('memberships')
+        .select('org_id, role')
+        .eq('user_id', user.id);
+
+      if (error) {
+        res.status(502).json({ ok: false, message: error.message });
+        return;
+      }
+
+      const memberships = ((data as Array<{ org_id: string; role: string }>) || []).map((m) => ({
+        orgId: String(m.org_id),
+        role: String(m.role),
+      }));
+
+      const priority = [
+        'system_admin',
+        'school_admin',
+        'teacher',
+        'assistant',
+        'parent',
+        'student',
+      ];
+      const primary =
+        priority
+          .map((role) => memberships.find((m) => m.role === role))
+          .find(Boolean) || memberships[0] || null;
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        userId: user.id,
+        email: user.email ?? null,
+        memberships,
+        primaryRole: primary?.role ?? null,
+        primaryOrgId: primary?.orgId ?? null,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to verify roles.',
+      });
+    }
+  });
+
   app.get('/api/exports/student-attendance', async (req, res) => {
     try {
       const ctx = await createAuthenticatedSupabase(req, res);
