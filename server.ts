@@ -1,5 +1,6 @@
 import express from 'express';
 import crypto from 'crypto';
+import dotenv from 'dotenv';
 import { z } from 'zod';
 import { createClient } from '@supabase/supabase-js';
 import { createServer as createViteServer } from 'vite';
@@ -12,6 +13,9 @@ import {
   formatEatDateLabel,
   formatEatTimeLabel,
 } from './src/lib/reports/attendanceCsv';
+
+dotenv.config({ path: '.env.local' });
+dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -275,7 +279,9 @@ async function createApp() {
   async function createAuthenticatedSupabase(req: express.Request, res: express.Response) {
     const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
     const supabaseAnonKey =
-      process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
     if (!supabaseUrl || !supabaseAnonKey) {
       res.status(503).json({

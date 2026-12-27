@@ -2013,7 +2013,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return {
         ok: false,
         message:
-          'No local preview account matched that email or phone number. Use Create account or choose a workspace role below.',
+          'Supabase Auth is not connected in this build (missing VITE_SUPABASE_URL or VITE_SUPABASE_PUBLISHABLE_KEY), and no local preview account matched that email or phone. Configure those variables and restart/redeploy to sign in with your real Supabase account.',
       };
     },
     [hydrateFromSupabaseUser, state.profiles]
@@ -2372,10 +2372,10 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         dashboardRoute: getDashboardRouteForRole(data.role),
         message:
           data.role === 'school_admin'
-            ? `${data.schoolName} has been submitted for System Admin approval.`
+            ? `${data.schoolName} created in local preview only (connect Supabase env vars to save to your live database).`
             : data.role === 'student'
-              ? 'Account created. Your enrollment request is queued for teacher approval.'
-              : 'Account created. Opening your dashboard…',
+              ? 'Local preview account created (connect Supabase env vars to save to Supabase Auth). Your enrollment request is queued locally.'
+              : 'Local preview account created (connect Supabase env vars to save to Supabase Auth). Opening your dashboard…',
       };
     },
     [hydrateFromSupabaseUser, state.organizations, state.profiles]

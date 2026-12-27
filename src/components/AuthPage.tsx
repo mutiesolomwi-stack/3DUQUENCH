@@ -22,6 +22,7 @@ import {
   type SelfSignUpRole,
 } from '../lib/schemas/auth';
 import { getDashboardRouteForRole } from '../lib/navigation/navConfig';
+import { isSupabaseConfigured } from '../lib/supabase';
 import type { UserRole } from '../types/eduquench';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
@@ -320,6 +321,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             {subtitle}
           </p>
         </div>
+
+        {!isSupabaseConfigured() && (
+          <div
+            role="note"
+            className="mt-4 rounded-[12px] border border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)]/50 px-3.5 py-2.5 text-[12.5px] leading-snug text-[var(--tone-ink)]"
+          >
+            This build is not connected to Supabase Auth yet (<code className="font-mono-code text-[11.5px]">VITE_SUPABASE_URL</code> / <code className="font-mono-code text-[11.5px]">VITE_SUPABASE_PUBLISHABLE_KEY</code> missing). Add them to this environment and rebuild to sign in with real accounts.
+          </div>
+        )}
 
         {/* Sign In / Create Account Toggle */}
         {mode !== 'reset' && (

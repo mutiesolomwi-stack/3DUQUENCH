@@ -25,7 +25,7 @@ import { CacheFirst, NetworkFirst, NetworkOnly, StaleWhileRevalidate } from 'wor
  *    purge previous API/page caches when the new worker activates.
  */
 
-export const SW_VERSION = 'eduquench-sw-v3';
+export const SW_VERSION = 'eduquench-sw-v4';
 
 const CACHE_NAMES = {
   pages: `eduquench-pages-${SW_VERSION}`,
