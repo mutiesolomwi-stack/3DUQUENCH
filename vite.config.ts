@@ -2,21 +2,49 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
   const pkgPath = path.resolve(__dirname, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
   const appVersion = pkg.version || '1.0.0';
   const builtAt = new Date().toISOString();
   const buildId = `eduquench-v${appVersion}-${builtAt.replace(/[:.]/g, '-')}`;
 
+  // Load env from .env* files plus host process env (e.g. Vercel Supabase integration)
+  const fileEnv = loadEnv(mode, process.cwd(), '');
+  const pickPublicEnv = (...keys: string[]) => {
+    for (const key of keys) {
+      const val = process.env[key] || fileEnv[key];
+      if (val && val.trim()) return val.trim();
+    }
+    return '';
+  };
+
+  // ONLY public client-safe Supabase URL & anon/publishable key (never service_role/DB secrets)
+  const publicSupabaseUrl = pickPublicEnv(
+    'VITE_SUPABASE_URL',
+    'NEXT_PUBLIC_SUPABASE_URL',
+    'SUPABASE_URL'
+  );
+  const publicSupabaseKey = pickPublicEnv(
+    'VITE_SUPABASE_PUBLISHABLE_KEY',
+    'VITE_SUPABASE_ANON_KEY',
+    'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY',
+    'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+    'SUPABASE_PUBLISHABLE_KEY',
+    'SUPABASE_ANON_KEY'
+  );
+
   return {
+    envPrefix: ['VITE_', 'NEXT_PUBLIC_'],
     define: {
       __APP_VERSION__: JSON.stringify(appVersion),
       __BUILD_ID__: JSON.stringify(buildId),
       __BUILD_TIME__: JSON.stringify(builtAt),
+      'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(publicSupabaseUrl),
+      'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify(publicSupabaseKey),
     },
     plugins: [
       react(),
