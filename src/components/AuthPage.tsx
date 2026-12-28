@@ -22,7 +22,7 @@ import {
   type SelfSignUpRole,
 } from '../lib/schemas/auth';
 import { getDashboardRouteForRole } from '../lib/navigation/navConfig';
-import { isSupabaseConfigured } from '../lib/supabase';
+import { isSupabaseConfigured, SUPABASE_CONFIG } from '../lib/supabase';
 import type { UserRole } from '../types/eduquench';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
@@ -327,7 +327,23 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             role="note"
             className="mt-4 rounded-[12px] border border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)]/50 px-3.5 py-2.5 text-[12.5px] leading-snug text-[var(--tone-ink)]"
           >
-            This build is not connected to Supabase Auth yet (<code className="font-mono-code text-[11.5px]">VITE_SUPABASE_URL</code> / <code className="font-mono-code text-[11.5px]">VITE_SUPABASE_PUBLISHABLE_KEY</code> missing). Add them to this environment and rebuild to sign in with real accounts.
+            {(() => {
+              const missing: string[] = [];
+              if (!SUPABASE_CONFIG.url) missing.push('URL');
+              if (!SUPABASE_CONFIG.key) missing.push('key');
+              const host = typeof window !== 'undefined' ? window.location.hostname : '';
+              return (
+                <>
+                  Supabase Auth env vars missing on{' '}
+                  <code className="font-mono-code text-[11.5px]">{host || 'this build'}</code>:{' '}
+                  <strong>{missing.join(' & ') || 'URL & key'}</strong>. Push the latest code to
+                  GitHub &amp; redeploy on Vercel (or add{' '}
+                  <code className="font-mono-code text-[11.5px]">VITE_SUPABASE_URL</code> &amp;{' '}
+                  <code className="font-mono-code text-[11.5px]">VITE_SUPABASE_PUBLISHABLE_KEY</code>{' '}
+                  in this host&apos;s settings and rebuild).
+                </>
+              );
+            })()}
           </div>
         )}
 
