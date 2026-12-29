@@ -2469,34 +2469,39 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ inviteCode: cleanCode, admissionNo: cleanAdm }),
           });
-          const payload = (await resp.json().catch(() => ({}))) as {
-            ok?: boolean;
-            access_token?: string;
-            refresh_token?: string;
-            message?: string;
-            code?: string;
-          };
-          if (resp.ok && payload.ok && payload.access_token && payload.refresh_token) {
-            const setRes = await supabase.auth.setSession({
-              access_token: payload.access_token,
-              refresh_token: payload.refresh_token,
-            });
-            if (setRes.data.user) {
-              await hydrateFromSupabaseUser(setRes.data.user);
+          const isJson = (resp.headers.get('content-type') || '').includes('application/json');
+          if (!isJson && (resp.status === 404 || resp.status === 405)) {
+            // Backend route not mounted on this static host — fall through to local preview check
+          } else {
+            const payload = (await resp.json().catch(() => ({}))) as {
+              ok?: boolean;
+              access_token?: string;
+              refresh_token?: string;
+              message?: string;
+              code?: string;
+            };
+            if (resp.ok && payload.ok && payload.access_token && payload.refresh_token) {
+              const setRes = await supabase.auth.setSession({
+                access_token: payload.access_token,
+                refresh_token: payload.refresh_token,
+              });
+              if (setRes.data.user) {
+                await hydrateFromSupabaseUser(setRes.data.user);
+                return {
+                  ok: true,
+                  role: 'student',
+                  dashboardRoute: getDashboardRouteForRole('student'),
+                  message: `Signed in with code ${cleanCode}.`,
+                };
+              }
+            } else if (payload.code !== 'supabase_unconfigured') {
               return {
-                ok: true,
-                role: 'student',
-                dashboardRoute: getDashboardRouteForRole('student'),
-                message: `Signed in with code ${cleanCode}.`,
+                ok: false,
+                message:
+                  payload.message ||
+                  `Invalid invitation code or admission number (HTTP ${resp.status}). Double-check the credentials from your parent.`,
               };
             }
-          } else if (payload.code !== 'supabase_unconfigured') {
-            return {
-              ok: false,
-              message:
-                payload.message ||
-                'Invalid invitation code or admission number. Double-check the credentials from your parent.',
-            };
           }
         } catch {
           // Fall through to local preview check if backend route is unreachable
@@ -2566,77 +2571,84 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               },
               body: JSON.stringify(clean),
             });
-            const out = (await resp.json().catch(() => ({}))) as {
-              ok?: boolean;
-              code?: string;
-              message?: string;
-              student?: {
-                id: string;
-                fullName: string;
-                admissionNo: string;
-                classLevel: string;
-                orgId: string;
-                inviteCode: string;
+            const isJson = (resp.headers.get('content-type') || '').includes('application/json');
+            if (!isJson && (resp.status === 404 || resp.status === 405)) {
+              // Backend route not mounted yet on this host — fall through gracefully
+            } else {
+              const out = (await resp.json().catch(() => ({}))) as {
+                ok?: boolean;
+                code?: string;
+                message?: string;
+                student?: {
+                  id: string;
+                  fullName: string;
+                  admissionNo: string;
+                  classLevel: string;
+                  orgId: string;
+                  inviteCode: string;
+                };
+                availableClassIds?: string[];
               };
-              availableClassIds?: string[];
-            };
-            if (resp.ok && out.ok && out.student) {
-              const s = out.student;
-              const nowIso = new Date().toISOString();
-              const initials = s.fullName
-                .split(/\s+/)
-                .filter(Boolean)
-                .map((n) => n[0])
-                .slice(0, 2)
-                .join('')
-                .toUpperCase();
-              const childProfile: Profile = {
-                id: s.id,
-                fullName: s.fullName,
-                email: `${s.inviteCode.toLowerCase()}@students.eduquench.local`,
-                phone: currentUser.phone,
-                admissionNo: s.admissionNo,
-                studentInviteCode: s.inviteCode,
-                classLevel: s.classLevel,
-                createdByParentId: currentUser.id,
-                guardianName: currentUser.fullName,
-                guardianPhone: currentUser.phone,
-                guardianConsentAt: nowIso,
-                isMinor: true,
-                roles: [{ orgId: s.orgId, role: 'student' }],
-                avatarInitials: initials || 'ST',
-                approved: true,
-                notificationsEnabled: { push: true, email: true, sms: true, whatsapp: false },
-              };
-              setState((prev) => ({
-                ...prev,
-                profiles: [
-                  ...prev.profiles.filter((p) => p.id !== s.id),
-                  childProfile,
-                ].map((p) =>
-                  p.id === currentUser.id
-                    ? {
-                        ...p,
-                        linkedChildIds: Array.from(new Set([...(p.linkedChildIds || []), s.id])),
-                      }
-                    : p
-                ),
-                lastUpdatedAt: nowIso,
-              }));
-              void refreshWorkspaceData('*');
-              return {
-                ok: true,
-                student: s,
-                availableClassIds: out.availableClassIds || [],
-                mode: 'live' as const,
-                message: out.message || 'Student account created in Supabase Auth.',
-              };
-            }
-            if (out.code !== 'service_role_missing') {
-              return {
-                ok: false,
-                message: out.message || 'Unable to enroll student on server.',
-              };
+              if (resp.ok && out.ok && out.student) {
+                const s = out.student;
+                const nowIso = new Date().toISOString();
+                const initials = s.fullName
+                  .split(/\s+/)
+                  .filter(Boolean)
+                  .map((n) => n[0])
+                  .slice(0, 2)
+                  .join('')
+                  .toUpperCase();
+                const childProfile: Profile = {
+                  id: s.id,
+                  fullName: s.fullName,
+                  email: `${s.inviteCode.toLowerCase()}@students.eduquench.local`,
+                  phone: currentUser.phone,
+                  admissionNo: s.admissionNo,
+                  studentInviteCode: s.inviteCode,
+                  classLevel: s.classLevel,
+                  createdByParentId: currentUser.id,
+                  guardianName: currentUser.fullName,
+                  guardianPhone: currentUser.phone,
+                  guardianConsentAt: nowIso,
+                  isMinor: true,
+                  roles: [{ orgId: s.orgId, role: 'student' }],
+                  avatarInitials: initials || 'ST',
+                  approved: true,
+                  notificationsEnabled: { push: true, email: true, sms: true, whatsapp: false },
+                };
+                setState((prev) => ({
+                  ...prev,
+                  profiles: [
+                    ...prev.profiles.filter((p) => p.id !== s.id),
+                    childProfile,
+                  ].map((p) =>
+                    p.id === currentUser.id
+                      ? {
+                          ...p,
+                          linkedChildIds: Array.from(new Set([...(p.linkedChildIds || []), s.id])),
+                        }
+                      : p
+                  ),
+                  lastUpdatedAt: nowIso,
+                }));
+                void refreshWorkspaceData('*');
+                return {
+                  ok: true,
+                  student: s,
+                  availableClassIds: out.availableClassIds || [],
+                  mode: 'live' as const,
+                  message: out.message || 'Student account created in Supabase Auth.',
+                };
+              }
+              if (out.code !== 'service_role_missing') {
+                return {
+                  ok: false,
+                  message:
+                    out.message ||
+                    `Unable to enroll student on server (HTTP ${resp.status}). Check that the API route is deployed and database migrations have been run.`,
+                };
+              }
             }
           }
         } catch {
@@ -2817,32 +2829,41 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               },
               body: JSON.stringify(clean),
             });
-            const out = (await resp.json().catch(() => ({}))) as {
-              ok?: boolean;
-              code?: string;
-              message?: string;
-              receipt?: string;
-              totalAmountKES?: number;
-              items?: Array<{
-                classId: string;
-                receipt: string;
-                accessCode: string;
-                amountKES: number;
-              }>;
-            };
-            if (resp.ok && out.ok) {
-              void refreshWorkspaceData('*');
-              return {
-                ok: true,
-                receipt: out.receipt,
-                totalAmountKES: out.totalAmountKES,
-                unlockedCount: out.items?.length || clean.classIds.length,
-                mode: 'live' as const,
-                message: out.message || 'Payment confirmed and lessons unlocked.',
+            const isJson = (resp.headers.get('content-type') || '').includes('application/json');
+            if (!isJson && (resp.status === 404 || resp.status === 405)) {
+              // Backend route not mounted yet on this host — fall through to simulated checkout
+            } else {
+              const out = (await resp.json().catch(() => ({}))) as {
+                ok?: boolean;
+                code?: string;
+                message?: string;
+                receipt?: string;
+                totalAmountKES?: number;
+                items?: Array<{
+                  classId: string;
+                  receipt: string;
+                  accessCode: string;
+                  amountKES: number;
+                }>;
               };
-            }
-            if (out.code !== 'service_role_missing') {
-              return { ok: false, message: out.message || 'Payment failed on server.' };
+              if (resp.ok && out.ok) {
+                void refreshWorkspaceData('*');
+                return {
+                  ok: true,
+                  receipt: out.receipt,
+                  totalAmountKES: out.totalAmountKES,
+                  unlockedCount: out.items?.length || clean.classIds.length,
+                  mode: 'live' as const,
+                  message: out.message || 'Payment confirmed and lessons unlocked.',
+                };
+              }
+              if (out.code !== 'service_role_missing') {
+                return {
+                  ok: false,
+                  message:
+                    out.message || `Payment failed on server (HTTP ${resp.status}).`,
+                };
+              }
             }
           }
         } catch {

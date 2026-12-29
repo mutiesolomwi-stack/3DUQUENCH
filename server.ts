@@ -728,13 +728,14 @@ async function createApp() {
         .eq('org_id', parsed.data.orgId);
 
       const baseGrade = parsed.data.classLevel
-        .replace(/\s+(east|west|north|south)$/i, '')
+        .replace(/\s+(east|west|north|south|stream\s+\w+)$/i, '')
         .trim()
         .toLowerCase();
-      const matchingClasses = (schoolClasses || []).filter((c: Record<string, unknown>) => {
+      const matchedClasses = (schoolClasses || []).filter((c: Record<string, unknown>) => {
         const hay = `${String(c.title || '')} ${String(c.program_name || '')}`.toLowerCase();
         return hay.includes(parsed.data.classLevel.toLowerCase()) || (baseGrade && hay.includes(baseGrade));
       });
+      const matchingClasses = matchedClasses.length > 0 ? matchedClasses : schoolClasses || [];
 
       // Seed unpaid enrollment rows for matched class lessons
       for (const cls of matchingClasses) {
@@ -767,9 +768,12 @@ async function createApp() {
         message: 'Student account created. Share the invitation code username and admission number password.',
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to enroll student.';
       res.status(500).json({
         ok: false,
-        message: err instanceof Error ? err.message : 'Failed to enroll student.',
+        message: /student_invite_code|guardian_student_links|created_by_parent_id|class_level|schema cache/i.test(msg)
+          ? 'Database migration required: run supabase/migrations/20261229_parent_student_enrollment_flow.sql in your Supabase SQL Editor, then try again.'
+          : msg,
       });
     }
   });
