@@ -49,6 +49,12 @@ export interface Profile {
   guardianPhone?: string;
   guardianConsentAt?: string;
   isMinor?: boolean;
+  /** Unique auto-generated invitation code used as the student's login username */
+  studentInviteCode?: string;
+  /** Enrolled class/stream label e.g. Grade 9 East, Form 2 West */
+  classLevel?: string;
+  createdByParentId?: string;
+  schoolName?: string;
   roles: { orgId: string; role: UserRole }[];
   linkedChildIds?: string[];
   registeredDevice?: string;
@@ -252,6 +258,8 @@ export interface Enrollment {
   phone?: string;
   email?: string;
   admissionNo: string;
+  classLevel?: string;
+  enrolledByParentId?: string;
   status: 'pending' | 'approved' | 'rejected';
   requestedAt: string;
   invitationLinkId?: string;

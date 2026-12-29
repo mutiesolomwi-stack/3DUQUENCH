@@ -72,6 +72,15 @@ import {
   finalizePendingSignUpIfNeeded,
 } from '../lib/auth/authService';
 import {
+  doesClassMatchLevel,
+  enrollChildSchema,
+  generateStudentInviteCode,
+  parentCoursePaymentSchema,
+  studentCodeLoginSchema,
+  type EnrollChildInput,
+  type ParentCoursePaymentInput,
+} from '../lib/schemas/parentEnrollment';
+import {
   isEmailNotConfirmedError,
   isKenyanPhoneIdentifier,
   mapSupabaseAuthError,
@@ -215,6 +224,29 @@ interface EduquenchContextValue {
   resetPassword: (email: string) => Promise<ActionResult>;
   resendConfirmationEmail: (email: string) => Promise<ActionResult>;
   signUpWithRole: (input: RoleSignUpInput) => Promise<AuthActionResult>;
+  signInStudentByCode: (inviteCode: string, admissionNo: string) => Promise<AuthActionResult>;
+  enrollChildByParent: (input: EnrollChildInput) => Promise<
+    ActionResult & {
+      student?: {
+        id: string;
+        fullName: string;
+        admissionNo: string;
+        classLevel: string;
+        orgId: string;
+        inviteCode: string;
+      };
+      availableClassIds?: string[];
+      mode?: 'live' | 'preview';
+    }
+  >;
+  payCoursesForChild: (input: ParentCoursePaymentInput) => Promise<
+    ActionResult & {
+      receipt?: string;
+      totalAmountKES?: number;
+      unlockedCount?: number;
+      mode?: 'live' | 'preview';
+    }
+  >;
   signUpStudent: (input: {
     fullName: string;
     email: string;
@@ -2263,12 +2295,16 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       let linkedChildIds: string[] | undefined;
       if (data.role === 'parent') {
-        const matchedChild = state.profiles.find(
-          (p) =>
-            p.admissionNo &&
-            p.admissionNo.toUpperCase() === data.childAdmissionNo.toUpperCase()
-        );
-        linkedChildIds = matchedChild ? [matchedChild.id] : [];
+        if (data.childAdmissionNo) {
+          const matchedChild = state.profiles.find(
+            (p) =>
+              p.admissionNo &&
+              p.admissionNo.toUpperCase() === data.childAdmissionNo!.toUpperCase()
+          );
+          linkedChildIds = matchedChild ? [matchedChild.id] : [];
+        } else {
+          linkedChildIds = [];
+        }
       }
 
       let newOrg: Organization | null = null;
@@ -2290,6 +2326,36 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           whatsappEnabled: false,
           createdAt: new Date().toISOString(),
         };
+      } else if (data.role === 'parent') {
+        if (data.schoolOrgId) {
+          const matchById = state.organizations.find((o) => o.id === data.schoolOrgId);
+          if (matchById) resolvedOrgId = matchById.id;
+        } else if (data.schoolName?.trim()) {
+          const existingByName = state.organizations.find(
+            (o) => o.name.toLowerCase() === data.schoolName!.trim().toLowerCase()
+          );
+          if (existingByName) {
+            resolvedOrgId = existingByName.id;
+          } else {
+            const newOrgId = `org-${Date.now()}`;
+            resolvedOrgId = newOrgId;
+            newOrg = {
+              id: newOrgId,
+              name: data.schoolName.trim(),
+              county: data.county?.trim() || 'Nairobi',
+              shortCode: 'PENDING',
+              shortCodeType: 'Paybill',
+              status: 'pending',
+              brandLabel: data.schoolName.trim(),
+              accentHex: '#0B3D91',
+              commissionPct: 4.5,
+              smsBudgetKES: 6000,
+              smsSpentKES: 0,
+              whatsappEnabled: false,
+              createdAt: new Date().toISOString(),
+            };
+          }
+        }
       }
 
       const profile: Profile = {
@@ -2379,6 +2445,568 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
     },
     [hydrateFromSupabaseUser, state.organizations, state.profiles]
+  );
+
+  const signInStudentByCode = useCallback(
+    async (inviteCode: string, admissionNo: string): Promise<AuthActionResult> => {
+      const parsed = studentCodeLoginSchema.safeParse({ inviteCode, admissionNo });
+      if (!parsed.success) {
+        return {
+          ok: false,
+          message:
+            parsed.error.issues[0]?.message || 'Enter your invitation code and admission number.',
+        };
+      }
+
+      const cleanCode = parsed.data.inviteCode;
+      const cleanAdm = parsed.data.admissionNo;
+
+      // Live Supabase Auth login via backend endpoint (never exposes server pepper)
+      if (supabase && isSupabaseConfigured()) {
+        try {
+          const resp = await fetch('/api/auth/student-login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ inviteCode: cleanCode, admissionNo: cleanAdm }),
+          });
+          const payload = (await resp.json().catch(() => ({}))) as {
+            ok?: boolean;
+            access_token?: string;
+            refresh_token?: string;
+            message?: string;
+            code?: string;
+          };
+          if (resp.ok && payload.ok && payload.access_token && payload.refresh_token) {
+            const setRes = await supabase.auth.setSession({
+              access_token: payload.access_token,
+              refresh_token: payload.refresh_token,
+            });
+            if (setRes.data.user) {
+              await hydrateFromSupabaseUser(setRes.data.user);
+              return {
+                ok: true,
+                role: 'student',
+                dashboardRoute: getDashboardRouteForRole('student'),
+                message: `Signed in with code ${cleanCode}.`,
+              };
+            }
+          } else if (payload.code !== 'supabase_unconfigured') {
+            return {
+              ok: false,
+              message:
+                payload.message ||
+                'Invalid invitation code or admission number. Double-check the credentials from your parent.',
+            };
+          }
+        } catch {
+          // Fall through to local preview check if backend route is unreachable
+        }
+      }
+
+      // Local preview fallback: match studentInviteCode + admissionNo
+      const matched = state.profiles.find(
+        (p) =>
+          p.studentInviteCode?.toUpperCase() === cleanCode &&
+          p.admissionNo?.toUpperCase() === cleanAdm &&
+          p.roles.some((r) => r.role === 'student')
+      );
+
+      if (!matched) {
+        return {
+          ok: false,
+          message:
+            'No student account matched that invitation code and admission number. Check the credentials shared by your parent.',
+        };
+      }
+
+      const studentRole = matched.roles.find((r) => r.role === 'student') || matched.roles[0];
+      setSession({
+        userId: matched.id,
+        activeRole: 'student',
+        activeOrgId: studentRole.orgId,
+      });
+
+      return {
+        ok: true,
+        role: 'student',
+        dashboardRoute: getDashboardRouteForRole('student'),
+        message: `Welcome, ${matched.fullName.split(' ')[0]}!`,
+      };
+    },
+    [hydrateFromSupabaseUser, state.profiles]
+  );
+
+  const enrollChildByParent = useCallback(
+    async (input: EnrollChildInput) => {
+      if (!session || !currentUser) {
+        return { ok: false, message: 'Sign in as a parent to enroll a student.' };
+      }
+
+      const parsed = enrollChildSchema.safeParse(input);
+      if (!parsed.success) {
+        return {
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Check student enrollment details.',
+        };
+      }
+
+      const clean = parsed.data;
+
+      // Live Supabase mode via server-side Admin provisioning endpoint
+      if (isLiveAuth && supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(clean.orgId)) {
+        try {
+          const { data: sessionData } = await supabase.auth.getSession();
+          const token = sessionData.session?.access_token;
+          if (token) {
+            const resp = await fetch('/api/parent/enroll-student', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify(clean),
+            });
+            const out = (await resp.json().catch(() => ({}))) as {
+              ok?: boolean;
+              code?: string;
+              message?: string;
+              student?: {
+                id: string;
+                fullName: string;
+                admissionNo: string;
+                classLevel: string;
+                orgId: string;
+                inviteCode: string;
+              };
+              availableClassIds?: string[];
+            };
+            if (resp.ok && out.ok && out.student) {
+              const s = out.student;
+              const nowIso = new Date().toISOString();
+              const initials = s.fullName
+                .split(/\s+/)
+                .filter(Boolean)
+                .map((n) => n[0])
+                .slice(0, 2)
+                .join('')
+                .toUpperCase();
+              const childProfile: Profile = {
+                id: s.id,
+                fullName: s.fullName,
+                email: `${s.inviteCode.toLowerCase()}@students.eduquench.local`,
+                phone: currentUser.phone,
+                admissionNo: s.admissionNo,
+                studentInviteCode: s.inviteCode,
+                classLevel: s.classLevel,
+                createdByParentId: currentUser.id,
+                guardianName: currentUser.fullName,
+                guardianPhone: currentUser.phone,
+                guardianConsentAt: nowIso,
+                isMinor: true,
+                roles: [{ orgId: s.orgId, role: 'student' }],
+                avatarInitials: initials || 'ST',
+                approved: true,
+                notificationsEnabled: { push: true, email: true, sms: true, whatsapp: false },
+              };
+              setState((prev) => ({
+                ...prev,
+                profiles: [
+                  ...prev.profiles.filter((p) => p.id !== s.id),
+                  childProfile,
+                ].map((p) =>
+                  p.id === currentUser.id
+                    ? {
+                        ...p,
+                        linkedChildIds: Array.from(new Set([...(p.linkedChildIds || []), s.id])),
+                      }
+                    : p
+                ),
+                lastUpdatedAt: nowIso,
+              }));
+              void refreshWorkspaceData('*');
+              return {
+                ok: true,
+                student: s,
+                availableClassIds: out.availableClassIds || [],
+                mode: 'live' as const,
+                message: out.message || 'Student account created in Supabase Auth.',
+              };
+            }
+            if (out.code !== 'service_role_missing') {
+              return {
+                ok: false,
+                message: out.message || 'Unable to enroll student on server.',
+              };
+            }
+          }
+        } catch {
+          // Fall through to local preview mode if API is unreachable
+        }
+      }
+
+      // Local preview mode: auto-generate unique invitation code & seed unpaid class enrollments
+      const existingCodes = new Set(
+        state.profiles.map((p) => (p.studentInviteCode || '').toUpperCase()).filter(Boolean)
+      );
+      let inviteCode = generateStudentInviteCode('EQ');
+      for (let i = 0; i < 6 && existingCodes.has(inviteCode); i += 1) {
+        inviteCode = generateStudentInviteCode('EQ');
+      }
+
+      const duplicateAdm = state.profiles.some(
+        (p) =>
+          p.admissionNo?.toUpperCase() === clean.admissionNo &&
+          p.roles.some((r) => r.orgId === clean.orgId && r.role === 'student')
+      );
+      if (duplicateAdm) {
+        return {
+          ok: false,
+          message: `A student with admission number ${clean.admissionNo} is already registered at this school.`,
+        };
+      }
+
+      const studentId = `usr-stu-${Date.now()}`;
+      const nowIso = new Date().toISOString();
+      const initials = clean.fullName
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((n) => n[0])
+        .slice(0, 2)
+        .join('')
+        .toUpperCase();
+
+      const orgClasses = state.classes.filter((c) => c.orgId === clean.orgId);
+      const matchedClasses = orgClasses.filter((c) => doesClassMatchLevel(c, clean.classLevel));
+      const availableClasses = matchedClasses.length > 0 ? matchedClasses : orgClasses;
+
+      const childProfile: Profile = {
+        id: studentId,
+        fullName: clean.fullName,
+        email: `${inviteCode.toLowerCase()}@students.eduquench.local`,
+        phone: currentUser.phone,
+        admissionNo: clean.admissionNo,
+        studentInviteCode: inviteCode,
+        classLevel: clean.classLevel,
+        createdByParentId: currentUser.id,
+        guardianName: currentUser.fullName,
+        guardianPhone: currentUser.phone,
+        guardianConsentAt: nowIso,
+        isMinor: true,
+        roles: [{ orgId: clean.orgId, role: 'student' }],
+        avatarInitials: initials || 'ST',
+        approved: true,
+        notificationsEnabled: { push: true, email: true, sms: true, whatsapp: false },
+      };
+
+      const seededEnrollments: Enrollment[] = availableClasses.map((cls, idx) => ({
+        id: `enr-${Date.now()}-${idx}`,
+        orgId: clean.orgId,
+        classId: cls.id,
+        studentId,
+        studentName: clean.fullName,
+        phone: currentUser.phone,
+        email: childProfile.email,
+        admissionNo: clean.admissionNo,
+        classLevel: clean.classLevel,
+        enrolledByParentId: currentUser.id,
+        status: 'approved',
+        requestedAt: nowIso,
+        entitlementStatus: 'unpaid',
+      }));
+
+      setState((prev) => ({
+        ...prev,
+        profiles: [
+          ...prev.profiles.map((p) =>
+            p.id === currentUser.id
+              ? {
+                  ...p,
+                  linkedChildIds: Array.from(new Set([...(p.linkedChildIds || []), studentId])),
+                }
+              : p
+          ),
+          childProfile,
+        ],
+        enrollments: [...prev.enrollments, ...seededEnrollments],
+        notifications: [
+          {
+            id: `ntf-enr-${Date.now()}`,
+            orgId: clean.orgId,
+            userId: studentId,
+            title: `Welcome to ${clean.classLevel}`,
+            body: `Your parent enrolled you in ${seededEnrollments.length} lesson(s). Lessons unlock once fees are paid.`,
+            channel: 'in_app',
+            category: 'classes',
+            critical: false,
+            read: false,
+            createdAt: nowIso,
+          },
+          ...prev.notifications,
+        ],
+        auditLog: appendAudit(prev, {
+          orgId: clean.orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'student.enrolled_by_parent',
+          target: `${clean.fullName} (${clean.admissionNo}) · ${clean.classLevel}`,
+          newValue: `Invite code ${inviteCode}`,
+        }),
+        lastUpdatedAt: nowIso,
+      }));
+
+      return {
+        ok: true,
+        student: {
+          id: studentId,
+          fullName: clean.fullName,
+          admissionNo: clean.admissionNo,
+          classLevel: clean.classLevel,
+          orgId: clean.orgId,
+          inviteCode,
+        },
+        availableClassIds: availableClasses.map((c) => c.id),
+        mode: 'preview' as const,
+        message: `Enrolled ${clean.fullName}! Student username: ${inviteCode}, Password: ${clean.admissionNo}`,
+      };
+    },
+    [currentUser, isLiveAuth, refreshWorkspaceData, session, state.classes, state.profiles]
+  );
+
+  const payCoursesForChild = useCallback(
+    async (input: ParentCoursePaymentInput) => {
+      if (!session || !currentUser) {
+        return { ok: false, message: 'Sign in as a parent to pay for lessons.' };
+      }
+
+      const parsed = parentCoursePaymentSchema.safeParse(input);
+      if (!parsed.success) {
+        return {
+          ok: false,
+          message:
+            parsed.error.issues[0]?.message || 'Check your course selection and M-Pesa phone number.',
+        };
+      }
+
+      const clean = parsed.data;
+      const child = state.profiles.find((p) => p.id === clean.studentId);
+      if (!child) {
+        return { ok: false, message: 'Student profile not found.' };
+      }
+
+      const isLinked =
+        (currentUser.linkedChildIds || []).includes(child.id) ||
+        child.createdByParentId === currentUser.id;
+      if (!isLinked) {
+        return {
+          ok: false,
+          message: 'You can only pay for students linked to your parent account.',
+        };
+      }
+
+      // Live Supabase mode via server endpoint
+      if (isLiveAuth && supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(child.id)) {
+        try {
+          const { data: sessionData } = await supabase.auth.getSession();
+          const token = sessionData.session?.access_token;
+          if (token) {
+            const resp = await fetch('/api/parent/pay-courses', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify(clean),
+            });
+            const out = (await resp.json().catch(() => ({}))) as {
+              ok?: boolean;
+              code?: string;
+              message?: string;
+              receipt?: string;
+              totalAmountKES?: number;
+              items?: Array<{
+                classId: string;
+                receipt: string;
+                accessCode: string;
+                amountKES: number;
+              }>;
+            };
+            if (resp.ok && out.ok) {
+              void refreshWorkspaceData('*');
+              return {
+                ok: true,
+                receipt: out.receipt,
+                totalAmountKES: out.totalAmountKES,
+                unlockedCount: out.items?.length || clean.classIds.length,
+                mode: 'live' as const,
+                message: out.message || 'Payment confirmed and lessons unlocked.',
+              };
+            }
+            if (out.code !== 'service_role_missing') {
+              return { ok: false, message: out.message || 'Payment failed on server.' };
+            }
+          }
+        } catch {
+          // Fall through to simulated Daraja checkout
+        }
+      }
+
+      // Simulated Daraja STK Push callback delay
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+
+      const selectedClasses = state.classes.filter((c) => clean.classIds.includes(c.id));
+      if (selectedClasses.length === 0) {
+        return { ok: false, message: 'No valid lessons selected.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const baseReceipt = `UB${generateToken(8)}`;
+      const newPayments: PaymentRecord[] = [];
+      const unlockedIds = new Set<string>();
+      const accessCodeMap = new Map<
+        string,
+        { code: string; hash: string; isPartial: boolean; expiresAt?: string }
+      >();
+      let totalAmountKES = 0;
+
+      for (let i = 0; i < selectedClasses.length; i += 1) {
+        const cls = selectedClasses[i];
+        const org = state.organizations.find((o) => o.id === cls.orgId);
+        const amountKES =
+          clean.planType === 'per_session'
+            ? cls.feePerSessionKES
+            : clean.planType === 'monthly'
+              ? cls.feeMonthlyKES
+              : clean.planType === 'installment'
+                ? cls.feeInstallmentKES
+                : cls.feeFullKES;
+        const commissionPct = org?.commissionPct ?? 4.5;
+        const commissionKES = Math.round(amountKES * (commissionPct / 100));
+        const schoolShareKES = amountKES - commissionKES;
+        const isPartial = amountKES < cls.feeFullKES && clean.planType !== 'per_session';
+        const expiresAt = isPartial
+          ? new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString()
+          : undefined;
+        const receipt = selectedClasses.length === 1 ? baseReceipt : `${baseReceipt}-${i + 1}`;
+        const accessCode = `EQ-${generateToken(6)}`;
+        const tokenHash = (await sha256Hex(`${receipt}:${cls.id}`)).slice(0, 12);
+
+        totalAmountKES += amountKES;
+        unlockedIds.add(cls.id);
+        accessCodeMap.set(cls.id, { code: accessCode, hash: tokenHash, isPartial, expiresAt });
+
+        newPayments.push({
+          id: `pay-${Date.now()}-${i}`,
+          orgId: cls.orgId,
+          classId: cls.id,
+          classTitle: cls.title,
+          payerName: currentUser.fullName,
+          payerPhone: clean.phone,
+          studentId: child.id,
+          studentName: child.fullName,
+          paidForOther: true,
+          planType: clean.planType,
+          amountKES,
+          commissionKES,
+          schoolShareKES,
+          mpesaReceipt: receipt,
+          status: 'confirmed',
+          accessCode,
+          accessLink: `https://eduquench.app/join/${tokenHash}`,
+          createdAt: nowIso,
+          expiresAt,
+        });
+      }
+
+      setState((prev) => {
+        const updatedEnrollments = prev.enrollments.map((enr) => {
+          if (enr.studentId !== child.id || !unlockedIds.has(enr.classId)) return enr;
+          const info = accessCodeMap.get(enr.classId)!;
+          return {
+            ...enr,
+            status: 'approved' as const,
+            entitlementStatus: info.isPartial ? ('partial' as const) : ('paid' as const),
+            entitlementExpiresAt: info.expiresAt,
+            accessCode: info.code,
+            joinTokenHash: info.hash,
+          };
+        });
+
+        const existingSet = new Set(
+          updatedEnrollments.filter((e) => e.studentId === child.id).map((e) => e.classId)
+        );
+        const addedEnrollments: Enrollment[] = selectedClasses
+          .filter((c) => !existingSet.has(c.id))
+          .map((cls, idx) => {
+            const info = accessCodeMap.get(cls.id)!;
+            return {
+              id: `enr-pay-${Date.now()}-${idx}`,
+              orgId: cls.orgId,
+              classId: cls.id,
+              studentId: child.id,
+              studentName: child.fullName,
+              phone: currentUser.phone,
+              email: child.email,
+              admissionNo: child.admissionNo || 'ADM',
+              classLevel: child.classLevel,
+              enrolledByParentId: currentUser.id,
+              status: 'approved',
+              requestedAt: nowIso,
+              entitlementStatus: info.isPartial ? ('partial' as const) : ('paid' as const),
+              entitlementExpiresAt: info.expiresAt,
+              accessCode: info.code,
+              joinTokenHash: info.hash,
+            };
+          });
+
+        return {
+          ...prev,
+          payments: [...newPayments, ...prev.payments],
+          enrollments: [...updatedEnrollments, ...addedEnrollments],
+          notifications: [
+            {
+              id: `ntf-pay-${Date.now()}`,
+              orgId: selectedClasses[0].orgId,
+              userId: child.id,
+              title: 'Lessons unlocked!',
+              body: `${currentUser.fullName} paid M-Pesa receipt ${baseReceipt}. You now have access to ${selectedClasses.length} lesson(s).`,
+              channel: 'in_app',
+              category: 'payments',
+              critical: true,
+              read: false,
+              createdAt: nowIso,
+            },
+            ...prev.notifications,
+          ],
+          auditLog: appendAudit(prev, {
+            orgId: selectedClasses[0].orgId,
+            actorName: currentUser.fullName,
+            actorRole: session.activeRole,
+            action: 'payment.parent_courses_confirmed',
+            target: `${child.fullName} · ${selectedClasses.length} lesson(s)`,
+            newValue: `${baseReceipt} · KES ${totalAmountKES.toLocaleString()}`,
+          }),
+          lastUpdatedAt: nowIso,
+        };
+      });
+
+      return {
+        ok: true,
+        receipt: baseReceipt,
+        totalAmountKES,
+        unlockedCount: selectedClasses.length,
+        mode: 'preview' as const,
+        message: `Payment confirmed (${baseReceipt})! ${child.fullName} now has full access to ${selectedClasses.length} lesson(s).`,
+      };
+    },
+    [
+      currentUser,
+      isLiveAuth,
+      refreshWorkspaceData,
+      session,
+      state.classes,
+      state.organizations,
+      state.profiles,
+    ]
   );
 
   const signOut = useCallback(() => {
@@ -5790,6 +6418,9 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         resetPassword,
         resendConfirmationEmail,
         signUpWithRole,
+        signInStudentByCode,
+        enrollChildByParent,
+        payCoursesForChild,
         signUpStudent,
         signOut,
         switchRole,

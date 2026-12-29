@@ -56,8 +56,17 @@ begin
         using errcode = '22023';
     end if;
 
-    insert into public.organizations (name, county, status)
-    values (btrim(p_school_name), coalesce(nullif(btrim(p_county), ''), 'Nairobi'), 'pending')
+    insert into public.organizations (
+      name, county, short_code, short_code_type, status, brand_label
+    )
+    values (
+      btrim(p_school_name),
+      coalesce(nullif(btrim(p_county), ''), 'Nairobi'),
+      'PEND-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)),
+      'Paybill',
+      'pending',
+      btrim(p_school_name)
+    )
     returning id into v_org_id;
   else
     -- 1. Try matching a class invite code (e.g. SHA-M9E)
@@ -99,7 +108,11 @@ begin
     v_uid,
     v_name,
     btrim(coalesce(p_phone, '')),
-    nullif(lower(btrim(coalesce(auth.jwt() ->> 'email', ''))), ''),
+    coalesce(
+      nullif(lower(btrim(coalesce(auth.jwt() ->> 'email', ''))), ''),
+      (select nullif(lower(btrim(u.email)), '') from auth.users u where u.id = v_uid),
+      ''
+    ),
     nullif(upper(btrim(coalesce(p_admission_no, ''))), ''),
     coalesce(p_is_minor, false),
     nullif(btrim(coalesce(p_guardian_name, '')), ''),
@@ -109,7 +122,7 @@ begin
   on conflict (id) do update set
     full_name = excluded.full_name,
     phone = case when excluded.phone <> '' then excluded.phone else public.profiles.phone end,
-    email = coalesce(public.profiles.email, excluded.email),
+    email = coalesce(nullif(public.profiles.email, ''), excluded.email),
     admission_no = coalesce(excluded.admission_no, public.profiles.admission_no),
     is_minor = excluded.is_minor,
     guardian_name = coalesce(excluded.guardian_name, public.profiles.guardian_name),
@@ -136,3 +149,5 @@ revoke all on function public.complete_role_signup(
 grant execute on function public.complete_role_signup(
   text, text, text, text, text, text, boolean, text, text
 ) to authenticated;
+
+notify pgrst, 'reload schema';

@@ -81,10 +81,21 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
 
   const studentId = currentUser?.id || 'usr-student-1';
   const myEnrollments = state.enrollments.filter((e) => e.studentId === studentId);
+  const myClassIds = new Set(myEnrollments.map((e) => e.classId));
+  const myEnrolledClasses = state.classes.filter((c) => myClassIds.has(c.id));
   const myAttendance = state.attendance.filter((r) => r.studentId === studentId);
   const myPayments = state.payments.filter((p) => p.studentId === studentId);
+  const myUnreadAlerts = state.notifications.filter((n) => n.userId === studentId && !n.read);
+  const myClassMessages = state.messages.filter((m) => myClassIds.has(m.classId));
+  const mySchool =
+    state.organizations.find((o) => o.id === session?.activeOrgId) ||
+    state.organizations.find((o) =>
+      currentUser?.roles.some((r) => r.orgId === o.id && r.role === 'student')
+    );
+
+  // Strict data isolation: students ONLY see live/upcoming sessions for their own enrolled classes
   const upcomingSessions = state.sessions
-    .filter((s) => isUpcomingOrLiveSession(s))
+    .filter((s) => myClassIds.has(s.classId) && isUpcomingOrLiveSession(s))
     .sort((a, b) => {
       if (a.windowOpen !== b.windowOpen) return a.windowOpen ? -1 : 1;
       return new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime();
@@ -92,7 +103,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
   const liveSession =
     upcomingSessions.find((s) => s.windowOpen) ?? upcomingSessions[0] ?? null;
   const liveClass = liveSession
-    ? state.classes.find((c) => c.id === liveSession.classId)
+    ? myEnrolledClasses.find((c) => c.id === liveSession.classId)
     : undefined;
   const liveEnrollment = liveClass
     ? myEnrollments.find((e) => e.classId === liveClass.id)
@@ -100,7 +111,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
   const primaryAccessEnrollment =
     myEnrollments.find((e) => hasActiveClassAccess(e) && e.accessCode) ?? null;
   const primaryAccessClass = primaryAccessEnrollment
-    ? state.classes.find((c) => c.id === primaryAccessEnrollment.classId)
+    ? myEnrolledClasses.find((c) => c.id === primaryAccessEnrollment.classId)
     : undefined;
 
   const [challengeTick, setChallengeTick] = useState(0);
@@ -272,10 +283,13 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-[13px] font-medium text-[var(--tone-ink-subtle)]">
-            Starehe Horizon Academy · Term 1, 2027 · {currentUser?.admissionNo || 'ADM-1042'}
+            {mySchool?.name || 'Eduquench School'}
+            {currentUser?.classLevel ? ` · ${currentUser.classLevel}` : ''} ·{' '}
+            {currentUser?.admissionNo || 'Student'}
+            {currentUser?.studentInviteCode ? ` · ${currentUser.studentInviteCode}` : ''}
           </p>
           <h1 className="font-greeting mt-1 text-[38px] leading-tight text-[var(--tone-ink)] sm:text-[44px]">
-            Good afternoon, {currentUser?.fullName.split(' ')[0] || 'Wanjiku'}
+            Good afternoon, {currentUser?.fullName.split(' ')[0] || 'Student'}
           </h1>
         </div>
         {isStrictStudentPolicy && (
@@ -579,19 +593,35 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
         </section>
       )}
 
-      {/* Enrolled Classes & M-Pesa Payment Access */}
+      {/* Enrolled Classes & M-Pesa Payment Access (Strictly isolated to student's class) */}
       <section>
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-[19px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-            Enrolled classes &amp; access
-          </h2>
-          <span className="text-[12.5px] text-[var(--tone-ink-subtle)]">
-            Amounts in KES · Daraja verified
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[19px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
+              My class lessons &amp; payment status
+            </h2>
+            <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
+              Showing only lessons assigned to your registered class ·{' '}
+              {myUnreadAlerts.length} unread alert(s) · {myClassMessages.length} message(s)
+            </p>
+          </div>
+          <span className="tabular-nums text-[12.5px] text-[var(--tone-ink-subtle)]">
+            {myEnrolledClasses.filter((cls) => {
+              const e = myEnrollments.find((enr) => enr.classId === cls.id);
+              return e && ['paid', 'partial', 'exempt'].includes(e.entitlementStatus);
+            }).length}{' '}
+            paid of {myEnrolledClasses.length} lesson(s)
           </span>
         </div>
 
+        {myEnrolledClasses.length === 0 ? (
+          <div className="tone-paper p-6 text-center text-[13.5px] text-[var(--tone-ink-muted)]">
+            No lessons have been assigned to your class yet. Ask your parent or school admin to
+            complete course selection from their dashboard.
+          </div>
+        ) : (
         <div className="grid gap-4 md:grid-cols-2">
-          {state.classes.map((cls) => {
+          {myEnrolledClasses.map((cls) => {
             const enrollment = myEnrollments.find((e) => e.classId === cls.id);
             const isApproved = enrollment?.status === 'approved';
             const isPending = enrollment?.status === 'pending';
@@ -620,7 +650,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
 
                 <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--tone-border)] pt-4">
                   <span
-                    className={`inline-flex items-center gap-1.5 text-[13px] font-medium ${
+                    className={`inline-flex items-center gap-1.5 text-[13px] font-semibold ${
                       paid
                         ? 'text-[var(--tone-success)]'
                         : isRejected
@@ -628,7 +658,11 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                           : 'text-[var(--tone-warning)]'
                     }`}
                   >
-                    <ShieldCheck className="h-4 w-4" strokeWidth={1.7} />
+                    {paid ? (
+                      <CheckCircle2 className="h-4 w-4" strokeWidth={1.85} />
+                    ) : (
+                      <Lock className="h-4 w-4" strokeWidth={1.85} />
+                    )}
                     <span>
                       {isPending
                         ? 'Pending approval'
@@ -637,12 +671,12 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                           : !isApproved
                             ? 'Approval required'
                             : enrollment?.entitlementStatus === 'exempt'
-                              ? 'Scholarship exempt'
+                              ? 'Paid · Scholarship exempt'
                               : enrollment?.entitlementStatus === 'partial'
-                                ? 'Partial access'
+                                ? 'Paid · Partial access'
                                 : enrollment?.entitlementStatus === 'paid'
-                                  ? 'Paid & unlocked'
-                                  : 'Payment required'}
+                                  ? 'Paid · Full access'
+                                  : 'Not Paid · Locked'}
                     </span>
                   </span>
 
@@ -678,7 +712,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                           ? 'Payment unlocks after approval'
                           : isRejected
                             ? 'Contact your teacher'
-                            : 'Join via class invite link'}
+                            : 'Ask your parent to unlock'}
                       </span>
                     )}
                   </div>
@@ -687,6 +721,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
             );
           })}
         </div>
+        )}
       </section>
 
       {/* Pasted SMS Receipt Lookup & Connection-Issue Claim */}

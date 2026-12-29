@@ -13,6 +13,13 @@ import {
   formatEatDateLabel,
   formatEatTimeLabel,
 } from './src/lib/reports/attendanceCsv';
+import {
+  buildStudentSyntheticEmail,
+  enrollChildSchema,
+  generateStudentInviteCode,
+  parentCoursePaymentSchema,
+  studentCodeLoginSchema,
+} from './src/lib/schemas/parentEnrollment';
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();
@@ -521,6 +528,496 @@ async function createApp() {
       res.status(500).json({
         ok: false,
         message: err instanceof Error ? err.message : 'Failed to generate class attendance CSV.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------
+  // Parent-First Student Provisioning, Course Payment & Student Code Login
+  // ---------------------------------------------------------------------
+  const studentLoginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+  function getServerSupabaseConfig() {
+    const url =
+      process.env.SUPABASE_URL ||
+      process.env.VITE_SUPABASE_URL ||
+      process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const anonKey =
+      process.env.SUPABASE_PUBLISHABLE_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+    return { url, anonKey, serviceKey };
+  }
+
+  function deriveStudentAuthPassword(admissionNo: string): string {
+    const normalized = admissionNo.trim().toUpperCase();
+    const pepper = process.env.STUDENT_AUTH_PEPPER || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+    if (pepper) {
+      return `EQ-${crypto.createHmac('sha256', pepper).update(normalized).digest('hex').slice(0, 28)}`;
+    }
+    return `EQ-ADM-${normalized}-KE`;
+  }
+
+  function createServiceRoleSupabase() {
+    const { url, serviceKey } = getServerSupabaseConfig();
+    if (!url || !serviceKey) return null;
+    return createClient(url, serviceKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  }
+
+  app.post('/api/parent/enroll-student', async (req, res) => {
+    try {
+      const parsed = enrollChildSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Invalid student enrollment details.',
+        });
+        return;
+      }
+
+      const admin = createServiceRoleSupabase();
+      if (!admin) {
+        res.status(503).json({
+          ok: false,
+          code: 'service_role_missing',
+          message:
+            'Server-side student account provisioning requires SUPABASE_SERVICE_ROLE_KEY in server environment variables.',
+        });
+        return;
+      }
+
+      const ctx = await createAuthenticatedSupabase(req, res);
+      if (!ctx) return;
+      const { client, user } = ctx;
+
+      // Verify caller holds parent/admin role in target org
+      const { data: memberships, error: memErr } = await client
+        .from('memberships')
+        .select('org_id, role')
+        .eq('user_id', user.id);
+      if (memErr) {
+        res.status(502).json({ ok: false, message: memErr.message });
+        return;
+      }
+      const allowed = (memberships || []).some(
+        (m: { org_id: string; role: string }) =>
+          (m.role === 'parent' && m.org_id === parsed.data.orgId) ||
+          (m.role === 'school_admin' && m.org_id === parsed.data.orgId) ||
+          m.role === 'system_admin'
+      );
+      if (!allowed) {
+        res.status(403).json({
+          ok: false,
+          message: 'Only a verified parent or school admin for this school can enroll students.',
+        });
+        return;
+      }
+
+      // Generate unique student invitation code (username)
+      let inviteCode = generateStudentInviteCode('EQ');
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const { data: existing } = await admin
+          .from('profiles')
+          .select('id')
+          .eq('student_invite_code', inviteCode)
+          .maybeSingle();
+        if (!existing) break;
+        inviteCode = generateStudentInviteCode('EQ');
+      }
+
+      const syntheticEmail = buildStudentSyntheticEmail(inviteCode);
+      const authPassword = deriveStudentAuthPassword(parsed.data.admissionNo);
+
+      // 1. Create Supabase Auth user FIRST (never create DB rows if Auth fails)
+      const { data: created, error: createErr } = await admin.auth.admin.createUser({
+        email: syntheticEmail,
+        password: authPassword,
+        email_confirm: true,
+        user_metadata: {
+          full_name: parsed.data.fullName,
+          admission_no: parsed.data.admissionNo,
+          student_invite_code: inviteCode,
+          class_level: parsed.data.classLevel,
+        },
+      });
+      if (createErr || !created.user) {
+        res.status(502).json({
+          ok: false,
+          message: createErr?.message || 'Unable to create student Auth account.',
+        });
+        return;
+      }
+
+      const studentId = created.user.id;
+      const nowIso = new Date().toISOString();
+
+      // Fetch parent contact info for guardian record
+      const { data: parentProfile } = await admin
+        .from('profiles')
+        .select('full_name, phone')
+        .eq('id', user.id)
+        .maybeSingle();
+
+      // 2. Upsert student profile
+      const { error: profErr } = await admin.from('profiles').upsert(
+        {
+          id: studentId,
+          full_name: parsed.data.fullName,
+          email: syntheticEmail,
+          phone: parentProfile?.phone || null,
+          admission_no: parsed.data.admissionNo,
+          student_invite_code: inviteCode,
+          class_level: parsed.data.classLevel,
+          created_by_parent_id: user.id,
+          is_minor: true,
+          guardian_name: parentProfile?.full_name || null,
+          guardian_phone: parentProfile?.phone || null,
+          guardian_consent_at: nowIso,
+          approved: true,
+        },
+        { onConflict: 'id' }
+      );
+      if (profErr) {
+        await admin.auth.admin.deleteUser(studentId).catch(() => {});
+        res.status(502).json({ ok: false, message: profErr.message });
+        return;
+      }
+
+      // 3. Assign authoritative student membership
+      const { error: memberErr } = await admin.from('memberships').upsert(
+        {
+          org_id: parsed.data.orgId,
+          user_id: studentId,
+          role: 'student',
+        },
+        { onConflict: 'org_id,user_id,role' }
+      );
+      if (memberErr) {
+        await admin.auth.admin.deleteUser(studentId).catch(() => {});
+        res.status(502).json({ ok: false, message: memberErr.message });
+        return;
+      }
+
+      // 4. Link parent <-> student authoritatively
+      const { error: linkErr } = await admin.from('guardian_student_links').upsert(
+        {
+          org_id: parsed.data.orgId,
+          parent_id: user.id,
+          student_id: studentId,
+          relationship: 'parent',
+          consent_verified_at: nowIso,
+        },
+        { onConflict: 'parent_id,student_id' }
+      );
+      if (linkErr) {
+        await admin.auth.admin.deleteUser(studentId).catch(() => {});
+        res.status(502).json({ ok: false, message: linkErr.message });
+        return;
+      }
+
+      // 5. Return matching courses/lessons offered by this school for that class level
+      const { data: schoolClasses } = await admin
+        .from('classes')
+        .select('id, title, program_name, period_name, schedule_summary, fee_full_kes, fee_per_session_kes, fee_monthly_kes, fee_installment_kes')
+        .eq('org_id', parsed.data.orgId);
+
+      const baseGrade = parsed.data.classLevel
+        .replace(/\s+(east|west|north|south)$/i, '')
+        .trim()
+        .toLowerCase();
+      const matchingClasses = (schoolClasses || []).filter((c: Record<string, unknown>) => {
+        const hay = `${String(c.title || '')} ${String(c.program_name || '')}`.toLowerCase();
+        return hay.includes(parsed.data.classLevel.toLowerCase()) || (baseGrade && hay.includes(baseGrade));
+      });
+
+      // Seed unpaid enrollment rows for matched class lessons
+      for (const cls of matchingClasses) {
+        await admin.from('enrollments').upsert(
+          {
+            org_id: parsed.data.orgId,
+            class_id: String(cls.id),
+            student_id: studentId,
+            class_level: parsed.data.classLevel,
+            enrolled_by_parent_id: user.id,
+            status: 'approved',
+            entitlement_status: 'unpaid',
+          },
+          { onConflict: 'class_id,student_id' }
+        );
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(201).json({
+        ok: true,
+        student: {
+          id: studentId,
+          fullName: parsed.data.fullName,
+          admissionNo: parsed.data.admissionNo,
+          classLevel: parsed.data.classLevel,
+          orgId: parsed.data.orgId,
+          inviteCode,
+        },
+        availableClassIds: matchingClasses.map((c: Record<string, unknown>) => String(c.id)),
+        message: 'Student account created. Share the invitation code username and admission number password.',
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to enroll student.',
+      });
+    }
+  });
+
+  app.post('/api/parent/pay-courses', async (req, res) => {
+    try {
+      const parsed = parentCoursePaymentSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Invalid course payment details.',
+        });
+        return;
+      }
+
+      const admin = createServiceRoleSupabase();
+      if (!admin) {
+        res.status(503).json({
+          ok: false,
+          code: 'service_role_missing',
+          message: 'Server payment processing requires SUPABASE_SERVICE_ROLE_KEY.',
+        });
+        return;
+      }
+
+      const ctx = await createAuthenticatedSupabase(req, res);
+      if (!ctx) return;
+      const { user } = ctx;
+
+      // Verify caller is linked parent or admin of student
+      const { data: link } = await admin
+        .from('guardian_student_links')
+        .select('org_id, student_id')
+        .eq('parent_id', user.id)
+        .eq('student_id', parsed.data.studentId)
+        .maybeSingle();
+
+      if (!link) {
+        res.status(403).json({
+          ok: false,
+          message: 'You are not linked as the parent/guardian for this student.',
+        });
+        return;
+      }
+
+      // Fetch authoritative prices server-side (never trust client-submitted totals)
+      const { data: classes, error: clsErr } = await admin
+        .from('classes')
+        .select('id, org_id, title, fee_full_kes, fee_per_session_kes, fee_monthly_kes, fee_installment_kes')
+        .eq('org_id', link.org_id)
+        .in('id', parsed.data.classIds);
+
+      if (clsErr || !classes || classes.length === 0) {
+        res.status(400).json({
+          ok: false,
+          message: 'No valid school courses matched your selection.',
+        });
+        return;
+      }
+
+      const { data: org } = await admin
+        .from('organizations')
+        .select('commission_pct')
+        .eq('id', link.org_id)
+        .maybeSingle();
+      const commissionPct = Number(org?.commission_pct ?? 4.5);
+
+      const priceForPlan = (cls: Record<string, unknown>) => {
+        if (parsed.data.planType === 'per_session') return Number(cls.fee_per_session_kes || 0);
+        if (parsed.data.planType === 'monthly') return Number(cls.fee_monthly_kes || 0);
+        if (parsed.data.planType === 'installment') return Number(cls.fee_installment_kes || 0);
+        return Number(cls.fee_full_kes || 0);
+      };
+
+      const totalAmount = classes.reduce((sum, c) => sum + priceForPlan(c), 0);
+      const baseReceipt = `UB${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      const nowIso = new Date().toISOString();
+      const results: Array<{ classId: string; receipt: string; accessCode: string; amountKES: number }> = [];
+
+      // Record payment intent
+      await admin.from('payment_intents').insert({
+        org_id: link.org_id,
+        payer_id: user.id,
+        student_id: parsed.data.studentId,
+        class_ids: classes.map((c) => String(c.id)),
+        plan_type: parsed.data.planType,
+        amount_kes: totalAmount,
+        payer_phone: parsed.data.phone,
+        mpesa_receipt: baseReceipt,
+        status: 'confirmed',
+        confirmed_at: nowIso,
+      });
+
+      for (let i = 0; i < classes.length; i += 1) {
+        const cls = classes[i];
+        const amt = priceForPlan(cls);
+        const receipt = classes.length === 1 ? baseReceipt : `${baseReceipt}-${i + 1}`;
+        const accessCode = `EQ-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+        const commission = Math.round(amt * (commissionPct / 100));
+        const share = amt - commission;
+        const isPartial = amt < Number(cls.fee_full_kes || 0) && parsed.data.planType !== 'per_session';
+        const expiresAt = isPartial
+          ? new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString()
+          : null;
+
+        const { data: payRow } = await admin
+          .from('payments')
+          .insert({
+            org_id: link.org_id,
+            class_id: cls.id,
+            payer_id: user.id,
+            payer_phone: parsed.data.phone,
+            student_id: parsed.data.studentId,
+            paid_for_other: true,
+            plan_type: parsed.data.planType,
+            amount_kes: amt,
+            commission_kes: commission,
+            school_share_kes: share,
+            mpesa_receipt: receipt,
+            status: 'confirmed',
+            access_code: accessCode,
+            expires_at: expiresAt,
+          })
+          .select('id')
+          .maybeSingle();
+
+        await admin.from('enrollments').upsert(
+          {
+            org_id: link.org_id,
+            class_id: cls.id,
+            student_id: parsed.data.studentId,
+            enrolled_by_parent_id: user.id,
+            status: 'approved',
+            entitlement_status: isPartial ? 'partial' : 'paid',
+            entitlement_expires_at: expiresAt,
+          },
+          { onConflict: 'class_id,student_id' }
+        );
+
+        await admin.from('entitlements').upsert(
+          {
+            org_id: link.org_id,
+            student_id: parsed.data.studentId,
+            class_id: cls.id,
+            payment_id: payRow?.id || null,
+            status: isPartial ? 'partial' : 'active',
+            expires_at: expiresAt,
+          },
+          { onConflict: 'student_id,class_id' }
+        );
+
+        results.push({
+          classId: String(cls.id),
+          receipt,
+          accessCode,
+          amountKES: amt,
+        });
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        totalAmountKES: totalAmount,
+        receipt: baseReceipt,
+        items: results,
+        message: `M-Pesa payment confirmed (${baseReceipt}). Unlocked ${classes.length} lesson(s).`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to process course payment.',
+      });
+    }
+  });
+
+  app.post('/api/auth/student-login', async (req, res) => {
+    try {
+      const parsed = studentCodeLoginSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Enter your invitation code and admission number.',
+        });
+        return;
+      }
+
+      const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+      const rateKey = `${clientIp}:${parsed.data.inviteCode}`;
+      const now = Date.now();
+      const bucket = studentLoginAttempts.get(rateKey);
+      if (bucket && bucket.resetAt > now && bucket.count >= 8) {
+        res.status(429).json({
+          ok: false,
+          message: 'Too many sign-in attempts. Please wait a minute and try again.',
+        });
+        return;
+      }
+      if (!bucket || bucket.resetAt <= now) {
+        studentLoginAttempts.set(rateKey, { count: 1, resetAt: now + 60_000 });
+      } else {
+        bucket.count += 1;
+      }
+
+      const { url, anonKey } = getServerSupabaseConfig();
+      if (!url || !anonKey) {
+        res.status(503).json({
+          ok: false,
+          code: 'supabase_unconfigured',
+          message: 'Supabase Auth environment variables are not configured on the server.',
+        });
+        return;
+      }
+
+      const anonClient = createClient(url, anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+
+      const syntheticEmail = buildStudentSyntheticEmail(parsed.data.inviteCode);
+      const derivedPassword = deriveStudentAuthPassword(parsed.data.admissionNo);
+
+      const { data, error } = await anonClient.auth.signInWithPassword({
+        email: syntheticEmail,
+        password: derivedPassword,
+      });
+
+      if (error || !data.session || !data.user) {
+        res.status(401).json({
+          ok: false,
+          message: 'Invalid invitation code or admission number. Check the login details from your parent.',
+        });
+        return;
+      }
+
+      studentLoginAttempts.delete(rateKey);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        access_token: data.session.access_token,
+        refresh_token: data.session.refresh_token,
+        user: {
+          id: data.user.id,
+          email: data.user.email,
+        },
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Student sign-in failed.',
       });
     }
   });

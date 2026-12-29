@@ -93,21 +93,37 @@ const schoolAdminSignUpSchema = z.object({
   county: z.string().trim().min(2, 'Enter the county (e.g. Nairobi).').max(60).optional(),
 });
 
-const parentSignUpSchema = z.object({
-  role: z.literal('parent'),
-  fullName: fullNameSchema,
-  phone: kenyanPhoneSchema,
-  email: emailSchema,
-  password: passwordSchema,
-  childName: z.string().trim().min(2, "Enter your child's full name.").max(100),
-  childAdmissionNo: z
-    .string()
-    .trim()
-    .min(2, "Enter your child's admission number.")
-    .max(40)
-    .transform((v) => v.toUpperCase()),
-  schoolCode: z.string().trim().max(60).optional(),
-});
+const parentSignUpSchema = z
+  .object({
+    role: z.literal('parent'),
+    fullName: fullNameSchema,
+    phone: kenyanPhoneSchema,
+    email: emailSchema,
+    password: passwordSchema,
+    schoolOrgId: z.string().trim().max(120).optional(),
+    schoolName: z.string().trim().max(120).optional(),
+    county: z.string().trim().max(60).optional(),
+    schoolCode: z.string().trim().max(60).optional(),
+    childName: z.string().trim().max(100).optional(),
+    childAdmissionNo: z
+      .string()
+      .trim()
+      .max(40)
+      .transform((v) => (v ? v.toUpperCase() : undefined))
+      .optional(),
+  })
+  .superRefine((val, ctx) => {
+    const hasOrgId = Boolean(val.schoolOrgId && val.schoolOrgId.trim().length > 0);
+    const hasManualName = Boolean(val.schoolName && val.schoolName.trim().length >= 2);
+    const hasSchoolCode = Boolean(val.schoolCode && val.schoolCode.trim().length >= 2);
+    if (!hasOrgId && !hasManualName && !hasSchoolCode) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['schoolName'],
+        message: 'Select a registered school or enter your school name.',
+      });
+    }
+  });
 
 export const roleSignUpSchema = z.discriminatedUnion('role', [
   studentSignUpSchema,
@@ -184,6 +200,7 @@ export const pendingSignUpSchema = z.object({
   role: z.enum(['student', 'teacher', 'school_admin', 'parent']),
   full_name: z.string().trim().min(2).max(100),
   phone: z.string().trim().min(6).max(30),
+  school_org_id: z.string().trim().max(120).nullable().optional(),
   school_name: z.string().trim().max(120).nullable().optional(),
   county: z.string().trim().max(60).nullable().optional(),
   admission_no: z.string().trim().max(40).nullable().optional(),

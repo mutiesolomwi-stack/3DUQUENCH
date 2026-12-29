@@ -26,23 +26,54 @@ export function buildPendingSignUpPayload(data: RoleSignUpInput): PendingSignUpP
     role: data.role,
     full_name: data.fullName,
     phone: data.phone,
+    school_org_id: data.role === 'parent' ? data.schoolOrgId || null : null,
     school_name:
       data.role === 'school_admin'
         ? data.schoolName
-        : 'schoolCode' in data
-          ? data.schoolCode || null
-          : null,
-    county: data.role === 'school_admin' ? data.county || 'Nairobi' : null,
+        : data.role === 'parent'
+          ? data.schoolName || data.schoolCode || null
+          : 'schoolCode' in data
+            ? data.schoolCode || null
+            : null,
+    county:
+      data.role === 'school_admin' || data.role === 'parent'
+        ? data.county || 'Nairobi'
+        : null,
     admission_no:
       data.role === 'student'
         ? data.admissionNo
         : data.role === 'parent'
-          ? data.childAdmissionNo
+          ? data.childAdmissionNo || null
           : null,
     is_minor: data.role === 'student' ? data.isMinor : false,
     guardian_name: data.role === 'student' ? data.guardianName || null : null,
     guardian_phone: data.role === 'student' ? data.guardianPhone || null : null,
   };
+}
+
+export interface RegisteredSchoolOption {
+  id: string;
+  name: string;
+  county: string;
+  status: string;
+}
+
+export async function listRegisteredSchools(): Promise<RegisteredSchoolOption[]> {
+  if (!supabase || !isSupabaseConfigured()) return [];
+  try {
+    const { data, error } = await supabase.rpc('list_registered_schools');
+    if (!error && Array.isArray(data)) {
+      return data.map((row: { id: string; name: string; county?: string; status?: string }) => ({
+        id: String(row.id),
+        name: String(row.name),
+        county: String(row.county || 'Nairobi'),
+        status: String(row.status || 'approved'),
+      }));
+    }
+  } catch {
+    // RPC may not be deployed yet — fall back to local organizations
+  }
+  return [];
 }
 
 export interface OnboardingResult {
@@ -74,6 +105,36 @@ export async function completeRoleOnboarding(
   }
 
   const clean = parsed.data;
+
+  // Parent sign-up supports picking an existing registered school UUID OR typing a manual school name
+  if (clean.role === 'parent') {
+    const parentRpc = await supabase.rpc('complete_parent_signup', {
+      p_full_name: clean.full_name,
+      p_phone: clean.phone,
+      p_org_id:
+        clean.school_org_id && /^[0-9a-f-]{36}$/i.test(clean.school_org_id)
+          ? clean.school_org_id
+          : null,
+      p_manual_school_name: clean.school_name ?? null,
+      p_county: clean.county ?? 'Nairobi',
+    });
+
+    if (!parentRpc.error && parentRpc.data && typeof parentRpc.data === 'object') {
+      const out = parentRpc.data as { ok?: boolean; org_id?: string; role?: UserRole };
+      return {
+        ok: true,
+        orgId: out.org_id ? String(out.org_id) : undefined,
+        role: out.role || 'parent',
+      };
+    }
+
+    const pMsg = (parentRpc.error?.message || '').toLowerCase();
+    const pMissing = pMsg.includes('could not find the function') || pMsg.includes('does not exist');
+    if (!pMissing) {
+      return { ok: false, error: parentRpc.error?.message || 'Unable to finish parent setup.' };
+    }
+    // Otherwise fall through to `complete_role_signup` for backward compatibility
+  }
 
   // Preferred atomic path: security-definer RPC that checks auth.uid(),
   // blocks `system_admin`, resolves/creates org, upserts profile, inserts membership.

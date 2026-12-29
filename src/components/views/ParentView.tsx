@@ -1,132 +1,860 @@
-import React from 'react';
-import { ShieldCheck } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  KeyRound,
+  Lock,
+  Plus,
+  Receipt,
+  ShieldCheck,
+  UserPlus,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
 import { StatusBadge } from '../StatusBadge';
 import { formatDateShort, formatEAT, formatKES } from '../../lib/verification';
+import {
+  doesClassMatchLevel,
+  KENYAN_CLASS_LEVELS,
+} from '../../lib/schemas/parentEnrollment';
+import { iosSpringSheet, playSoftChime } from '../../lib/motion';
+import type { FeePlanType, Profile } from '../../types/eduquench';
+
+type WizardStep = 'enroll' | 'courses' | 'done';
 
 export const ParentView: React.FC = () => {
-  const { state, currentUser } = useEduquench();
+  const {
+    state,
+    session,
+    currentUser,
+    enrollChildByParent,
+    payCoursesForChild,
+  } = useEduquench();
 
-  const childIds =
-    currentUser?.linkedChildIds && currentUser.linkedChildIds.length > 0
-      ? currentUser.linkedChildIds
-      : ['usr-student-1'];
+  const activeOrgId = session?.activeOrgId || state.organizations[0]?.id || 'org-1';
+  const activeOrg = state.organizations.find((o) => o.id === activeOrgId) || state.organizations[0];
 
-  const linkedChildren = state.profiles.filter((p) => childIds.includes(p.id));
+  const linkedChildren = useMemo(() => {
+    const ids = new Set(currentUser?.linkedChildIds || []);
+    return state.profiles.filter(
+      (p) =>
+        p.roles.some((r) => r.role === 'student') &&
+        (ids.has(p.id) || p.createdByParentId === currentUser?.id)
+    );
+  }, [currentUser, state.profiles]);
+
+  // Modal state for Enroll Student + Course Selection + Payment
+  const [modalOpen, setModalOpen] = useState(false);
+  const [wizardStep, setWizardStep] = useState<WizardStep>('enroll');
+
+  // Step 1: Enroll form
+  const [childFullName, setChildFullName] = useState('');
+  const [childAdmNo, setChildAdmNo] = useState('');
+  const [childClassLevel, setChildClassLevel] = useState<string>('Grade 9 East');
+  const [enrollBusy, setEnrollBusy] = useState(false);
+  const [enrollError, setEnrollError] = useState<string | null>(null);
+
+  // Step 2: Created / selected student + course selection + M-Pesa payment
+  const [activeChild, setActiveChild] = useState<{
+    id: string;
+    fullName: string;
+    admissionNo: string;
+    classLevel: string;
+    orgId: string;
+    inviteCode?: string;
+  } | null>(null);
+  const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
+  const [planType, setPlanType] = useState<FeePlanType>('full_course');
+  const [mpesaPhone, setMpesaPhone] = useState(currentUser?.phone || '+254712345678');
+  const [payBusy, setPayBusy] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
+  const [payConfirmation, setPayConfirmation] = useState<{
+    receipt: string;
+    totalKES: number;
+    count: number;
+    message: string;
+  } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const openEnrollModal = () => {
+    setWizardStep('enroll');
+    setChildFullName('');
+    setChildAdmNo('');
+    setChildClassLevel('Grade 9 East');
+    setEnrollError(null);
+    setPayError(null);
+    setPayConfirmation(null);
+    setActiveChild(null);
+    setSelectedClassIds([]);
+    setModalOpen(true);
+  };
+
+  const openPayModalForChild = (child: Profile) => {
+    const childOrgId =
+      child.roles.find((r) => r.role === 'student')?.orgId || activeOrgId;
+    const childLevel = child.classLevel || 'Grade 9 East';
+    const orgClasses = state.classes.filter((c) => c.orgId === childOrgId);
+    const matched = orgClasses.filter((c) => doesClassMatchLevel(c, childLevel));
+    const list = matched.length > 0 ? matched : orgClasses;
+    const unpaidIds = list
+      .filter((cls) => {
+        const enr = state.enrollments.find(
+          (e) => e.studentId === child.id && e.classId === cls.id
+        );
+        return !enr || !['paid', 'exempt'].includes(enr.entitlementStatus);
+      })
+      .map((c) => c.id);
+
+    setActiveChild({
+      id: child.id,
+      fullName: child.fullName,
+      admissionNo: child.admissionNo || '',
+      classLevel: childLevel,
+      orgId: childOrgId,
+      inviteCode: child.studentInviteCode,
+    });
+    setSelectedClassIds(unpaidIds);
+    setPlanType('full_course');
+    setMpesaPhone(currentUser?.phone || '+254712345678');
+    setPayError(null);
+    setPayConfirmation(null);
+    setWizardStep('courses');
+    setModalOpen(true);
+  };
+
+  const handleCopy = (label: string, text: string) => {
+    void navigator.clipboard?.writeText(text);
+    setCopiedKey(label);
+    window.setTimeout(() => setCopiedKey(null), 1800);
+  };
+
+  const handleEnrollSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEnrollError(null);
+    setEnrollBusy(true);
+    try {
+      const res = await enrollChildByParent({
+        fullName: childFullName,
+        admissionNo: childAdmNo,
+        classLevel: childClassLevel,
+        orgId: activeOrgId,
+      });
+      if (!res.ok || !res.student) {
+        setEnrollError(res.message);
+        return;
+      }
+      playSoftChime(true);
+      setActiveChild(res.student);
+      setSelectedClassIds(res.availableClassIds || []);
+      setWizardStep('courses');
+    } finally {
+      setEnrollBusy(false);
+    }
+  };
+
+  const availableCoursesForWizard = useMemo(() => {
+    if (!activeChild) return [];
+    const orgClasses = state.classes.filter((c) => c.orgId === activeChild.orgId);
+    const matched = orgClasses.filter((c) =>
+      doesClassMatchLevel(c, activeChild.classLevel)
+    );
+    return matched.length > 0 ? matched : orgClasses;
+  }, [activeChild, state.classes]);
+
+  const priceForCourse = (cls: (typeof state.classes)[number]) => {
+    if (planType === 'per_session') return cls.feePerSessionKES;
+    if (planType === 'monthly') return cls.feeMonthlyKES;
+    if (planType === 'installment') return cls.feeInstallmentKES;
+    return cls.feeFullKES;
+  };
+
+  const totalSelectedKES = useMemo(
+    () =>
+      availableCoursesForWizard
+        .filter((c) => selectedClassIds.includes(c.id))
+        .reduce((sum, c) => sum + priceForCourse(c), 0),
+    [availableCoursesForWizard, selectedClassIds, planType]
+  );
+
+  const toggleCourseSelection = (classId: string) => {
+    setSelectedClassIds((prev) =>
+      prev.includes(classId) ? prev.filter((id) => id !== classId) : [...prev, classId]
+    );
+  };
+
+  const handlePaySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeChild) return;
+    setPayError(null);
+    setPayBusy(true);
+    try {
+      const res = await payCoursesForChild({
+        studentId: activeChild.id,
+        classIds: selectedClassIds,
+        planType,
+        phone: mpesaPhone,
+      });
+      if (!res.ok) {
+        setPayError(res.message);
+        return;
+      }
+      playSoftChime(true);
+      setPayConfirmation({
+        receipt: res.receipt || 'CONFIRMED',
+        totalKES: res.totalAmountKES || totalSelectedKES,
+        count: res.unlockedCount || selectedClassIds.length,
+        message: res.message,
+      });
+      setWizardStep('done');
+    } finally {
+      setPayBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-8">
-      <div>
-        <p className="text-[13px] font-medium text-[var(--tone-ink-subtle)]">
-          Parent / guardian read-only view · Verified relationship
-        </p>
-        <h1 className="font-greeting mt-1 text-[38px] leading-tight text-[var(--tone-ink)] sm:text-[44px]">
-          Your child’s attendance &amp; receipts
-        </h1>
+      {/* Header */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="text-[13px] font-medium text-[var(--tone-ink-subtle)]">
+            {activeOrg?.name || 'Registered School'} · Parent Portal
+          </p>
+          <h1 className="font-greeting mt-1 text-[34px] leading-tight text-[var(--tone-ink)] sm:text-[42px]">
+            Children, lessons &amp; M-Pesa fees
+          </h1>
+        </div>
+        <button
+          type="button"
+          onClick={openEnrollModal}
+          className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 rounded-full bg-[var(--tone-accent)] px-6 text-[14px] font-medium text-[var(--tone-ink-on-accent)] transition-transform hover:bg-[var(--tone-accent-hover)] active:scale-[0.98]"
+        >
+          <UserPlus className="h-4 w-4" strokeWidth={1.85} />
+          <span className="whitespace-nowrap">Enroll student</span>
+        </button>
       </div>
 
-      {linkedChildren.map((child) => {
-        const records = state.attendance.filter((r) => r.studentId === child.id);
-        const payments = state.payments.filter((p) => p.studentId === child.id);
-        const verified = records.filter((r) =>
-          ['verified_present', 'excused', 'overridden'].includes(r.status)
-        ).length;
-        const pct = records.length ? Math.round((verified / records.length) * 100) : 0;
+      {/* Empty State */}
+      {linkedChildren.length === 0 ? (
+        <section className="tone-paper flex flex-col items-center justify-center px-6 py-14 text-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--tone-accent-soft)] text-[var(--tone-accent)]">
+            <UserPlus className="h-6 w-6" strokeWidth={1.7} />
+          </div>
+          <h2 className="mt-4 text-[20px] font-semibold text-[var(--tone-ink)]">
+            Enroll your first student
+          </h2>
+          <p className="mt-1.5 max-w-md text-[14px] leading-relaxed text-[var(--tone-ink-muted)]">
+            Add your child&apos;s name, admission number, and class to generate their student login
+            code automatically. You can then choose lessons and pay via M-Pesa to unlock access.
+          </p>
+          <button
+            type="button"
+            onClick={openEnrollModal}
+            className="mt-6 inline-flex h-11 items-center gap-2 rounded-full bg-[var(--tone-accent)] px-6 text-[14px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+          >
+            <Plus className="h-4 w-4" strokeWidth={2} />
+            <span>Enroll student</span>
+          </button>
+        </section>
+      ) : (
+        linkedChildren.map((child) => {
+          const childEnrollments = state.enrollments.filter((e) => e.studentId === child.id);
+          const records = state.attendance.filter((r) => r.studentId === child.id);
+          const payments = state.payments.filter((p) => p.studentId === child.id);
+          const verified = records.filter((r) =>
+            ['verified_present', 'excused', 'overridden'].includes(r.status)
+          ).length;
+          const pct = records.length ? Math.round((verified / records.length) * 100) : 0;
+          const childOrg =
+            state.organizations.find((o) =>
+              child.roles.some((r) => r.orgId === o.id && r.role === 'student')
+            ) || activeOrg;
+          const paidCount = childEnrollments.filter((e) =>
+            ['paid', 'partial', 'exempt'].includes(e.entitlementStatus)
+          ).length;
+          const unpaidCount = childEnrollments.length - paidCount;
 
-        return (
-          <section key={child.id} className="space-y-5">
-            <div className="tone-paper flex flex-col gap-5 p-6 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <p className="font-mono-code text-[12px] text-[var(--tone-accent)]">
-                  {child.admissionNo} · Starehe Horizon Academy
-                </p>
-                <h2 className="mt-1 text-[24px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-                  {child.fullName}
-                </h2>
-                <p className="mt-1 inline-flex items-center gap-1.5 text-[13px] text-[var(--tone-ink-muted)]">
-                  <ShieldCheck className="h-4 w-4 text-[var(--tone-success)]" strokeWidth={1.7} />
-                  <span>
-                    Guardian consent recorded{' '}
-                    {child.guardianConsentAt ? formatDateShort(child.guardianConsentAt) : 'on file'}
-                  </span>
-                </p>
-              </div>
-              <div className="text-left sm:text-right">
-                <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">Attendance rate</p>
-                <p className="tabular-nums text-[38px] font-semibold leading-none text-[var(--tone-ink)]">
-                  {pct}%
-                </p>
-                <p className="tabular-nums mt-1 text-[12.5px] text-[var(--tone-ink-muted)]">
-                  {verified} of {records.length} sessions verified
-                </p>
-              </div>
-            </div>
-
-            <div className="grid gap-5 lg:grid-cols-12">
-              <div className="tone-paper overflow-hidden lg:col-span-7">
-                <div className="border-b border-[var(--tone-border)] px-5 py-4">
-                  <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
-                    Recent sessions
-                  </h3>
-                </div>
-                <div className="divide-y divide-[var(--tone-border)]">
-                  {records.map((rec) => {
-                    const ses = state.sessions.find((s) => s.id === rec.sessionId);
-                    return (
-                      <div
-                        key={rec.id}
-                        className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-[13.5px]"
-                      >
-                        <div>
-                          <p className="font-medium text-[var(--tone-ink)]">
-                            {ses?.title || rec.sessionId}
-                          </p>
-                          <p className="tabular-nums text-[12.5px] text-[var(--tone-ink-subtle)]">
-                            {rec.minutesPresent} min present ·{' '}
-                            {rec.joinedAt ? formatEAT(rec.joinedAt, true) : 'Not joined'}
-                          </p>
-                        </div>
-                        <StatusBadge status={rec.status} compact />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="tone-paper overflow-hidden lg:col-span-5">
-                <div className="border-b border-[var(--tone-border)] px-5 py-4">
-                  <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
-                    M-Pesa payments &amp; receipts
-                  </h3>
-                </div>
-                <div className="divide-y divide-[var(--tone-border)]">
-                  {payments.length === 0 ? (
-                    <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)]">
-                      No payment records found for {child.fullName}.
+          return (
+            <section key={child.id} className="space-y-5">
+              {/* Student Profile + Generated Login Credentials */}
+              <div className="tone-paper p-6">
+                <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+                  <div>
+                    <p className="text-[12.5px] font-medium text-[var(--tone-ink-subtle)]">
+                      {childOrg?.name || 'School'} · {child.classLevel || 'Assigned class'} ·{' '}
+                      <span className="font-mono-code text-[var(--tone-accent)]">
+                        {child.admissionNo}
+                      </span>
                     </p>
-                  ) : (
-                    payments.map((pay) => (
-                      <div key={pay.id} className="px-5 py-3.5 text-[13.5px]">
-                        <div className="flex items-center justify-between">
-                          <span className="font-medium text-[var(--tone-ink)]">
-                            {formatKES(pay.amountKES)}
+                    <h2 className="mt-1 text-[24px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
+                      {child.fullName}
+                    </h2>
+                    <p className="mt-1 inline-flex items-center gap-1.5 text-[13px] text-[var(--tone-ink-muted)]">
+                      <ShieldCheck
+                        className="h-4 w-4 text-[var(--tone-success)]"
+                        strokeWidth={1.7}
+                      />
+                      <span>
+                        Guardian consent on file{' '}
+                        {child.guardianConsentAt ? formatDateShort(child.guardianConsentAt) : ''}
+                      </span>
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-6">
+                    <div className="text-left lg:text-right">
+                      <p className="text-[12px] text-[var(--tone-ink-subtle)]">Attendance</p>
+                      <p className="tabular-nums text-[32px] font-semibold leading-none text-[var(--tone-ink)]">
+                        {pct}%
+                      </p>
+                      <p className="tabular-nums mt-1 text-[12px] text-[var(--tone-ink-muted)]">
+                        {verified} of {records.length} sessions
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openPayModalForChild(child)}
+                      className="inline-flex h-11 items-center gap-2 rounded-full bg-[var(--tone-accent)] px-5 text-[13.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+                    >
+                      <Wallet className="h-4 w-4" strokeWidth={1.8} />
+                      <span>
+                        {unpaidCount > 0
+                          ? `Select courses & pay (${unpaidCount} unpaid)`
+                          : 'Manage courses & fees'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Student Portal Login Strip */}
+                {child.studentInviteCode && (
+                  <div className="mt-5 flex flex-col gap-3 border-t border-[var(--tone-border)] pt-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-start gap-2.5">
+                      <KeyRound
+                        className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-accent)]"
+                        strokeWidth={1.8}
+                      />
+                      <div className="text-[13px]">
+                        <p className="font-medium text-[var(--tone-ink)]">
+                          Student portal login credentials
+                        </p>
+                        <p className="mt-0.5 text-[var(--tone-ink-muted)]">
+                          Username:{' '}
+                          <span className="font-mono-code font-semibold text-[var(--tone-ink)]">
+                            {child.studentInviteCode}
+                          </span>{' '}
+                          · Password:{' '}
+                          <span className="font-mono-code font-semibold text-[var(--tone-ink)]">
+                            {child.admissionNo}
                           </span>
-                          <span className="font-mono-code text-[12px] text-[var(--tone-accent)]">
-                            {pay.mpesaReceipt}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
-                          {pay.classTitle} · {formatDateShort(pay.createdAt)}
                         </p>
                       </div>
-                    ))
-                  )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopy(
+                          child.id,
+                          `Username: ${child.studentInviteCode}\nPassword: ${child.admissionNo}`
+                        )
+                      }
+                      className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--tone-border)] px-4 text-[12.5px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)]"
+                    >
+                      {copiedKey === child.id ? (
+                        <Check className="h-3.5 w-3.5 text-[var(--tone-success)]" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>{copiedKey === child.id ? 'Copied' : 'Copy login'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Lessons / Payment Status + Receipts + Attendance */}
+              <div className="grid gap-5 lg:grid-cols-12">
+                <div className="tone-paper overflow-hidden lg:col-span-7">
+                  <div className="flex items-center justify-between border-b border-[var(--tone-border)] px-5 py-4">
+                    <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
+                      Class lessons &amp; payment status
+                    </h3>
+                    <span className="tabular-nums text-[12.5px] text-[var(--tone-ink-subtle)]">
+                      {paidCount} paid · {unpaidCount} unpaid
+                    </span>
+                  </div>
+                  <div className="divide-y divide-[var(--tone-border)]">
+                    {childEnrollments.length === 0 ? (
+                      <div className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)]">
+                        No lessons selected yet. Click <strong>Select courses &amp; pay</strong> to
+                        pick lessons for {child.classLevel || 'this class'}.
+                      </div>
+                    ) : (
+                      childEnrollments.map((enr) => {
+                        const cls = state.classes.find((c) => c.id === enr.classId);
+                        const isPaid = ['paid', 'partial', 'exempt'].includes(
+                          enr.entitlementStatus
+                        );
+                        return (
+                          <div
+                            key={enr.id}
+                            className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-[13.5px]"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-medium text-[var(--tone-ink)]">
+                                {cls?.title || enr.classId}
+                              </p>
+                              <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
+                                {cls?.scheduleSummary || 'Scheduled lesson'} ·{' '}
+                                <span className="tabular-nums">
+                                  {cls ? formatKES(cls.feeFullKES) : '—'}
+                                </span>
+                              </p>
+                            </div>
+                            <span
+                              className={`inline-flex items-center gap-1.5 text-[12.5px] font-semibold ${
+                                isPaid
+                                  ? 'text-[var(--tone-success)]'
+                                  : 'text-[var(--tone-warning)]'
+                              }`}
+                            >
+                              {isPaid ? (
+                                <CheckCircle2 className="h-4 w-4" strokeWidth={1.85} />
+                              ) : (
+                                <Lock className="h-4 w-4" strokeWidth={1.85} />
+                              )}
+                              <span>
+                                {enr.entitlementStatus === 'exempt'
+                                  ? 'Exempt · Unlocked'
+                                  : enr.entitlementStatus === 'partial'
+                                    ? 'Partial · Unlocked'
+                                    : enr.entitlementStatus === 'paid'
+                                      ? 'Paid · Unlocked'
+                                      : 'Not paid · Locked'}
+                              </span>
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-5 lg:col-span-5">
+                  <div className="tone-paper overflow-hidden">
+                    <div className="border-b border-[var(--tone-border)] px-5 py-4">
+                      <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
+                        M-Pesa receipts
+                      </h3>
+                    </div>
+                    <div className="divide-y divide-[var(--tone-border)]">
+                      {payments.length === 0 ? (
+                        <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)]">
+                          No M-Pesa payments recorded for {child.fullName} yet.
+                        </p>
+                      ) : (
+                        payments.map((pay) => (
+                          <div key={pay.id} className="px-5 py-3.5 text-[13.5px]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="tabular-nums font-medium text-[var(--tone-ink)]">
+                                {formatKES(pay.amountKES)}
+                              </span>
+                              <span className="font-mono-code text-[12px] text-[var(--tone-accent)]">
+                                {pay.mpesaReceipt}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
+                              {pay.classTitle} · {formatDateShort(pay.createdAt)}
+                            </p>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="tone-paper overflow-hidden">
+                    <div className="border-b border-[var(--tone-border)] px-5 py-4">
+                      <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
+                        Recent attendance
+                      </h3>
+                    </div>
+                    <div className="divide-y divide-[var(--tone-border)]">
+                      {records.length === 0 ? (
+                        <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)]">
+                          Attendance records appear here once {child.fullName} joins a live lesson.
+                        </p>
+                      ) : (
+                        records.slice(0, 5).map((rec) => {
+                          const ses = state.sessions.find((s) => s.id === rec.sessionId);
+                          return (
+                            <div
+                              key={rec.id}
+                              className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-[13px]"
+                            >
+                              <div>
+                                <p className="font-medium text-[var(--tone-ink)]">
+                                  {ses?.title || rec.sessionId}
+                                </p>
+                                <p className="tabular-nums text-[12px] text-[var(--tone-ink-subtle)]">
+                                  {rec.minutesPresent} min ·{' '}
+                                  {rec.joinedAt ? formatEAT(rec.joinedAt, true) : 'Not joined'}
+                                </p>
+                              </div>
+                              <StatusBadge status={rec.status} compact />
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
-            </div>
-          </section>
-        );
-      })}
+            </section>
+          );
+        })
+      )}
+
+      {/* Enroll Student -> Select Courses -> M-Pesa Payment Modal */}
+      <AnimatePresence>
+        {modalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+            onClick={() => setModalOpen(false)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              transition={iosSpringSheet}
+              onClick={(e) => e.stopPropagation()}
+              className="tone-paper max-h-[90dvh] w-full max-w-lg overflow-y-auto p-6"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[12px] font-medium text-[var(--tone-accent)]">
+                    {wizardStep === 'enroll'
+                      ? 'Step 1 of 2 · Enroll student'
+                      : wizardStep === 'courses'
+                        ? 'Step 2 of 2 · Select courses & pay'
+                        : 'Payment confirmed'}
+                  </p>
+                  <h2 className="mt-0.5 text-[20px] font-semibold text-[var(--tone-ink)]">
+                    {wizardStep === 'enroll'
+                      ? 'Add your child to Eduquench'
+                      : wizardStep === 'courses'
+                        ? activeChild?.fullName || 'Select lessons'
+                        : 'Student access unlocked'}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  aria-label="Close modal"
+                  className="rounded-full p-1.5 text-[var(--tone-ink-subtle)] hover:bg-[var(--tone-paper-muted)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {wizardStep === 'enroll' && (
+                <form onSubmit={handleEnrollSubmit} className="mt-5 space-y-4">
+                  <div>
+                    <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                      Student full name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={childFullName}
+                      onChange={(e) => setChildFullName(e.target.value)}
+                      placeholder="e.g. Achieng Odhiambo"
+                      className="h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3.5 text-base text-[var(--tone-ink)] sm:text-[14px]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                        Admission number (becomes password)
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={childAdmNo}
+                        onChange={(e) => setChildAdmNo(e.target.value)}
+                        placeholder="ADM-2045"
+                        className="font-mono-code h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3.5 text-base text-[var(--tone-ink)] sm:text-[14px]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                        Class / stream
+                      </label>
+                      <select
+                        value={childClassLevel}
+                        onChange={(e) => setChildClassLevel(e.target.value)}
+                        className="h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3.5 text-base text-[var(--tone-ink)] sm:text-[14px]"
+                      >
+                        {KENYAN_CLASS_LEVELS.map((lvl) => (
+                          <option key={lvl} value={lvl}>
+                            {lvl}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <p className="text-[12.5px] leading-relaxed text-[var(--tone-ink-subtle)]">
+                    School: <strong className="text-[var(--tone-ink)]">{activeOrg?.name}</strong>.
+                    We will automatically generate a unique invitation code as the student&apos;s
+                    username and set their admission number as their login password.
+                  </p>
+
+                  {enrollError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] px-3.5 py-2.5 text-[13px] text-[var(--tone-danger)]"
+                    >
+                      {enrollError}
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setModalOpen(false)}
+                      className="h-11 rounded-full border border-[var(--tone-border)] px-5 text-[13.5px] font-medium text-[var(--tone-ink)]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={enrollBusy}
+                      className="h-11 rounded-full bg-[var(--tone-accent)] px-6 text-[13.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+                    >
+                      {enrollBusy ? 'Creating account…' : 'Create student & choose courses'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {wizardStep === 'courses' && activeChild && (
+                <form onSubmit={handlePaySubmit} className="mt-5 space-y-4">
+                  {/* Auto-generated Student Credentials Callout */}
+                  {activeChild.inviteCode && (
+                    <div className="rounded-xl border border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)]/45 p-3.5 text-[13px]">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-semibold text-[var(--tone-ink)]">
+                            Student login generated — save these details
+                          </p>
+                          <p className="mt-1 text-[var(--tone-ink-muted)]">
+                            Username:{' '}
+                            <span className="font-mono-code font-semibold text-[var(--tone-accent)]">
+                              {activeChild.inviteCode}
+                            </span>{' '}
+                            · Password:{' '}
+                            <span className="font-mono-code font-semibold text-[var(--tone-ink)]">
+                              {activeChild.admissionNo}
+                            </span>
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopy(
+                              'wizard',
+                              `Username: ${activeChild.inviteCode}\nPassword: ${activeChild.admissionNo}`
+                            )
+                          }
+                          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3 text-[12px] font-medium text-[var(--tone-ink)]"
+                        >
+                          {copiedKey === 'wizard' ? (
+                            <Check className="h-3.5 w-3.5 text-[var(--tone-success)]" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          <span>{copiedKey === 'wizard' ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Courses for this specific class */}
+                  <div>
+                    <div className="mb-2 flex items-center justify-between">
+                      <p className="text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                        Lessons offered for {activeChild.classLevel}
+                      </p>
+                      <span className="tabular-nums text-[12px] text-[var(--tone-ink-subtle)]">
+                        {selectedClassIds.length} selected
+                      </span>
+                    </div>
+                    <div className="divide-y divide-[var(--tone-border)] rounded-xl border border-[var(--tone-border)]">
+                      {availableCoursesForWizard.length === 0 ? (
+                        <p className="p-4 text-[13px] text-[var(--tone-ink-subtle)]">
+                          No courses are published for this school yet. Ask the School Admin to add
+                          lessons in Setup.
+                        </p>
+                      ) : (
+                        availableCoursesForWizard.map((cls) => {
+                          const checked = selectedClassIds.includes(cls.id);
+                          const existingEnr = state.enrollments.find(
+                            (e) => e.studentId === activeChild.id && e.classId === cls.id
+                          );
+                          const alreadyPaid =
+                            existingEnr && ['paid', 'exempt'].includes(existingEnr.entitlementStatus);
+                          return (
+                            <label
+                              key={cls.id}
+                              className="flex cursor-pointer items-center justify-between gap-3 px-4 py-3 text-[13.5px] hover:bg-[var(--tone-paper-muted)]/40"
+                            >
+                              <div className="flex items-start gap-3">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={Boolean(alreadyPaid)}
+                                  onChange={() => toggleCourseSelection(cls.id)}
+                                  className="mt-1 h-4 w-4 accent-[var(--tone-accent)]"
+                                />
+                                <div>
+                                  <p className="font-medium text-[var(--tone-ink)]">{cls.title}</p>
+                                  <p className="text-[12px] text-[var(--tone-ink-subtle)]">
+                                    {cls.scheduleSummary}
+                                    {alreadyPaid ? ' · Already paid' : ''}
+                                  </p>
+                                </div>
+                              </div>
+                              <span className="tabular-nums shrink-0 font-semibold text-[var(--tone-ink)]">
+                                {formatKES(priceForCourse(cls))}
+                              </span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Plan type selector */}
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {(
+                      [
+                        ['full_course', 'Full term'],
+                        ['monthly', 'Monthly'],
+                        ['installment', 'Instalment'],
+                        ['per_session', 'Per lesson'],
+                      ] as const
+                    ).map(([plan, label]) => (
+                      <button
+                        key={plan}
+                        type="button"
+                        onClick={() => setPlanType(plan)}
+                        className={`rounded-lg border px-2.5 py-2 text-[12px] font-medium transition-colors ${
+                          planType === plan
+                            ? 'border-[var(--tone-accent)] bg-[var(--tone-accent-soft)] text-[var(--tone-accent)]'
+                            : 'border-[var(--tone-border)] text-[var(--tone-ink-muted)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                      M-Pesa phone number (STK Push)
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      value={mpesaPhone}
+                      onChange={(e) => setMpesaPhone(e.target.value)}
+                      placeholder="+254712345678"
+                      className="tabular-nums h-11 w-full rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3.5 text-base text-[var(--tone-ink)] sm:text-[14px]"
+                    />
+                  </div>
+
+                  {payError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] px-3.5 py-2.5 text-[13px] text-[var(--tone-danger)]"
+                    >
+                      {payError}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--tone-border)] pt-4">
+                    <div>
+                      <p className="text-[11.5px] text-[var(--tone-ink-subtle)]">Total to pay</p>
+                      <p className="tabular-nums text-[20px] font-semibold text-[var(--tone-ink)]">
+                        {formatKES(totalSelectedKES)}
+                      </p>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setModalOpen(false)}
+                        className="h-11 rounded-full border border-[var(--tone-border)] px-4 text-[13px] font-medium text-[var(--tone-ink)]"
+                      >
+                        Pay later
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={payBusy || selectedClassIds.length === 0}
+                        className="h-11 rounded-full bg-[var(--tone-accent)] px-6 text-[13.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-50"
+                      >
+                        {payBusy
+                          ? 'Confirming M-Pesa…'
+                          : `Pay with M-Pesa · ${formatKES(totalSelectedKES)}`}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              {wizardStep === 'done' && payConfirmation && (
+                <div className="mt-5 space-y-4 text-center">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--tone-success-soft)] text-[var(--tone-success)]">
+                    <Receipt className="h-6 w-6" strokeWidth={1.8} />
+                  </div>
+                  <div>
+                    <p className="text-[15px] font-semibold text-[var(--tone-ink)]">
+                      {payConfirmation.message}
+                    </p>
+                    <p className="tabular-nums mt-1 text-[13px] text-[var(--tone-ink-muted)]">
+                      Receipt{' '}
+                      <span className="font-mono-code font-semibold text-[var(--tone-accent)]">
+                        {payConfirmation.receipt}
+                      </span>{' '}
+                      · {formatKES(payConfirmation.totalKES)} · {payConfirmation.count} lesson(s)
+                      unlocked
+                    </p>
+                  </div>
+                  {activeChild?.inviteCode && (
+                    <div className="rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/50 p-3.5 text-[13px]">
+                      <p className="text-[var(--tone-ink-subtle)]">Student sign-in details</p>
+                      <p className="mt-1 font-mono-code font-semibold text-[var(--tone-ink)]">
+                        {activeChild.inviteCode} / {activeChild.admissionNo}
+                      </p>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    className="h-11 w-full rounded-full bg-[var(--tone-pill-bg)] text-[14px] font-medium text-[var(--tone-pill-ink)]"
+                  >
+                    Done
+                  </button>
+                </div>
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

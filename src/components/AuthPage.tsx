@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
@@ -21,12 +21,13 @@ import {
   type RoleSignUpInput,
   type SelfSignUpRole,
 } from '../lib/schemas/auth';
+import { listRegisteredSchools, type RegisteredSchoolOption } from '../lib/auth/authService';
 import { getDashboardRouteForRole } from '../lib/navigation/navConfig';
 import { isSupabaseConfigured, SUPABASE_CONFIG } from '../lib/supabase';
 import type { UserRole } from '../types/eduquench';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
-type SignInMethod = 'password' | 'otp';
+type SignInMethod = 'password' | 'student_code' | 'otp';
 
 interface AuthPageProps {
   initialMode?: 'signin' | 'signup';
@@ -69,7 +70,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 }) => {
   const { theme, toggleTheme } = useTheme();
   const {
+    state,
     signInWithIdentifier,
+    signInStudentByCode,
     requestSignInOtp,
     verifySignInOtp,
     signInWithGoogle,
@@ -83,13 +86,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [signInMethod, setSignInMethod] = useState<SignInMethod>('password');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [studentInviteCode, setStudentInviteCode] = useState('');
+  const [studentAdmPassword, setStudentAdmPassword] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Multi-role Sign-Up State
-  const [selectedRole, setSelectedRole] = useState<SelfSignUpRole>('student');
+  const [selectedRole, setSelectedRole] = useState<SelfSignUpRole>('parent');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
@@ -101,8 +106,33 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [isMinor, setIsMinor] = useState(true);
   const [guardianName, setGuardianName] = useState('');
   const [guardianPhone, setGuardianPhone] = useState('+2547');
-  const [childName, setChildName] = useState('');
-  const [childAdmissionNo, setChildAdmissionNo] = useState('');
+  const [registeredSchools, setRegisteredSchools] = useState<RegisteredSchoolOption[]>([]);
+  const [parentSchoolMode, setParentSchoolMode] = useState<'select' | 'manual'>('select');
+  const [parentSelectedOrgId, setParentSelectedOrgId] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    const fallbackSchools: RegisteredSchoolOption[] = state.organizations.map((o) => ({
+      id: o.id,
+      name: o.name,
+      county: o.county,
+      status: o.status,
+    }));
+    setRegisteredSchools((prev) => (prev.length > 0 ? prev : fallbackSchools));
+
+    if (isSupabaseConfigured()) {
+      void listRegisteredSchools().then((rows) => {
+        if (!active || rows.length === 0) return;
+        setRegisteredSchools(rows);
+        setParentSelectedOrgId((prev) => prev || rows[0].id);
+      });
+    } else if (fallbackSchools.length > 0) {
+      setParentSelectedOrgId((prev) => prev || fallbackSchools[0].id);
+    }
+    return () => {
+      active = false;
+    };
+  }, [state.organizations]);
 
   const [banner, setBanner] = useState<{
     kind: 'error' | 'info';
@@ -123,6 +153,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       }
 
       if (mode === 'signin') {
+        if (signInMethod === 'student_code') {
+          const res = await signInStudentByCode(studentInviteCode, studentAdmPassword);
+          if (!res.ok) {
+            setBanner({ kind: 'error', text: res.message });
+            return;
+          }
+          redirectToRoleRoute(res.dashboardRoute);
+          onSuccess();
+          return;
+        }
+
         if (signInMethod === 'otp') {
           if (!otpSent) {
             const res = await requestSignInOtp(identifier);
@@ -193,15 +234,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           county,
         };
       } else {
+        const pickedSchool = registeredSchools.find((s) => s.id === parentSelectedOrgId);
         payload = {
           role: 'parent',
           fullName,
           phone,
           email,
           password,
-          childName,
-          childAdmissionNo,
-          schoolCode: schoolCode || undefined,
+          schoolOrgId: parentSchoolMode === 'select' ? parentSelectedOrgId : undefined,
+          schoolName:
+            parentSchoolMode === 'manual' ? schoolName.trim() : pickedSchool?.name || undefined,
+          county: county || pickedSchool?.county || 'Nairobi',
         };
       }
 
@@ -422,9 +465,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               <span className="h-px flex-1 bg-[var(--tone-border)]" />
             </div>
 
-            {/* Password vs OTP toggle */}
-            <div className="mb-3 flex justify-center gap-2">
-              {(['password', 'otp'] as const).map((method) => (
+            {/* Sign-in method selector */}
+            <div className="mb-3 flex flex-wrap justify-center gap-1.5">
+              {(
+                [
+                  ['password', 'Email / phone'],
+                  ['student_code', 'Student code'],
+                  ['otp', 'One-time code'],
+                ] as const
+              ).map(([method, label]) => (
                 <button
                   key={method}
                   type="button"
@@ -433,13 +482,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                     setOtpSent(false);
                     setBanner(null);
                   }}
-                  className={`rounded-full px-3.5 py-1.5 text-[12px] font-medium transition-colors ${
+                  className={`whitespace-nowrap rounded-full px-3.5 py-1.5 text-[12px] font-medium transition-colors ${
                     signInMethod === method
                       ? 'bg-[var(--tone-accent-soft)] text-[var(--tone-accent)] ring-1 ring-[var(--tone-accent-border)]'
                       : 'text-[var(--tone-ink-subtle)] hover:text-[var(--tone-ink)]'
                   }`}
                 >
-                  {method === 'password' ? 'Email / phone + password' : 'One-time code (OTP)'}
+                  {label}
                 </button>
               ))}
             </div>
@@ -672,42 +721,81 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   </div>
                 )}
 
-                {/* PARENT FIELDS */}
+                {/* PARENT FIELDS — Select registered school OR enter school manually */}
                 {selectedRole === 'parent' && (
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
-                        Child’s full name
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                        Child&apos;s school
                       </label>
-                      <input
-                        type="text"
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setParentSchoolMode((m) => (m === 'select' ? 'manual' : 'select'))
+                        }
+                        className="text-[12px] font-medium text-[var(--tone-accent)] hover:underline"
+                      >
+                        {parentSchoolMode === 'select'
+                          ? 'School not listed? Type manually'
+                          : 'Choose from registered list'}
+                      </button>
+                    </div>
+
+                    {parentSchoolMode === 'select' ? (
+                      <select
                         required
-                        value={childName}
-                        onChange={(e) => setChildName(e.target.value)}
-                        placeholder="Wanjiku Kamau"
+                        value={parentSelectedOrgId}
+                        onChange={(e) => setParentSelectedOrgId(e.target.value)}
                         className={INPUT_CLASS}
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
-                        Child’s admission no.
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={childAdmissionNo}
-                        onChange={(e) => setChildAdmissionNo(e.target.value)}
-                        placeholder="ADM-1042"
-                        className={`font-mono-code ${INPUT_CLASS}`}
-                      />
-                    </div>
+                      >
+                        <option value="">Select a registered school…</option>
+                        {registeredSchools.map((sch) => (
+                          <option key={sch.id} value={sch.id}>
+                            {sch.name} — {sch.county}
+                            {sch.status === 'pending' ? ' (Pending verification)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1 block text-[12px] text-[var(--tone-ink-subtle)]">
+                            School name
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={schoolName}
+                            onChange={(e) => setSchoolName(e.target.value)}
+                            placeholder="e.g. Alliance High School"
+                            className={INPUT_CLASS}
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[12px] text-[var(--tone-ink-subtle)]">
+                            County
+                          </label>
+                          <input
+                            type="text"
+                            value={county}
+                            onChange={(e) => setCounty(e.target.value)}
+                            placeholder="Kiambu"
+                            className={INPUT_CLASS}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    <p className="text-[11.5px] leading-snug text-[var(--tone-ink-subtle)]">
+                      After creating your account, you&apos;ll enroll your child from the Parent
+                      Dashboard to generate their student login code and pay for lessons.
+                    </p>
                   </div>
                 )}
               </motion.div>
             )}
           </AnimatePresence>
 
-          {/* Email or Phone Identifier */}
+          {/* Email, Phone, or Student Invitation Code Identifier */}
           {mode === 'signup' ? (
             <div>
               <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
@@ -722,6 +810,40 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 autoComplete="email"
                 className={INPUT_CLASS}
               />
+            </div>
+          ) : mode === 'signin' && signInMethod === 'student_code' ? (
+            <div className="space-y-3">
+              <div>
+                <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                  Student username (invitation code)
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={studentInviteCode}
+                  onChange={(e) => setStudentInviteCode(e.target.value.toUpperCase())}
+                  placeholder="EQ-9E1042"
+                  autoComplete="username"
+                  className={`font-mono-code tracking-[0.06em] ${INPUT_CLASS}`}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                  Password (admission number)
+                </label>
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  value={studentAdmPassword}
+                  onChange={(e) => setStudentAdmPassword(e.target.value)}
+                  placeholder="ADM-1042"
+                  autoComplete="current-password"
+                  className={`font-mono-code ${INPUT_CLASS}`}
+                />
+              </div>
+              <p className="text-[11.5px] text-[var(--tone-ink-subtle)]">
+                Demo preview login: code <span className="font-mono-code font-medium text-[var(--tone-accent)]">EQ-9E1042</span> and password <span className="font-mono-code font-medium text-[var(--tone-accent)]">ADM-1042</span>.
+              </p>
             </div>
           ) : (
             <div>
