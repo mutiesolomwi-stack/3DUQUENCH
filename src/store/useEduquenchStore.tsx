@@ -93,6 +93,7 @@ import {
 import { getDashboardRouteForRole } from '../lib/navigation/navConfig';
 import { createOverrideSchema } from '../lib/schemas/override';
 import { getEffectiveAttendanceStatus } from '../lib/attendance/effectiveStatus';
+import { hasActiveClassAccess } from '../lib/dashboard/dashboardService';
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   announcementSchema,
@@ -3542,15 +3543,22 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
 
-      // Check approved enrollment
+      // Check approved enrollment and active paid entitlement
       const enrollment = state.enrollments.find(
         (e) => e.classId === ses.classId && e.studentId === studentId
       );
-      if (enrollment && enrollment.status !== 'approved') {
+      if (!enrollment || enrollment.status !== 'approved') {
         return {
           ok: false,
           code: 'not_enrolled',
           message: 'Approved class enrollment is required before submitting live codes.',
+        };
+      }
+      if (!hasActiveClassAccess(enrollment)) {
+        return {
+          ok: false,
+          code: 'payment_required',
+          message: 'This lesson is locked until your parent completes M-Pesa payment.',
         };
       }
 
@@ -4008,10 +4016,15 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               : 'Approved class enrollment is required before joining this lesson.',
         };
       }
-      if (enrollment.entitlementStatus === 'unpaid') {
+      if (!hasActiveClassAccess(enrollment)) {
         return {
           ok: false,
-          message: 'Payment required. Complete M-Pesa payment or request an exemption before joining.',
+          code: 'payment_required',
+          message:
+            enrollment.entitlementExpiresAt &&
+            new Date(enrollment.entitlementExpiresAt).getTime() < Date.now()
+              ? 'Payment expired. Ask your parent to renew M-Pesa payment to unlock this lesson.'
+              : 'This lesson is locked until your parent completes M-Pesa payment.',
         };
       }
 

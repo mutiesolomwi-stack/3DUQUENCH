@@ -115,10 +115,23 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
     .filter((s) => myClassIds.has(s.classId) && isUpcomingOrLiveSession(s))
     .sort((a, b) => {
       if (a.windowOpen !== b.windowOpen) return a.windowOpen ? -1 : 1;
+      const aPaid = hasActiveClassAccess(myEnrollments.find((e) => e.classId === a.classId));
+      const bPaid = hasActiveClassAccess(myEnrollments.find((e) => e.classId === b.classId));
+      if (aPaid !== bPaid) return aPaid ? -1 : 1;
       return new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime();
     });
   const liveSession =
-    upcomingSessions.find((s) => s.windowOpen) ?? upcomingSessions[0] ?? null;
+    upcomingSessions.find(
+      (s) =>
+        s.windowOpen &&
+        hasActiveClassAccess(myEnrollments.find((e) => e.classId === s.classId))
+    ) ??
+    upcomingSessions.find((s) => s.windowOpen) ??
+    upcomingSessions.find((s) =>
+      hasActiveClassAccess(myEnrollments.find((e) => e.classId === s.classId))
+    ) ??
+    upcomingSessions[0] ??
+    null;
   const liveClass = liveSession
     ? myEnrolledClasses.find((c) => c.id === liveSession.classId)
     : undefined;
@@ -227,9 +240,49 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
     });
   };
 
+  const handleJoinLessonDirect = (
+    cls: ClassCourse,
+    isPaid: boolean,
+    accessCode?: string,
+    nextSession?: (typeof upcomingSessions)[number]
+  ) => {
+    if (!isPaid) {
+      setCodeFeedback({
+        ok: false,
+        msg: 'This lesson is locked until your parent completes M-Pesa payment.',
+      });
+      playSoftChime(false);
+      return;
+    }
+    if (isDeviceBlocked) {
+      setShowDeviceModal(true);
+      return;
+    }
+    if (nextSession) {
+      void handleJoin(nextSession.id, nextSession.meetingUrl, nextSession.title);
+      return;
+    }
+    if (cls.meetingUrl) {
+      playSoftChime(true);
+      setJoinTokenInfo({
+        token: accessCode || cls.inviteCode || 'ACCESS',
+        url: cls.meetingUrl,
+        title: cls.title,
+      });
+    }
+  };
+
   const handleSubmitCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!liveSession) return;
+    if (!hasActiveClassAccess(liveEnrollment)) {
+      setCodeFeedback({
+        ok: false,
+        msg: 'This lesson is locked until your parent completes M-Pesa payment.',
+      });
+      playSoftChime(false);
+      return;
+    }
     setSubmittingCode(true);
     const res = await submitRotatingCode(liveSession.id, codeInput);
     setSubmittingCode(false);
@@ -415,9 +468,9 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                     : payStatus === 'rejected'
                       ? 'Enrollment request was declined'
                       : payStatus === 'expired'
-                        ? 'Payment expired — renew with M-Pesa to join'
+                        ? 'Payment expired — locked until renewed with M-Pesa'
                         : !hasActiveClassAccess(liveEnrollment)
-                          ? 'Complete M-Pesa payment to unlock Join'
+                          ? 'Locked until your parent completes M-Pesa payment'
                           : null;
 
                 return (
@@ -470,14 +523,15 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                         <span>{canJoinLive ? 'Join Class' : 'Join locked'}</span>
                       </button>
                       {!hasActiveClassAccess(liveEnrollment) &&
-                        liveEnrollment?.status === 'approved' && (
+                        liveEnrollment?.status !== 'pending' &&
+                        liveEnrollment?.status !== 'rejected' && (
                           <button
                             type="button"
                             onClick={() => openPayment(liveClass)}
                             className="inline-flex min-h-[50px] items-center justify-center gap-2 rounded-full border border-[var(--tone-accent)] px-5 text-[14px] font-medium text-[var(--tone-accent)] hover:bg-[var(--tone-accent-soft)]"
                           >
                             <Wallet className="h-4 w-4" strokeWidth={1.8} />
-                            <span>Pay with M-Pesa</span>
+                            <span>{payStatus === 'expired' ? 'Renew with M-Pesa' : 'Pay with M-Pesa'}</span>
                           </button>
                         )}
                     </div>
@@ -505,19 +559,26 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                   type="text"
                   inputMode="numeric"
                   maxLength={6}
+                  disabled={!hasActiveClassAccess(liveEnrollment)}
                   value={codeInput}
                   onChange={(e) => setCodeInput(e.target.value.replace(/\D/g, ''))}
-                  placeholder="000000"
-                  className="font-mono-code tabular-nums h-11 flex-1 rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3.5 text-center text-base tracking-[0.25em] text-[var(--tone-ink)] focus:border-[var(--tone-accent)] sm:text-[15px]"
+                  placeholder={hasActiveClassAccess(liveEnrollment) ? '000000' : 'Locked'}
+                  className="font-mono-code tabular-nums h-11 flex-1 rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3.5 text-center text-base tracking-[0.25em] text-[var(--tone-ink)] focus:border-[var(--tone-accent)] disabled:cursor-not-allowed disabled:opacity-60 sm:text-[15px]"
                 />
                 <button
                   type="submit"
-                  disabled={submittingCode}
-                  className="min-h-[44px] shrink-0 rounded-full bg-[var(--tone-pill-bg)] px-5 text-[13.5px] font-medium text-[var(--tone-pill-ink)] transition-transform active:scale-[0.97] disabled:opacity-60"
+                  disabled={submittingCode || !hasActiveClassAccess(liveEnrollment)}
+                  className="min-h-[44px] shrink-0 rounded-full bg-[var(--tone-pill-bg)] px-5 text-[13.5px] font-medium text-[var(--tone-pill-ink)] transition-transform active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {submittingCode ? 'Checking…' : 'Verify'}
                 </button>
               </div>
+              {!hasActiveClassAccess(liveEnrollment) && (
+                <p className="mt-2 flex items-center gap-1.5 text-[12px] font-medium text-[var(--tone-warning)]">
+                  <Lock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+                  <span>Locked until your parent pays for this lesson.</span>
+                </p>
+              )}
               {codeFeedback && (
                 <div
                   role="status"
@@ -549,7 +610,10 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
             More upcoming classes
           </h2>
           <div className="grid gap-3 md:grid-cols-2">
-            {upcomingSessions.slice(1, 5).map((ses) => {
+            {upcomingSessions
+              .filter((s) => s.id !== liveSession?.id)
+              .slice(0, 4)
+              .map((ses) => {
               const cls = state.classes.find((c) => c.id === ses.classId);
               if (!cls) return null;
               const enr = myEnrollments.find((e) => e.classId === cls.id);
@@ -593,15 +657,17 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                       )}
                       <span>{canJoin ? 'Join class' : 'Locked'}</span>
                     </button>
-                    {!hasActiveClassAccess(enr) && enr?.status === 'approved' && (
-                      <button
-                        type="button"
-                        onClick={() => openPayment(cls)}
-                        className="text-[12.5px] font-medium text-[var(--tone-accent)] hover:underline"
-                      >
-                        Pay now
-                      </button>
-                    )}
+                    {!hasActiveClassAccess(enr) &&
+                      enr?.status !== 'pending' &&
+                      enr?.status !== 'rejected' && (
+                        <button
+                          type="button"
+                          onClick={() => openPayment(cls)}
+                          className="text-[12.5px] font-medium text-[var(--tone-accent)] hover:underline"
+                        >
+                          {payStatus === 'expired' ? 'Renew now' : 'Pay to unlock'}
+                        </button>
+                      )}
                   </div>
                 </div>
               );
@@ -612,129 +678,242 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
 
       {/* Enrolled Classes & M-Pesa Payment Access (Strictly isolated to student's class) */}
       <section>
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-[19px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-              {myBaseGrade ? `${myBaseGrade} lessons & payment status` : 'My class lessons & payment status'}
-            </h2>
-            <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
-              Showing all paid and unpaid lessons for{' '}
-              {myBaseGrade ? `${myBaseGrade} (all streams)` : 'your registered class'} ·{' '}
-              {myUnreadAlerts.length} unread alert(s) · {myClassMessages.length} message(s)
-            </p>
-          </div>
-          <span className="tabular-nums text-[12.5px] text-[var(--tone-ink-subtle)]">
-            {myEnrolledClasses.filter((cls) => {
-              const e = myEnrollments.find((enr) => enr.classId === cls.id);
-              return e && ['paid', 'partial', 'exempt'].includes(e.entitlementStatus);
-            }).length}{' '}
-            paid of {myEnrolledClasses.length} lesson(s)
-          </span>
-        </div>
+        {(() => {
+          const sortedLessons = [...myEnrolledClasses].sort((a, b) => {
+            const aPaid = hasActiveClassAccess(myEnrollments.find((e) => e.classId === a.id));
+            const bPaid = hasActiveClassAccess(myEnrollments.find((e) => e.classId === b.id));
+            const aLive = upcomingSessions.some((s) => s.classId === a.id && s.windowOpen);
+            const bLive = upcomingSessions.some((s) => s.classId === b.id && s.windowOpen);
+            if (aPaid !== bPaid) return aPaid ? -1 : 1;
+            if (aPaid && aLive !== bLive) return aLive ? -1 : 1;
+            return a.title.localeCompare(b.title);
+          });
+          const unlockedCount = sortedLessons.filter((cls) =>
+            hasActiveClassAccess(myEnrollments.find((enr) => enr.classId === cls.id))
+          ).length;
+          const lockedCount = sortedLessons.length - unlockedCount;
 
-        {myEnrolledClasses.length === 0 ? (
-          <div className="tone-paper p-6 text-center text-[13.5px] text-[var(--tone-ink-muted)]">
-            No lessons have been published for {myBaseGrade || 'your class'} yet. Ask your parent
-            or school admin to add lessons in Setup.
-          </div>
-        ) : (
-        <div className="grid gap-4 md:grid-cols-2">
-          {myEnrolledClasses.map((cls) => {
-            const enrollment = myEnrollments.find((e) => e.classId === cls.id);
-            const isPending = enrollment?.status === 'pending';
-            const isRejected = enrollment?.status === 'rejected';
-            const isApproved = enrollment?.status === 'approved';
-            const paid =
-              isApproved &&
-              enrollment &&
-              ['paid', 'partial', 'exempt'].includes(enrollment.entitlementStatus);
-            const canPay = !isPending && !isRejected;
-            return (
-              <div key={cls.id} className="tone-paper flex flex-col justify-between p-5 sm:p-6">
+          return (
+            <>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
-                    {cls.programName} · {cls.periodName}
-                  </p>
-                  <h3 className="mt-1 text-[18px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-                    {cls.title}
-                  </h3>
-                  <p className="mt-1 text-[13.5px] text-[var(--tone-ink-muted)]">
-                    {cls.scheduleSummary}
-                  </p>
-                  <p className="mt-2 tabular-nums text-[13px] text-[var(--tone-ink-subtle)]">
-                    Full term {formatKES(cls.feeFullKES)} · Per session{' '}
-                    {formatKES(cls.feePerSessionKES)} · Monthly {formatKES(cls.feeMonthlyKES)}
+                  <h2 className="text-[19px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
+                    {myBaseGrade ? `${myBaseGrade} lessons & access` : 'My class lessons & access'}
+                  </h2>
+                  <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
+                    Lessons paid by your parent unlock immediately so you can just join. Unpaid
+                    lessons stay locked until paid · {myUnreadAlerts.length} unread alert(s) ·{' '}
+                    {myClassMessages.length} message(s)
                   </p>
                 </div>
-
-                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--tone-border)] pt-4">
-                  <span
-                    className={`inline-flex items-center gap-1.5 text-[13px] font-semibold ${
-                      paid
-                        ? 'text-[var(--tone-success)]'
-                        : isRejected
-                          ? 'text-[var(--tone-danger)]'
-                          : 'text-[var(--tone-warning)]'
-                    }`}
-                  >
-                    {paid ? (
-                      <CheckCircle2 className="h-4 w-4" strokeWidth={1.85} />
-                    ) : (
-                      <Lock className="h-4 w-4" strokeWidth={1.85} />
-                    )}
-                    <span>
-                      {isPending
-                        ? 'Pending approval'
-                        : isRejected
-                          ? 'Request rejected'
-                          : enrollment?.entitlementStatus === 'exempt'
-                            ? 'Paid · Scholarship exempt'
-                            : enrollment?.entitlementStatus === 'partial'
-                              ? 'Paid · Partial access'
-                              : enrollment?.entitlementStatus === 'paid'
-                                ? 'Paid · Full access'
-                                : 'Not Paid · Locked'}
-                    </span>
+                <span className="tabular-nums text-[12.5px] font-medium text-[var(--tone-ink-subtle)]">
+                  <span className="text-[var(--tone-success)]">{unlockedCount} unlocked</span>
+                  {' · '}
+                  <span className={lockedCount > 0 ? 'text-[var(--tone-warning)]' : ''}>
+                    {lockedCount} locked
                   </span>
-
-                  <div className="flex items-center gap-2">
-                    {paid && enrollment?.accessCode && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setQrModal({
-                            code: enrollment.accessCode!,
-                            link: `https://eduquench.app/join/${enrollment.joinTokenHash || enrollment.accessCode}`,
-                            classTitle: cls.title,
-                          })
-                        }
-                        className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--tone-border)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent-border)]"
-                      >
-                        <QrCode className="h-3.5 w-3.5" strokeWidth={1.7} />
-                        <span>QR pass</span>
-                      </button>
-                    )}
-                    {canPay ? (
-                      <button
-                        type="button"
-                        onClick={() => openPayment(cls)}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-[var(--tone-ink-on-accent)] hover:bg-[var(--tone-accent-hover)]"
-                      >
-                        <Wallet className="h-3.5 w-3.5" strokeWidth={1.7} />
-                        <span>{paid ? 'Pay balance' : 'Pay with M-Pesa'}</span>
-                      </button>
-                    ) : (
-                      <span className="text-[12.5px] text-[var(--tone-ink-subtle)]">
-                        {isPending ? 'Payment unlocks after approval' : 'Contact your teacher'}
-                      </span>
-                    )}
-                  </div>
-                </div>
+                  {` of ${sortedLessons.length}`}
+                </span>
               </div>
-            );
-          })}
-        </div>
-        )}
+
+              {sortedLessons.length === 0 ? (
+                <div className="tone-paper p-6 text-center text-[13.5px] text-[var(--tone-ink-muted)]">
+                  No lessons have been published for {myBaseGrade || 'your class'} yet. Ask your
+                  parent or school admin to add lessons in Setup.
+                </div>
+              ) : (
+                <div className="grid gap-4 md:grid-cols-2">
+                  {sortedLessons.map((cls) => {
+                    const enrollment = myEnrollments.find((e) => e.classId === cls.id);
+                    const payStatus = computeStudentPaymentStatus(enrollment);
+                    const isPaid = hasActiveClassAccess(enrollment);
+                    const isPending = payStatus === 'approval_pending';
+                    const isRejected = payStatus === 'rejected';
+                    const isExpired = payStatus === 'expired';
+                    const isPartial = payStatus === 'partial';
+                    const canPay = !isPending && !isRejected && (!isPaid || isPartial);
+                    const nextSession = upcomingSessions.find((s) => s.classId === cls.id);
+                    const hasLiveNow = Boolean(nextSession?.windowOpen);
+                    const canJoinNow = isPaid && !isDeviceBlocked && Boolean(nextSession || cls.meetingUrl);
+
+                    return (
+                      <div
+                        key={cls.id}
+                        className={`tone-paper flex flex-col justify-between p-5 sm:p-6 transition-opacity ${
+                          isPaid ? '' : 'border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/35'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
+                              {cls.programName} · {cls.periodName}
+                            </p>
+                            {isPaid && hasLiveNow && (
+                              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--tone-accent)]">
+                                <span className="h-2 w-2 rounded-full bg-[var(--tone-accent)] animate-pulse" />
+                                Live now
+                              </span>
+                            )}
+                          </div>
+                          <h3 className="mt-1 flex items-center gap-2 text-[18px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
+                            {!isPaid && (
+                              <Lock
+                                className="h-4 w-4 shrink-0 text-[var(--tone-ink-subtle)]"
+                                strokeWidth={1.85}
+                              />
+                            )}
+                            <span>{cls.title}</span>
+                          </h3>
+                          <p className="mt-1 text-[13.5px] text-[var(--tone-ink-muted)]">
+                            {cls.scheduleSummary}
+                          </p>
+                          {isPaid && nextSession ? (
+                            <p className="mt-1.5 tabular-nums text-[12.5px] font-medium text-[var(--tone-accent)]">
+                              {nextSession.windowOpen
+                                ? `Live session: ${nextSession.title}`
+                                : `Next: ${nextSession.title} · ${formatDateShort(nextSession.startsAt)} ${formatEAT(nextSession.startsAt)}`}
+                            </p>
+                          ) : (
+                            <p className="mt-2 tabular-nums text-[13px] text-[var(--tone-ink-subtle)]">
+                              Full term {formatKES(cls.feeFullKES)} · Per session{' '}
+                              {formatKES(cls.feePerSessionKES)} · Monthly{' '}
+                              {formatKES(cls.feeMonthlyKES)}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--tone-border)] pt-4">
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-[13px] font-semibold ${
+                              isPaid
+                                ? 'text-[var(--tone-success)]'
+                                : isRejected
+                                  ? 'text-[var(--tone-danger)]'
+                                  : 'text-[var(--tone-warning)]'
+                            }`}
+                          >
+                            {isPaid ? (
+                              <CheckCircle2 className="h-4 w-4" strokeWidth={1.85} />
+                            ) : (
+                              <Lock className="h-4 w-4" strokeWidth={1.85} />
+                            )}
+                            <span>
+                              {isPending
+                                ? 'Pending approval'
+                                : isRejected
+                                  ? 'Request rejected'
+                                  : isExpired
+                                    ? 'Payment expired · Locked'
+                                    : payStatus === 'exempt'
+                                      ? 'Scholarship · Ready to join'
+                                      : payStatus === 'partial'
+                                        ? 'Paid · Ready to join'
+                                        : payStatus === 'paid'
+                                          ? 'Paid · Ready to join'
+                                          : 'Locked until paid'}
+                            </span>
+                          </span>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            {isPaid ? (
+                              <>
+                                {enrollment?.accessCode && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setQrModal({
+                                        code: enrollment.accessCode!,
+                                        link: `https://eduquench.app/join/${enrollment.joinTokenHash || enrollment.accessCode}`,
+                                        classTitle: cls.title,
+                                      })
+                                    }
+                                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--tone-border)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent-border)]"
+                                  >
+                                    <QrCode className="h-3.5 w-3.5" strokeWidth={1.7} />
+                                    <span>QR pass</span>
+                                  </button>
+                                )}
+                                {canPay && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openPayment(cls)}
+                                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--tone-accent)] px-3.5 text-[12.5px] font-medium text-[var(--tone-accent)] hover:bg-[var(--tone-accent-soft)]"
+                                  >
+                                    <Wallet className="h-3.5 w-3.5" strokeWidth={1.7} />
+                                    <span>Pay balance</span>
+                                  </button>
+                                )}
+                                {nextSession || cls.meetingUrl ? (
+                                  <button
+                                    type="button"
+                                    disabled={!canJoinNow}
+                                    onClick={() =>
+                                      handleJoinLessonDirect(
+                                        cls,
+                                        isPaid,
+                                        enrollment?.accessCode,
+                                        nextSession
+                                      )
+                                    }
+                                    className={`inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-[12.5px] font-medium transition-transform ${
+                                      canJoinNow
+                                        ? 'bg-[var(--tone-accent)] text-[var(--tone-ink-on-accent)] hover:bg-[var(--tone-accent-hover)] active:scale-[0.98]'
+                                        : 'cursor-not-allowed border border-[var(--tone-border)] bg-[var(--tone-paper-muted)] text-[var(--tone-ink-subtle)]'
+                                    }`}
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.85} />
+                                    <span>
+                                      {isDeviceBlocked
+                                        ? 'Device pending'
+                                        : hasLiveNow
+                                          ? 'Join live lesson'
+                                          : 'Join class'}
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <span className="text-[12px] text-[var(--tone-ink-subtle)]">
+                                    Waiting for live link
+                                  </span>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled
+                                  className="inline-flex h-9 cursor-not-allowed items-center gap-1.5 rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper-muted)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink-subtle)]"
+                                >
+                                  <Lock className="h-3.5 w-3.5" strokeWidth={1.8} />
+                                  <span>Locked</span>
+                                </button>
+                                {canPay ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => openPayment(cls)}
+                                    className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-[var(--tone-ink-on-accent)] hover:bg-[var(--tone-accent-hover)]"
+                                  >
+                                    <Wallet className="h-3.5 w-3.5" strokeWidth={1.7} />
+                                    <span>{isExpired ? 'Renew M-Pesa' : 'Pay to unlock'}</span>
+                                  </button>
+                                ) : (
+                                  <span className="text-[12px] text-[var(--tone-ink-subtle)]">
+                                    {isPending
+                                      ? 'Unlocks after approval & payment'
+                                      : 'Contact your teacher'}
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          );
+        })()}
       </section>
 
       {/* Pasted SMS Receipt Lookup & Connection-Issue Claim */}

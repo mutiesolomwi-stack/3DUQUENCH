@@ -230,6 +230,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           status: 'approved',
           entitlement_status: isPartial ? 'partial' : 'paid',
           entitlement_expires_at: expiresAt,
+          access_code: accessCode,
         },
         { onConflict: 'class_id,student_id' }
       );
