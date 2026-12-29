@@ -93,7 +93,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  // Multi-role Sign-Up State
+  // Shared role selector for both Sign In and Sign Up
   const [selectedRole, setSelectedRole] = useState<SelfSignUpRole>('parent');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
@@ -171,7 +171,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             if (res.ok) setOtpSent(true);
             return;
           }
-          const res = await verifySignInOtp(identifier, otpCode);
+          const res = await verifySignInOtp(identifier, otpCode, selectedRole);
           if (!res.ok) {
             setBanner({ kind: 'error', text: res.message });
             return;
@@ -181,7 +181,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           return;
         }
 
-        const result = await signInWithIdentifier(identifier, password);
+        const result = await signInWithIdentifier(identifier, password, selectedRole);
         if (!result.ok) {
           setBanner({
             kind: 'error',
@@ -285,6 +285,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     }
   };
 
+  const selectedRoleLabel =
+    SELF_SIGNUP_ROLE_OPTIONS.find((r) => r.role === selectedRole)?.title || 'Parent / Guardian';
+  const shortRoleLabel = selectedRole === 'parent' ? 'Parent' : selectedRoleLabel;
+
   const heading =
     mode === 'signin'
       ? 'Welcome back'
@@ -294,7 +298,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
   const subtitle =
     mode === 'signin'
-      ? 'Sign in with email or Kenyan mobile (+254) to open your role dashboard.'
+      ? `Choose who you are and sign in to open your ${shortRoleLabel} dashboard.`
       : mode === 'signup'
         ? 'Choose your role so we set up the right workspace and permissions.'
         : 'Enter your email and we will prepare a reset link.';
@@ -345,7 +349,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={iosSpringSheet}
         className={`auth-glass-card relative z-10 w-full rounded-[28px] p-6 sm:p-8 ${
-          mode === 'signup' ? 'max-w-[520px]' : 'max-w-[460px]'
+          mode === 'signup' || mode === 'signin' ? 'max-w-[520px]' : 'max-w-[460px]'
         }`}
       >
         <div className="relative mx-auto flex h-[100px] w-[100px] items-center justify-center">
@@ -430,13 +434,56 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           </div>
         )}
 
-        {/* Continue with Google */}
+        {/* Sign In: Role Selector + Method Selector */}
         {mode === 'signin' && (
           <>
+            <div className="mt-5">
+              <p className="mb-2 text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                Who are you signing in as?
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {SELF_SIGNUP_ROLE_OPTIONS.map((opt) => {
+                  const Icon = ROLE_ICONS[opt.role];
+                  const active = selectedRole === opt.role;
+                  return (
+                    <button
+                      key={opt.role}
+                      type="button"
+                      onClick={() => {
+                        setSelectedRole(opt.role);
+                        setSignInMethod(opt.role === 'student' ? 'student_code' : 'password');
+                        setOtpSent(false);
+                        setBanner(null);
+                      }}
+                      className={`flex items-center gap-2.5 rounded-[14px] border px-3 py-2.5 text-left transition-colors ${
+                        active
+                          ? 'border-[var(--tone-accent)] bg-[var(--tone-accent-soft)]/55'
+                          : 'border-[var(--tone-border)] bg-[var(--tone-paper)]/70 hover:border-[var(--tone-accent-border)]'
+                      }`}
+                    >
+                      <Icon
+                        className={`h-4 w-4 shrink-0 ${
+                          active ? 'text-[var(--tone-accent)]' : 'text-[var(--tone-ink-subtle)]'
+                        }`}
+                        strokeWidth={1.8}
+                      />
+                      <span className="text-[13px] font-semibold text-[var(--tone-ink)]">
+                        {opt.role === 'parent' ? 'Parent' : opt.title}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-2 inline-flex items-center gap-1.5 text-[11.5px] text-[var(--tone-ink-subtle)]">
+                <Lock className="h-3 w-3 shrink-0" />
+                <span>System Admins can sign in below and are routed automatically.</span>
+              </p>
+            </div>
+
             <button
               type="button"
               onClick={handleGoogle}
-              className="mt-5 flex h-11 w-full items-center justify-center gap-2.5 rounded-full border border-[var(--tone-border-strong)] bg-white text-[14px] font-medium text-[#141411] transition-transform hover:opacity-95 active:scale-[0.98] dark:bg-[#1f1f1d] dark:text-[#f5f4f0]"
+              className="mt-4 flex h-11 w-full items-center justify-center gap-2.5 rounded-full border border-[var(--tone-border-strong)] bg-white text-[14px] font-medium text-[#141411] transition-transform hover:opacity-95 active:scale-[0.98] dark:bg-[#1f1f1d] dark:text-[#f5f4f0]"
             >
               <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                 <path
@@ -468,11 +515,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             {/* Sign-in method selector */}
             <div className="mb-3 flex flex-wrap justify-center gap-1.5">
               {(
-                [
-                  ['password', 'Email / phone'],
-                  ['student_code', 'Student code'],
-                  ['otp', 'One-time code'],
-                ] as const
+                selectedRole === 'student'
+                  ? ([
+                      ['student_code', 'Student code'],
+                      ['password', 'Email / phone'],
+                      ['otp', 'One-time code'],
+                    ] as const)
+                  : ([
+                      ['password', 'Email / phone'],
+                      ['otp', 'One-time code'],
+                    ] as const)
               ).map(([method, label]) => (
                 <button
                   key={method}
@@ -974,12 +1026,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               : mode === 'reset'
                 ? 'Send reset link'
                 : mode === 'signup'
-                  ? `Create ${SELF_SIGNUP_ROLE_OPTIONS.find((r) => r.role === selectedRole)?.title || ''} account`
+                  ? `Create ${selectedRoleLabel} account`
                   : signInMethod === 'otp'
                     ? otpSent
-                      ? 'Verify & sign in'
+                      ? `Verify & sign in as ${shortRoleLabel}`
                       : 'Send one-time code'
-                    : 'Sign in'}
+                    : `Sign in as ${shortRoleLabel}`}
           </button>
 
           {mode === 'reset' && (

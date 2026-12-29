@@ -217,9 +217,17 @@ interface EduquenchContextValue {
   refreshWorkspaceData: (table?: string) => Promise<void>;
   signInAsDemo: (role: UserRole) => void;
   signInWithEmail: (email: string, password: string) => Promise<ActionResult>;
-  signInWithIdentifier: (identifier: string, password: string) => Promise<AuthActionResult>;
+  signInWithIdentifier: (
+    identifier: string,
+    password: string,
+    expectedRole?: UserRole
+  ) => Promise<AuthActionResult>;
   requestSignInOtp: (identifier: string) => Promise<AuthActionResult>;
-  verifySignInOtp: (identifier: string, token: string) => Promise<AuthActionResult>;
+  verifySignInOtp: (
+    identifier: string,
+    token: string,
+    expectedRole?: UserRole
+  ) => Promise<AuthActionResult>;
   signInWithGoogle: () => Promise<ActionResult>;
   resetPassword: (email: string) => Promise<ActionResult>;
   resendConfirmationEmail: (email: string) => Promise<ActionResult>;
@@ -576,7 +584,13 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [accountContextError, setAccountContextError] = useState<string | null>(null);
 
   const hydrateFromSupabaseUser = useCallback(
-    async (user: { id: string; email?: string; user_metadata?: Record<string, unknown> }) => {
+    async (
+      user: { id: string; email?: string; user_metadata?: Record<string, unknown> },
+      expectedRole?: UserRole
+    ): Promise<
+      | { orgId: string; role: UserRole; availableRoles: UserRole[]; roleMismatch?: boolean }
+      | undefined
+    > => {
       setSyncStatus(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'syncing');
       let result = await fetchAuthoritativeAccountContext(user);
 
@@ -602,6 +616,45 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       const ctx = result.context;
       if (!ctx) return;
+      const availableRoles = Array.from(new Set(ctx.memberships.map((m) => m.role)));
+      const isSysAdmin = ctx.memberships.some((m) => m.role === 'system_admin');
+      const preferredRole = ctx.preferences?.activeRole || null;
+      const preferredOrg = ctx.preferences?.activeOrgId || null;
+
+      let chosen = pickPrimaryRole(ctx.memberships);
+
+      if (expectedRole && ctx.memberships.length > 0) {
+        const matchingExpected = ctx.memberships.find((m) => m.role === expectedRole);
+        if (matchingExpected) {
+          chosen = { role: matchingExpected.role, orgId: matchingExpected.orgId };
+        } else if (isSysAdmin) {
+          chosen = { role: 'system_admin', orgId: chosen.orgId };
+        } else {
+          return {
+            ...chosen,
+            availableRoles,
+            roleMismatch: true,
+          };
+        }
+      } else if (preferredRole) {
+        const holdsPreferred =
+          isSysAdmin ||
+          ctx.memberships.some(
+            (m) => m.role === preferredRole && (!preferredOrg || m.orgId === preferredOrg)
+          );
+        if (holdsPreferred) {
+          chosen = {
+            role: preferredRole,
+            orgId:
+              preferredOrg ||
+              ctx.memberships.find((m) => m.role === preferredRole)?.orgId ||
+              chosen.orgId,
+          };
+        }
+      } else if (preferredOrg && (isSysAdmin || ctx.memberships.some((m) => m.orgId === preferredOrg))) {
+        chosen = { ...chosen, orgId: preferredOrg };
+      }
+
       setIsLiveAuth(true);
       setAccountContextSource(ctx.source);
       if (ctx.memberships.length > 0) {
@@ -641,31 +694,6 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         };
       });
 
-      // Resolve authoritative active role & org from saved synced prefs (validated against memberships) or priority order
-      const isSysAdmin = ctx.memberships.some((m) => m.role === 'system_admin');
-      const preferredRole = ctx.preferences?.activeRole || null;
-      const preferredOrg = ctx.preferences?.activeOrgId || null;
-
-      let chosen = pickPrimaryRole(ctx.memberships);
-      if (preferredRole) {
-        const holdsPreferred =
-          isSysAdmin ||
-          ctx.memberships.some(
-            (m) => m.role === preferredRole && (!preferredOrg || m.orgId === preferredOrg)
-          );
-        if (holdsPreferred) {
-          chosen = {
-            role: preferredRole,
-            orgId:
-              preferredOrg ||
-              ctx.memberships.find((m) => m.role === preferredRole)?.orgId ||
-              chosen.orgId,
-          };
-        }
-      } else if (preferredOrg && (isSysAdmin || ctx.memberships.some((m) => m.orgId === preferredOrg))) {
-        chosen = { ...chosen, orgId: preferredOrg };
-      }
-
       setSession({
         userId: ctx.userId,
         activeRole: chosen.role,
@@ -699,7 +727,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           // Ignore storage restrictions
         }
       }
-      return chosen;
+      return { ...chosen, availableRoles };
     },
     []
   );
@@ -1975,8 +2003,31 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     []
   );
 
+  const formatRoleDisplay = (role: UserRole): string => {
+    switch (role) {
+      case 'student':
+        return 'Student';
+      case 'parent':
+        return 'Parent';
+      case 'teacher':
+        return 'Teacher';
+      case 'school_admin':
+        return 'School Admin';
+      case 'system_admin':
+        return 'System Admin';
+      case 'assistant':
+        return 'Assistant';
+      default:
+        return role;
+    }
+  };
+
   const signInWithIdentifier = useCallback(
-    async (identifier: string, password: string): Promise<AuthActionResult> => {
+    async (
+      identifier: string,
+      password: string,
+      expectedRole?: UserRole
+    ): Promise<AuthActionResult> => {
       const parsed = signInCredentialsSchema.safeParse({ identifier, password });
       if (!parsed.success) {
         return {
@@ -2015,12 +2066,23 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           };
         }
 
-        const ctx = await hydrateFromSupabaseUser(res.data.user);
-        const role = ctx?.role || 'student';
+        const ctx = await hydrateFromSupabaseUser(res.data.user, expectedRole);
+        if (ctx?.roleMismatch && expectedRole) {
+          await supabase.auth.signOut().catch(() => {});
+          setSession(null);
+          const actual = ctx.availableRoles.map(formatRoleDisplay).join(', ') || 'another role';
+          return {
+            ok: false,
+            availableRoles: ctx.availableRoles,
+            message: `This account is registered as ${actual}, not ${formatRoleDisplay(expectedRole)}. Select ${formatRoleDisplay(ctx.availableRoles[0] || ctx.role)} above to sign in.`,
+          };
+        }
+        const role = ctx?.role || expectedRole || 'student';
         return {
           ok: true,
           role,
           dashboardRoute: getDashboardRouteForRole(role),
+          availableRoles: ctx?.availableRoles,
           message: `Signed in as ${res.data.user.email || normalizedPhone}.`,
         };
       }
@@ -2031,13 +2093,29 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           : p.email.toLowerCase() === normalizedEmail
       );
       if (matched && matched.roles.length > 0) {
-        const primary = pickPrimaryRole(matched.roles);
-        setSession({ userId: matched.id, activeRole: primary.role, activeOrgId: primary.orgId });
+        const availableRoles = Array.from(new Set(matched.roles.map((r) => r.role)));
+        const isSysAdmin = availableRoles.includes('system_admin');
+        let chosen = pickPrimaryRole(matched.roles);
+        if (expectedRole) {
+          const matchedExpected = matched.roles.find((r) => r.role === expectedRole);
+          if (matchedExpected) {
+            chosen = matchedExpected;
+          } else if (isSysAdmin) {
+            chosen = matched.roles.find((r) => r.role === 'system_admin') || chosen;
+          } else {
+            return {
+              ok: false,
+              availableRoles,
+              message: `This account is registered as ${availableRoles.map(formatRoleDisplay).join(', ')}, not ${formatRoleDisplay(expectedRole)}. Select ${formatRoleDisplay(availableRoles[0])} above to sign in.`,
+            };
+          }
+        }
+        setSession({ userId: matched.id, activeRole: chosen.role, activeOrgId: chosen.orgId });
         return {
           ok: true,
-          role: primary.role,
-          dashboardRoute: getDashboardRouteForRole(primary.role),
-          availableRoles: Array.from(new Set(matched.roles.map((r) => r.role))),
+          role: chosen.role,
+          dashboardRoute: getDashboardRouteForRole(chosen.role),
+          availableRoles,
           message: `Signed in as ${matched.fullName}.`,
         };
       }
@@ -2116,7 +2194,11 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const verifySignInOtp = useCallback(
-    async (identifier: string, token: string): Promise<AuthActionResult> => {
+    async (
+      identifier: string,
+      token: string,
+      expectedRole?: UserRole
+    ): Promise<AuthActionResult> => {
       const parsed = otpVerifySchema.safeParse({ identifier, token });
       if (!parsed.success) {
         return {
@@ -2144,12 +2226,23 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             });
         if (error) return { ok: false, message: error.message };
         if (data.user) {
-          const ctx = await hydrateFromSupabaseUser(data.user);
-          const role = ctx?.role || 'student';
+          const ctx = await hydrateFromSupabaseUser(data.user, expectedRole);
+          if (ctx?.roleMismatch && expectedRole) {
+            await supabase.auth.signOut().catch(() => {});
+            setSession(null);
+            const actual = ctx.availableRoles.map(formatRoleDisplay).join(', ') || 'another role';
+            return {
+              ok: false,
+              availableRoles: ctx.availableRoles,
+              message: `This account is registered as ${actual}, not ${formatRoleDisplay(expectedRole)}. Select ${formatRoleDisplay(ctx.availableRoles[0] || ctx.role)} above to sign in.`,
+            };
+          }
+          const role = ctx?.role || expectedRole || 'student';
           return {
             ok: true,
             role,
             dashboardRoute: getDashboardRouteForRole(role),
+            availableRoles: ctx?.availableRoles,
             message: 'Verification complete. Opening your workspace…',
           };
         }
@@ -2166,13 +2259,29 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return { ok: false, message: 'No matching account found for that identifier.' };
       }
 
-      const primary = pickPrimaryRole(matched.roles);
-      setSession({ userId: matched.id, activeRole: primary.role, activeOrgId: primary.orgId });
+      const availableRoles = Array.from(new Set(matched.roles.map((r) => r.role)));
+      const isSysAdmin = availableRoles.includes('system_admin');
+      let chosen = pickPrimaryRole(matched.roles);
+      if (expectedRole) {
+        const matchedExpected = matched.roles.find((r) => r.role === expectedRole);
+        if (matchedExpected) {
+          chosen = matchedExpected;
+        } else if (isSysAdmin) {
+          chosen = matched.roles.find((r) => r.role === 'system_admin') || chosen;
+        } else {
+          return {
+            ok: false,
+            availableRoles,
+            message: `This account is registered as ${availableRoles.map(formatRoleDisplay).join(', ')}, not ${formatRoleDisplay(expectedRole)}. Select ${formatRoleDisplay(availableRoles[0])} above to sign in.`,
+          };
+        }
+      }
+      setSession({ userId: matched.id, activeRole: chosen.role, activeOrgId: chosen.orgId });
       return {
         ok: true,
-        role: primary.role,
-        dashboardRoute: getDashboardRouteForRole(primary.role),
-        availableRoles: Array.from(new Set(matched.roles.map((r) => r.role))),
+        role: chosen.role,
+        dashboardRoute: getDashboardRouteForRole(chosen.role),
+        availableRoles,
         message: `Verified as ${matched.fullName}.`,
       };
     },
