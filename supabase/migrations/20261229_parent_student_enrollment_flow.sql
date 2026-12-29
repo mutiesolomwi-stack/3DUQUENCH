@@ -282,6 +282,17 @@ create policy "parents read linked child payments"
   on public.payments for select to authenticated
   using ((select private.is_guardian_of(student_id)) or payer_id = (select auth.uid()));
 
+-- Ensure explicit least-privilege grants (RLS still restricts every row)
+grant select on public.memberships to authenticated;
+grant select on public.guardian_student_links to authenticated;
+grant select on public.payment_intents to authenticated;
+grant select on public.entitlements to authenticated;
+
+grant select, insert, update, delete on public.memberships to service_role;
+grant select, insert, update, delete on public.guardian_student_links to service_role;
+grant select, insert, update, delete on public.payment_intents to service_role;
+grant select, insert, update, delete on public.entitlements to service_role;
+
 -- Revoke direct client writes to server-managed billing/link tables
 revoke insert, update, delete on public.guardian_student_links from anon, authenticated;
 revoke insert, update, delete on public.payment_intents from anon, authenticated;

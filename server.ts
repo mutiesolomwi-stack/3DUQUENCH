@@ -594,10 +594,10 @@ async function createApp() {
 
       const ctx = await createAuthenticatedSupabase(req, res);
       if (!ctx) return;
-      const { client, user } = ctx;
+      const { user } = ctx;
 
       // Verify caller holds parent/admin role in target org
-      const { data: memberships, error: memErr } = await client
+      const { data: memberships, error: memErr } = await admin
         .from('memberships')
         .select('org_id, role')
         .eq('user_id', user.id);

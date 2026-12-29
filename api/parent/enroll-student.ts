@@ -131,7 +131,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
     const caller = userData.user;
 
-    const { data: memberships, error: memErr } = await userClient
+    const admin = createClient(url, serviceKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    const { data: memberships, error: memErr } = await admin
       .from('memberships')
       .select('org_id, role')
       .eq('user_id', caller.id);
@@ -152,10 +156,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       });
       return;
     }
-
-    const admin = createClient(url, serviceKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
 
     // Generate unique student invitation code (username)
     let inviteCode = generateStudentInviteCode('EQ');
