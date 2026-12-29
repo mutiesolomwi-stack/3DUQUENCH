@@ -721,19 +721,22 @@ async function createApp() {
         return;
       }
 
-      // 5. Return matching courses/lessons offered by this school for that class level
+      // 5. Return matching courses/lessons offered by this school for the entire grade (regardless of stream)
       const { data: schoolClasses } = await admin
         .from('classes')
-        .select('id, title, program_name, period_name, schedule_summary, fee_full_kes, fee_per_session_kes, fee_monthly_kes, fee_installment_kes')
+        .select('id, title, program_name, cohort, period_name, schedule_summary, fee_full_kes, fee_per_session_kes, fee_monthly_kes, fee_installment_kes')
         .eq('org_id', parsed.data.orgId);
 
       const baseGrade = parsed.data.classLevel
-        .replace(/\s+(east|west|north|south|stream\s+\w+)$/i, '')
+        .replace(/\s+(?:stream\s+[a-z0-9]+|east|west|north|south|central|upper|lower|red|blue|green|yellow|white|alpha|beta|gamma|[a-f])$/i, '')
         .trim()
         .toLowerCase();
+      const baseRe = baseGrade
+        ? new RegExp(`(?:^|[^a-z0-9])${baseGrade.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^a-z0-9])`, 'i')
+        : null;
       const matchedClasses = (schoolClasses || []).filter((c: Record<string, unknown>) => {
-        const hay = `${String(c.title || '')} ${String(c.program_name || '')}`.toLowerCase();
-        return hay.includes(parsed.data.classLevel.toLowerCase()) || (baseGrade && hay.includes(baseGrade));
+        const hay = `${String(c.title || '')} ${String(c.program_name || '')} ${String(c.cohort || '')}`.toLowerCase();
+        return hay.includes(parsed.data.classLevel.toLowerCase()) || Boolean(baseRe && baseRe.test(hay));
       });
       const matchingClasses = matchedClasses.length > 0 ? matchedClasses : schoolClasses || [];
 

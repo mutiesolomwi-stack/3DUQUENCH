@@ -46,6 +46,7 @@ import {
   isCountedAsPresent,
 } from '../../lib/attendance/effectiveStatus';
 import { formatDateShort, formatEAT, formatKES } from '../../lib/verification';
+import { doesClassMatchLevel, getBaseClassLevel } from '../../lib/schemas/parentEnrollment';
 import { useOnlineStatus } from '../../lib/pwa';
 import { iosSpringSheet, playSoftChime } from '../../lib/motion';
 import type { ClassCourse, FeePlanType } from '../../types/eduquench';
@@ -80,20 +81,36 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
     (deviceStatus.status === 'pending_approval' || deviceStatus.status === 'rejected');
 
   const studentId = currentUser?.id || 'usr-student-1';
+  const mySchoolId =
+    session?.activeOrgId ||
+    currentUser?.roles.find((r) => r.role === 'student')?.orgId ||
+    state.organizations[0]?.id;
   const myEnrollments = state.enrollments.filter((e) => e.studentId === studentId);
-  const myClassIds = new Set(myEnrollments.map((e) => e.classId));
-  const myEnrolledClasses = state.classes.filter((c) => myClassIds.has(c.id));
+  const myEnrolledClassIdSet = new Set(myEnrollments.map((e) => e.classId));
+  const myClassLevel = currentUser?.classLevel || '';
+  const myBaseGrade = getBaseClassLevel(myClassLevel);
+
+  // Include ALL active lessons for the student's entire class/grade regardless of stream
+  // (plus any class explicitly enrolled/paid by their parent), strictly within their own school.
+  const myEnrolledClasses = state.classes.filter((c) => {
+    if (c.archivedAt) return false;
+    if (myEnrolledClassIdSet.has(c.id)) return true;
+    if (mySchoolId && c.orgId !== mySchoolId) return false;
+    if (myClassLevel && doesClassMatchLevel(c, myClassLevel)) return true;
+    return false;
+  });
+  const myClassIds = new Set(myEnrolledClasses.map((c) => c.id));
   const myAttendance = state.attendance.filter((r) => r.studentId === studentId);
   const myPayments = state.payments.filter((p) => p.studentId === studentId);
   const myUnreadAlerts = state.notifications.filter((n) => n.userId === studentId && !n.read);
   const myClassMessages = state.messages.filter((m) => myClassIds.has(m.classId));
   const mySchool =
-    state.organizations.find((o) => o.id === session?.activeOrgId) ||
+    state.organizations.find((o) => o.id === mySchoolId) ||
     state.organizations.find((o) =>
       currentUser?.roles.some((r) => r.orgId === o.id && r.role === 'student')
     );
 
-  // Strict data isolation: students ONLY see live/upcoming sessions for their own enrolled classes
+  // Strict data isolation: students ONLY see live/upcoming sessions for their own grade/enrolled classes
   const upcomingSessions = state.sessions
     .filter((s) => myClassIds.has(s.classId) && isUpcomingOrLiveSession(s))
     .sort((a, b) => {
@@ -598,10 +615,11 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-[19px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-              My class lessons &amp; payment status
+              {myBaseGrade ? `${myBaseGrade} lessons & payment status` : 'My class lessons & payment status'}
             </h2>
             <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
-              Showing only lessons assigned to your registered class ·{' '}
+              Showing all paid and unpaid lessons for{' '}
+              {myBaseGrade ? `${myBaseGrade} (all streams)` : 'your registered class'} ·{' '}
               {myUnreadAlerts.length} unread alert(s) · {myClassMessages.length} message(s)
             </p>
           </div>
@@ -616,20 +634,21 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
 
         {myEnrolledClasses.length === 0 ? (
           <div className="tone-paper p-6 text-center text-[13.5px] text-[var(--tone-ink-muted)]">
-            No lessons have been assigned to your class yet. Ask your parent or school admin to
-            complete course selection from their dashboard.
+            No lessons have been published for {myBaseGrade || 'your class'} yet. Ask your parent
+            or school admin to add lessons in Setup.
           </div>
         ) : (
         <div className="grid gap-4 md:grid-cols-2">
           {myEnrolledClasses.map((cls) => {
             const enrollment = myEnrollments.find((e) => e.classId === cls.id);
-            const isApproved = enrollment?.status === 'approved';
             const isPending = enrollment?.status === 'pending';
             const isRejected = enrollment?.status === 'rejected';
+            const isApproved = enrollment?.status === 'approved';
             const paid =
               isApproved &&
               enrollment &&
               ['paid', 'partial', 'exempt'].includes(enrollment.entitlementStatus);
+            const canPay = !isPending && !isRejected;
             return (
               <div key={cls.id} className="tone-paper flex flex-col justify-between p-5 sm:p-6">
                 <div>
@@ -668,15 +687,13 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                         ? 'Pending approval'
                         : isRejected
                           ? 'Request rejected'
-                          : !isApproved
-                            ? 'Approval required'
-                            : enrollment?.entitlementStatus === 'exempt'
-                              ? 'Paid · Scholarship exempt'
-                              : enrollment?.entitlementStatus === 'partial'
-                                ? 'Paid · Partial access'
-                                : enrollment?.entitlementStatus === 'paid'
-                                  ? 'Paid · Full access'
-                                  : 'Not Paid · Locked'}
+                          : enrollment?.entitlementStatus === 'exempt'
+                            ? 'Paid · Scholarship exempt'
+                            : enrollment?.entitlementStatus === 'partial'
+                              ? 'Paid · Partial access'
+                              : enrollment?.entitlementStatus === 'paid'
+                                ? 'Paid · Full access'
+                                : 'Not Paid · Locked'}
                     </span>
                   </span>
 
@@ -697,7 +714,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                         <span>QR pass</span>
                       </button>
                     )}
-                    {isApproved ? (
+                    {canPay ? (
                       <button
                         type="button"
                         onClick={() => openPayment(cls)}
@@ -708,11 +725,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                       </button>
                     ) : (
                       <span className="text-[12.5px] text-[var(--tone-ink-subtle)]">
-                        {isPending
-                          ? 'Payment unlocks after approval'
-                          : isRejected
-                            ? 'Contact your teacher'
-                            : 'Ask your parent to unlock'}
+                        {isPending ? 'Payment unlocks after approval' : 'Contact your teacher'}
                       </span>
                     )}
                   </div>

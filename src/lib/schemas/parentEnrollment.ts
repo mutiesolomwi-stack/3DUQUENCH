@@ -97,19 +97,37 @@ export function buildStudentSyntheticEmail(inviteCode: string): string {
   return `${clean}@students.eduquench.local`;
 }
 
+const STREAM_SUFFIX_RE =
+  /\s+(?:stream\s+[a-z0-9]+|east|west|north|south|central|upper|lower|red|blue|green|yellow|white|alpha|beta|gamma|[a-f])$/i;
+
 /**
- * Matches courses offered by a school to the student's selected class level
- * (e.g. "Grade 9 East" matches courses where `academicLevel` or `title`/`cohort` aligns).
+ * Strips a trailing stream label (e.g. "Grade 9 East" -> "Grade 9", "Form 2 West" -> "Form 2")
+ * so all lessons for a student's class/grade match regardless of stream.
+ */
+export function getBaseClassLevel(classLevel?: string): string {
+  const trimmed = (classLevel || '').trim();
+  if (!trimmed) return '';
+  return trimmed.replace(STREAM_SUFFIX_RE, '').trim();
+}
+
+/**
+ * Matches courses offered by a school to the student's class/grade level regardless of stream
+ * (e.g. "Grade 9 East" matches "Grade 9", "Grade 9 East", "Grade 9 West", "Grade 9 Stream B").
  */
 export function doesClassMatchLevel(
-  cls: { academicLevel?: string; title?: string; cohort?: string },
+  cls: { academicLevel?: string; title?: string; cohort?: string; programName?: string },
   classLevel: string
 ): boolean {
   const normLevel = classLevel.trim().toLowerCase();
   if (!normLevel) return true;
-  const baseGrade = normLevel.replace(/\s+(east|west|north|south|stream\s+\w+)$/i, '').trim();
-  const hay = `${cls.academicLevel || ''} ${cls.title || ''} ${cls.cohort || ''}`.toLowerCase();
+  const baseGrade = getBaseClassLevel(classLevel).toLowerCase();
+  const hay = `${cls.academicLevel || ''} ${cls.title || ''} ${cls.cohort || ''} ${cls.programName || ''}`.toLowerCase();
   if (hay.includes(normLevel)) return true;
-  if (baseGrade && hay.includes(baseGrade)) return true;
+  if (baseGrade) {
+    // Word-boundary check so "Form 1" doesn't accidentally match "Form 10" or "Grade 1" match "Grade 10"
+    const escaped = baseGrade.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i');
+    if (re.test(hay)) return true;
+  }
   return false;
 }

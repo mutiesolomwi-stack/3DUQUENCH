@@ -3,6 +3,8 @@ import { isUuid } from '../device/deviceRequestsRealtime';
 import type {
   AttendanceEvent,
   AttendanceRecord,
+  AttendanceRule,
+  ClassCourse,
   ClassSession,
   Enrollment,
   NotificationItem,
@@ -22,6 +24,7 @@ import type {
 
 export interface CriticalWorkspaceSnapshot {
   fetchedAt: string;
+  classes?: ClassCourse[];
   sessions?: ClassSession[];
   enrollments?: Enrollment[];
   attendance?: AttendanceRecord[];
@@ -53,6 +56,73 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
   const errors: string[] = [];
 
   const tasks: Array<Promise<void>> = [];
+
+  if (want('classes')) {
+    tasks.push(
+      (async () => {
+        const defaultRules: AttendanceRule = {
+          minPresencePct: 75,
+          lateThresholdMinutes: 20,
+          earlyDepartureMinutes: 20,
+          disconnectGraceMinutes: 10,
+          requiredChecksPassed: 2,
+          rotatingCodeSeconds: 30,
+          strictMode: true,
+          optionalSelfieCheck: false,
+          recordingCountsAsAttendance: true,
+        };
+        let { data, error } = await supabase
+          .from('classes')
+          .select(
+            'id, org_id, period_name, program_name, title, subject, academic_level, cohort, type, teacher_id, assistant_id, schedule_summary, fee_full_kes, fee_per_session_kes, fee_monthly_kes, fee_installment_kes, invite_code, meeting_platform, meeting_url, rules, archived_at'
+          )
+          .eq('org_id', orgId)
+          .order('created_at', { ascending: false })
+          .limit(200);
+        // Safe fallback if optional columns (subject/academic_level/archived_at) aren't migrated yet
+        if (error && /subject|academic_level|archived_at/i.test(error.message)) {
+          const fallback = await supabase
+            .from('classes')
+            .select(
+              'id, org_id, period_name, program_name, title, cohort, type, teacher_id, assistant_id, schedule_summary, fee_full_kes, fee_per_session_kes, fee_monthly_kes, fee_installment_kes, invite_code, meeting_platform, meeting_url, rules'
+            )
+            .eq('org_id', orgId)
+            .order('created_at', { ascending: false })
+            .limit(200);
+          data = fallback.data as typeof data;
+          error = fallback.error;
+        }
+        if (error) {
+          errors.push(`classes: ${error.message}`);
+          return;
+        }
+        snapshot.classes = ((data as Array<Record<string, unknown>>) || []).map((row) => ({
+          id: String(row.id),
+          orgId: String(row.org_id || orgId),
+          periodName: String(row.period_name || 'Current Term'),
+          programName: String(row.program_name || 'Secondary Curriculum'),
+          title: String(row.title || 'Untitled class'),
+          subject: String(row.subject || row.program_name || 'General'),
+          academicLevel: String(row.academic_level || row.cohort || ''),
+          cohort: String(row.cohort || ''),
+          type: (row.type as ClassCourse['type']) || 'weekly',
+          teacherId: String(row.teacher_id || ''),
+          teacherIds: row.teacher_id ? [String(row.teacher_id)] : [],
+          assistantId: row.assistant_id ? String(row.assistant_id) : undefined,
+          scheduleSummary: String(row.schedule_summary || 'Scheduled online'),
+          feeFullKES: Number(row.fee_full_kes || 0),
+          feePerSessionKES: Number(row.fee_per_session_kes || 0),
+          feeMonthlyKES: Number(row.fee_monthly_kes || 0),
+          feeInstallmentKES: Number(row.fee_installment_kes || 0),
+          inviteCode: String(row.invite_code || ''),
+          meetingPlatform: (row.meeting_platform as ClassCourse['meetingPlatform']) || 'google_meet',
+          meetingUrl: String(row.meeting_url || ''),
+          rules: (row.rules as AttendanceRule) || defaultRules,
+          archivedAt: row.archived_at ? String(row.archived_at) : undefined,
+        }));
+      })()
+    );
+  }
 
   if (want('sessions')) {
     tasks.push(

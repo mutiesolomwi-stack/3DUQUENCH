@@ -18,6 +18,7 @@ import { StatusBadge } from '../StatusBadge';
 import { formatDateShort, formatEAT, formatKES } from '../../lib/verification';
 import {
   doesClassMatchLevel,
+  getBaseClassLevel,
   KENYAN_CLASS_LEVELS,
 } from '../../lib/schemas/parentEnrollment';
 import { iosSpringSheet, playSoftChime } from '../../lib/motion';
@@ -36,6 +37,11 @@ export const ParentView: React.FC = () => {
 
   const activeOrgId = session?.activeOrgId || state.organizations[0]?.id || 'org-1';
   const activeOrg = state.organizations.find((o) => o.id === activeOrgId) || state.organizations[0];
+
+  const schoolClasses = useMemo(
+    () => state.classes.filter((c) => c.orgId === activeOrgId && !c.archivedAt),
+    [activeOrgId, state.classes]
+  );
 
   const linkedChildren = useMemo(() => {
     const ids = new Set(currentUser?.linkedChildIds || []);
@@ -79,34 +85,47 @@ export const ParentView: React.FC = () => {
   } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const openEnrollModal = () => {
+  const [showAllSchoolClassesInWizard, setShowAllSchoolClassesInWizard] = useState(false);
+
+  const openEnrollModal = (defaultClassLevel?: string) => {
     setWizardStep('enroll');
     setChildFullName('');
     setChildAdmNo('');
-    setChildClassLevel('Grade 9 East');
+    const matchedOption = defaultClassLevel
+      ? KENYAN_CLASS_LEVELS.find((lvl) =>
+          doesClassMatchLevel({ academicLevel: defaultClassLevel, title: defaultClassLevel }, lvl)
+        )
+      : undefined;
+    setChildClassLevel(matchedOption || 'Grade 9 East');
     setEnrollError(null);
     setPayError(null);
     setPayConfirmation(null);
     setActiveChild(null);
     setSelectedClassIds([]);
+    setShowAllSchoolClassesInWizard(false);
     setModalOpen(true);
   };
 
-  const openPayModalForChild = (child: Profile) => {
+  const openPayModalForChild = (child: Profile, preselectClassId?: string) => {
     const childOrgId =
       child.roles.find((r) => r.role === 'student')?.orgId || activeOrgId;
     const childLevel = child.classLevel || 'Grade 9 East';
-    const orgClasses = state.classes.filter((c) => c.orgId === childOrgId);
+    const orgClasses = state.classes.filter((c) => c.orgId === childOrgId && !c.archivedAt);
     const matched = orgClasses.filter((c) => doesClassMatchLevel(c, childLevel));
     const list = matched.length > 0 ? matched : orgClasses;
-    const unpaidIds = list
-      .filter((cls) => {
-        const enr = state.enrollments.find(
-          (e) => e.studentId === child.id && e.classId === cls.id
-        );
-        return !enr || !['paid', 'exempt'].includes(enr.entitlementStatus);
-      })
-      .map((c) => c.id);
+    const unpaidIds = preselectClassId
+      ? [preselectClassId]
+      : list
+          .filter((cls) => {
+            const enr = state.enrollments.find(
+              (e) => e.studentId === child.id && e.classId === cls.id
+            );
+            return !enr || !['paid', 'exempt'].includes(enr.entitlementStatus);
+          })
+          .map((c) => c.id);
+
+    const preselectedOutsideGrade =
+      Boolean(preselectClassId) && !matched.some((c) => c.id === preselectClassId);
 
     setActiveChild({
       id: child.id,
@@ -117,6 +136,7 @@ export const ParentView: React.FC = () => {
       inviteCode: child.studentInviteCode,
     });
     setSelectedClassIds(unpaidIds);
+    setShowAllSchoolClassesInWizard(preselectedOutsideGrade || matched.length === 0);
     setPlanType('full_course');
     setMpesaPhone(currentUser?.phone || '+254712345678');
     setPayError(null);
@@ -155,14 +175,24 @@ export const ParentView: React.FC = () => {
     }
   };
 
-  const availableCoursesForWizard = useMemo(() => {
+  const allOrgCoursesForWizard = useMemo(() => {
     if (!activeChild) return [];
-    const orgClasses = state.classes.filter((c) => c.orgId === activeChild.orgId);
-    const matched = orgClasses.filter((c) =>
+    return state.classes.filter((c) => c.orgId === activeChild.orgId && !c.archivedAt);
+  }, [activeChild, state.classes]);
+
+  const gradeMatchedCoursesForWizard = useMemo(() => {
+    if (!activeChild) return [];
+    return allOrgCoursesForWizard.filter((c) =>
       doesClassMatchLevel(c, activeChild.classLevel)
     );
-    return matched.length > 0 ? matched : orgClasses;
-  }, [activeChild, state.classes]);
+  }, [activeChild, allOrgCoursesForWizard]);
+
+  const availableCoursesForWizard = useMemo(() => {
+    if (showAllSchoolClassesInWizard || gradeMatchedCoursesForWizard.length === 0) {
+      return allOrgCoursesForWizard;
+    }
+    return gradeMatchedCoursesForWizard;
+  }, [allOrgCoursesForWizard, gradeMatchedCoursesForWizard, showAllSchoolClassesInWizard]);
 
   const priceForCourse = (cls: (typeof state.classes)[number]) => {
     if (planType === 'per_session') return cls.feePerSessionKES;
@@ -228,7 +258,7 @@ export const ParentView: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={openEnrollModal}
+          onClick={() => openEnrollModal()}
           className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 rounded-full bg-[var(--tone-accent)] px-6 text-[14px] font-medium text-[var(--tone-ink-on-accent)] transition-transform hover:bg-[var(--tone-accent-hover)] active:scale-[0.98]"
         >
           <UserPlus className="h-4 w-4" strokeWidth={1.85} />
@@ -247,11 +277,11 @@ export const ParentView: React.FC = () => {
           </h2>
           <p className="mt-1.5 max-w-md text-[14px] leading-relaxed text-[var(--tone-ink-muted)]">
             Add your child&apos;s name, admission number, and class to generate their student login
-            code automatically. You can then choose lessons and pay via M-Pesa to unlock access.
+            code automatically. You can then choose lessons from {activeOrg?.name || 'your school'} below and pay via M-Pesa to unlock access.
           </p>
           <button
             type="button"
-            onClick={openEnrollModal}
+            onClick={() => openEnrollModal()}
             className="mt-6 inline-flex h-11 items-center gap-2 rounded-full bg-[var(--tone-accent)] px-6 text-[14px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
           >
             <Plus className="h-4 w-4" strokeWidth={2} />
@@ -261,20 +291,38 @@ export const ParentView: React.FC = () => {
       ) : (
         linkedChildren.map((child) => {
           const childEnrollments = state.enrollments.filter((e) => e.studentId === child.id);
+          const childOrg =
+            state.organizations.find((o) =>
+              child.roles.some((r) => r.orgId === o.id && r.role === 'student')
+            ) || activeOrg;
+          const childOrgId = childOrg?.id || activeOrgId;
+          const childLevel = child.classLevel || '';
+          const childBaseGrade = getBaseClassLevel(childLevel) || childLevel || 'Class';
+          // Show every class offered for the student's entire grade (regardless of stream) + any explicit enrollments
+          const childOrgClasses = state.classes.filter(
+            (c) => c.orgId === childOrgId && !c.archivedAt
+          );
+          const gradeClasses = childLevel
+            ? childOrgClasses.filter((c) => doesClassMatchLevel(c, childLevel))
+            : [];
+          const enrolledClassIds = new Set(childEnrollments.map((e) => e.classId));
+          const childVisibleClasses = [
+            ...gradeClasses,
+            ...childOrgClasses.filter(
+              (c) => enrolledClassIds.has(c.id) && !gradeClasses.some((g) => g.id === c.id)
+            ),
+          ];
           const records = state.attendance.filter((r) => r.studentId === child.id);
           const payments = state.payments.filter((p) => p.studentId === child.id);
           const verified = records.filter((r) =>
             ['verified_present', 'excused', 'overridden'].includes(r.status)
           ).length;
           const pct = records.length ? Math.round((verified / records.length) * 100) : 0;
-          const childOrg =
-            state.organizations.find((o) =>
-              child.roles.some((r) => r.orgId === o.id && r.role === 'student')
-            ) || activeOrg;
-          const paidCount = childEnrollments.filter((e) =>
-            ['paid', 'partial', 'exempt'].includes(e.entitlementStatus)
-          ).length;
-          const unpaidCount = childEnrollments.length - paidCount;
+          const paidCount = childVisibleClasses.filter((cls) => {
+            const enr = childEnrollments.find((e) => e.classId === cls.id);
+            return enr && ['paid', 'partial', 'exempt'].includes(enr.entitlementStatus);
+          }).length;
+          const unpaidCount = Math.max(0, childVisibleClasses.length - paidCount);
 
           return (
             <section key={child.id} className="space-y-5">
@@ -376,64 +424,78 @@ export const ParentView: React.FC = () => {
               {/* Lessons / Payment Status + Receipts + Attendance */}
               <div className="grid gap-5 lg:grid-cols-12">
                 <div className="tone-paper overflow-hidden lg:col-span-7">
-                  <div className="flex items-center justify-between border-b border-[var(--tone-border)] px-5 py-4">
-                    <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
-                      Class lessons &amp; payment status
-                    </h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border)] px-5 py-4">
+                    <div>
+                      <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
+                        {childBaseGrade} lessons &amp; payment status
+                      </h3>
+                      <p className="text-[12px] text-[var(--tone-ink-subtle)]">
+                        All lessons for {childBaseGrade} regardless of stream
+                      </p>
+                    </div>
                     <span className="tabular-nums text-[12.5px] text-[var(--tone-ink-subtle)]">
                       {paidCount} paid · {unpaidCount} unpaid
                     </span>
                   </div>
                   <div className="divide-y divide-[var(--tone-border)]">
-                    {childEnrollments.length === 0 ? (
+                    {childVisibleClasses.length === 0 ? (
                       <div className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)]">
-                        No lessons selected yet. Click <strong>Select courses &amp; pay</strong> to
-                        pick lessons for {child.classLevel || 'this class'}.
+                        No lessons published for {childBaseGrade} yet. Click{' '}
+                        <strong>Select courses &amp; pay</strong> to browse all classes offered by{' '}
+                        {childOrg?.name || 'the school'}.
                       </div>
                     ) : (
-                      childEnrollments.map((enr) => {
-                        const cls = state.classes.find((c) => c.id === enr.classId);
-                        const isPaid = ['paid', 'partial', 'exempt'].includes(
-                          enr.entitlementStatus
+                      childVisibleClasses.map((cls) => {
+                        const enr = childEnrollments.find((e) => e.classId === cls.id);
+                        const isPaid = Boolean(
+                          enr && ['paid', 'partial', 'exempt'].includes(enr.entitlementStatus)
                         );
                         return (
                           <div
-                            key={enr.id}
+                            key={cls.id}
                             className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-[13.5px]"
                           >
                             <div className="min-w-0">
-                              <p className="font-medium text-[var(--tone-ink)]">
-                                {cls?.title || enr.classId}
-                              </p>
+                              <p className="font-medium text-[var(--tone-ink)]">{cls.title}</p>
                               <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
-                                {cls?.scheduleSummary || 'Scheduled lesson'} ·{' '}
-                                <span className="tabular-nums">
-                                  {cls ? formatKES(cls.feeFullKES) : '—'}
-                                </span>
+                                {cls.academicLevel || cls.programName} ·{' '}
+                                {cls.scheduleSummary || 'Scheduled lesson'} ·{' '}
+                                <span className="tabular-nums">{formatKES(cls.feeFullKES)}</span>
                               </p>
                             </div>
-                            <span
-                              className={`inline-flex items-center gap-1.5 text-[12.5px] font-semibold ${
-                                isPaid
-                                  ? 'text-[var(--tone-success)]'
-                                  : 'text-[var(--tone-warning)]'
-                              }`}
-                            >
-                              {isPaid ? (
-                                <CheckCircle2 className="h-4 w-4" strokeWidth={1.85} />
-                              ) : (
-                                <Lock className="h-4 w-4" strokeWidth={1.85} />
-                              )}
-                              <span>
-                                {enr.entitlementStatus === 'exempt'
-                                  ? 'Exempt · Unlocked'
-                                  : enr.entitlementStatus === 'partial'
-                                    ? 'Partial · Unlocked'
-                                    : enr.entitlementStatus === 'paid'
-                                      ? 'Paid · Unlocked'
-                                      : 'Not paid · Locked'}
+                            <div className="flex items-center gap-3">
+                              <span
+                                className={`inline-flex items-center gap-1.5 text-[12.5px] font-semibold ${
+                                  isPaid
+                                    ? 'text-[var(--tone-success)]'
+                                    : 'text-[var(--tone-warning)]'
+                                }`}
+                              >
+                                {isPaid ? (
+                                  <CheckCircle2 className="h-4 w-4" strokeWidth={1.85} />
+                                ) : (
+                                  <Lock className="h-4 w-4" strokeWidth={1.85} />
+                                )}
+                                <span>
+                                  {enr?.entitlementStatus === 'exempt'
+                                    ? 'Exempt · Unlocked'
+                                    : enr?.entitlementStatus === 'partial'
+                                      ? 'Partial · Unlocked'
+                                      : enr?.entitlementStatus === 'paid'
+                                        ? 'Paid · Unlocked'
+                                        : 'Not paid · Locked'}
+                                </span>
                               </span>
-                            </span>
+                              {!isPaid && (
+                                <button
+                                  type="button"
+                                  onClick={() => openPayModalForChild(child, cls.id)}
+                                  className="rounded-full bg-[var(--tone-accent)] px-3 py-1 text-[12px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+                                >
+                                  Pay
+                                </button>
+                              )}
+                            </div>
                           </div>
                         );
                       })
@@ -514,6 +576,109 @@ export const ParentView: React.FC = () => {
           );
         })
       )}
+
+      {/* School Classes Catalog — All classes created for the parent's registered school */}
+      <section className="tone-paper overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--tone-border)] px-5 py-4 sm:px-6">
+          <div>
+            <h2 className="text-[18px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
+              Classes offered by {activeOrg?.name || 'your school'}
+            </h2>
+            <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
+              Select any class below to enroll your child or pay lesson fees via M-Pesa
+            </p>
+          </div>
+          <span className="tabular-nums text-[12.5px] text-[var(--tone-ink-subtle)]">
+            {schoolClasses.length} active class{schoolClasses.length === 1 ? '' : 'es'}
+          </span>
+        </div>
+
+        {schoolClasses.length === 0 ? (
+          <div className="p-6 text-[13.5px] text-[var(--tone-ink-muted)]">
+            No classes have been published by {activeOrg?.name || 'your school'} yet. Once your
+            School Admin creates classes in Setup, they will appear here automatically.
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--tone-border)]">
+            {schoolClasses.map((cls) => {
+              const teacher = state.profiles.find((p) => p.id === cls.teacherId);
+              const primaryChild = linkedChildren[0] || null;
+              const childMatches = linkedChildren.filter((ch) =>
+                ch.classLevel ? doesClassMatchLevel(cls, ch.classLevel) : false
+              );
+              const targetChild = childMatches[0] || primaryChild;
+              const targetEnrollment = targetChild
+                ? state.enrollments.find(
+                    (e) => e.studentId === targetChild.id && e.classId === cls.id
+                  )
+                : undefined;
+              const isPaidForTarget = Boolean(
+                targetEnrollment &&
+                  ['paid', 'partial', 'exempt'].includes(targetEnrollment.entitlementStatus)
+              );
+              return (
+                <div
+                  key={cls.id}
+                  className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[12px] font-medium text-[var(--tone-ink-subtle)]">
+                      {cls.academicLevel || cls.cohort || cls.programName} · {cls.periodName}
+                    </p>
+                    <h3 className="mt-0.5 text-[15.5px] font-semibold text-[var(--tone-ink)]">
+                      {cls.title}
+                    </h3>
+                    <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-muted)]">
+                      {cls.scheduleSummary}
+                      {teacher ? ` · ${teacher.fullName}` : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 sm:shrink-0">
+                    <div className="text-left sm:text-right">
+                      <p className="tabular-nums text-[15px] font-semibold text-[var(--tone-ink)]">
+                        {formatKES(cls.feeFullKES)}
+                      </p>
+                      <p className="tabular-nums text-[11.5px] text-[var(--tone-ink-subtle)]">
+                        Per lesson {formatKES(cls.feePerSessionKES)}
+                      </p>
+                    </div>
+                    {linkedChildren.length === 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => openEnrollModal(cls.academicLevel || cls.title)}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+                      >
+                        <UserPlus className="h-3.5 w-3.5" strokeWidth={1.8} />
+                        <span>Enroll child</span>
+                      </button>
+                    ) : isPaidForTarget && targetChild ? (
+                      <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--tone-success)]">
+                        <CheckCircle2 className="h-4 w-4" strokeWidth={1.85} />
+                        <span>Paid for {targetChild.fullName.split(' ')[0]}</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openPayModalForChild(targetChild!, cls.id)}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+                      >
+                        <Wallet className="h-3.5 w-3.5" strokeWidth={1.8} />
+                        <span>
+                          Select &amp; pay
+                          {linkedChildren.length > 1 && targetChild
+                            ? ` (${targetChild.fullName.split(' ')[0]})`
+                            : ''}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {/* Enroll Student -> Select Courses -> M-Pesa Payment Modal */}
       <AnimatePresence>
@@ -684,15 +849,31 @@ export const ParentView: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Courses for this specific class */}
+                  {/* Courses for this specific class (and optional toggle for all school classes) */}
                   <div>
-                    <div className="mb-2 flex items-center justify-between">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                       <p className="text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
-                        Lessons offered for {activeChild.classLevel}
+                        {showAllSchoolClassesInWizard || gradeMatchedCoursesForWizard.length === 0
+                          ? `All classes offered by ${activeOrg?.name || 'school'}`
+                          : `Lessons for ${getBaseClassLevel(activeChild.classLevel) || activeChild.classLevel} (all streams)`}
                       </p>
-                      <span className="tabular-nums text-[12px] text-[var(--tone-ink-subtle)]">
-                        {selectedClassIds.length} selected
-                      </span>
+                      <div className="flex items-center gap-3">
+                        {gradeMatchedCoursesForWizard.length > 0 &&
+                          allOrgCoursesForWizard.length > gradeMatchedCoursesForWizard.length && (
+                            <button
+                              type="button"
+                              onClick={() => setShowAllSchoolClassesInWizard((v) => !v)}
+                              className="text-[12px] font-medium text-[var(--tone-accent)] hover:underline"
+                            >
+                              {showAllSchoolClassesInWizard
+                                ? `Show ${getBaseClassLevel(activeChild.classLevel)} only`
+                                : `Show all ${allOrgCoursesForWizard.length} classes`}
+                            </button>
+                          )}
+                        <span className="tabular-nums text-[12px] text-[var(--tone-ink-subtle)]">
+                          {selectedClassIds.length} selected
+                        </span>
+                      </div>
                     </div>
                     <div className="divide-y divide-[var(--tone-border)] rounded-xl border border-[var(--tone-border)]">
                       {availableCoursesForWizard.length === 0 ? (

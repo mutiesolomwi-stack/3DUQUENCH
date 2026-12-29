@@ -1214,6 +1214,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         };
         return {
           ...prev,
+          classes: mergeById(prev.classes, snap.classes),
           sessions: mergeById(prev.sessions, snap.sessions),
           enrollments: mergeById(prev.enrollments, snap.enrollments),
           attendance: mergeById(prev.attendance, snap.attendance),
@@ -1277,6 +1278,10 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         },
         {
           table: 'overrides',
+          filter: orgFilter,
+        },
+        {
+          table: 'classes',
           filter: orgFilter,
         },
         {
