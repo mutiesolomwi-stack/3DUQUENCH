@@ -45,10 +45,14 @@ interface RawProfileRow {
   email?: string | null;
   phone?: string | null;
   admission_no?: string | null;
+  student_invite_code?: string | null;
+  class_level?: string | null;
+  created_by_parent_id?: string | null;
   learner_upi?: string | null;
   is_minor?: boolean | null;
   guardian_name?: string | null;
   guardian_phone?: string | null;
+  guardian_consent_at?: string | null;
   approved?: boolean | null;
   registered_device?: string | null;
 }
@@ -118,10 +122,18 @@ function mapProfile(
     admissionNo:
       raw?.admission_no ||
       (typeof metadata?.admission_no === 'string' ? metadata.admission_no : undefined),
+    studentInviteCode:
+      raw?.student_invite_code ||
+      (typeof metadata?.student_invite_code === 'string' ? metadata.student_invite_code : undefined),
+    classLevel:
+      raw?.class_level ||
+      (typeof metadata?.class_level === 'string' ? metadata.class_level : undefined),
+    createdByParentId: raw?.created_by_parent_id || undefined,
     learnerUpi: raw?.learner_upi || undefined,
     isMinor: Boolean(raw?.is_minor ?? metadata?.is_minor),
     guardianName: raw?.guardian_name || undefined,
     guardianPhone: raw?.guardian_phone || undefined,
+    guardianConsentAt: raw?.guardian_consent_at || undefined,
     registeredDevice: raw?.registered_device || undefined,
     roles: memberships,
     avatarInitials: buildInitials(fullName),
@@ -239,9 +251,19 @@ export async function fetchAuthoritativeAccountContext(user: {
     const [profileRes, membershipRes, prefsRes] = await Promise.all([
       supabase
         .from('profiles')
-        .select('id, full_name, email, phone, admission_no, is_minor, guardian_name, guardian_phone, approved')
+        .select('id, full_name, email, phone, admission_no, student_invite_code, class_level, created_by_parent_id, is_minor, guardian_name, guardian_phone, guardian_consent_at, approved')
         .eq('id', user.id)
-        .maybeSingle(),
+        .maybeSingle()
+        .then(async (res) => {
+          if (res.error && /student_invite_code|class_level|created_by_parent_id|guardian_consent_at/i.test(res.error.message)) {
+            return supabase!
+              .from('profiles')
+              .select('id, full_name, email, phone, admission_no, is_minor, guardian_name, guardian_phone, approved')
+              .eq('id', user.id)
+              .maybeSingle();
+          }
+          return res;
+        }),
       supabase
         .from('memberships')
         .select('org_id, role')

@@ -7,6 +7,7 @@ import {
   KeyRound,
   Lock,
   Plus,
+  Radio,
   Receipt,
   ShieldCheck,
   UserPlus,
@@ -14,8 +15,14 @@ import {
   X,
 } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
-import { StatusBadge } from '../StatusBadge';
+import { EffectiveStatusBadge } from '../StatusBadge';
 import { formatDateShort, formatEAT, formatKES } from '../../lib/verification';
+import {
+  getAttendanceStatusDetails,
+  getEffectiveAttendanceStatus,
+  isCountedAsPresent,
+} from '../../lib/attendance/effectiveStatus';
+import { isUpcomingOrLiveSession } from '../../lib/dashboard/dashboardService';
 import {
   doesClassMatchLevel,
   getBaseClassLevel,
@@ -51,6 +58,31 @@ export const ParentView: React.FC = () => {
         (ids.has(p.id) || p.createdByParentId === currentUser?.id)
     );
   }, [currentUser, state.profiles]);
+
+  const [focusedChildId, setFocusedChildId] = useState<'all' | string>('all');
+  const visibleChildren = useMemo(() => {
+    if (focusedChildId === 'all') return linkedChildren;
+    const hit = linkedChildren.filter((c) => c.id === focusedChildId);
+    return hit.length > 0 ? hit : linkedChildren;
+  }, [focusedChildId, linkedChildren]);
+
+  const familyStats = useMemo(() => {
+    const childIds = new Set(linkedChildren.map((c) => c.id));
+    const allRecs = state.attendance.filter((r) => childIds.has(r.studentId));
+    const verified = allRecs.filter((r) =>
+      isCountedAsPresent(getEffectiveAttendanceStatus(r, state.overrides))
+    ).length;
+    const overallPct = allRecs.length ? Math.round((verified / allRecs.length) * 100) : 0;
+    const paidLessons = state.enrollments.filter(
+      (e) => childIds.has(e.studentId) && ['paid', 'partial', 'exempt'].includes(e.entitlementStatus)
+    ).length;
+    return {
+      learnerCount: linkedChildren.length,
+      overallPct,
+      paidLessons,
+      totalSessions: allRecs.length,
+    };
+  }, [linkedChildren, state.attendance, state.enrollments, state.overrides]);
 
   // Modal state for Enroll Student + Course Selection + Payment
   const [modalOpen, setModalOpen] = useState(false);
@@ -266,6 +298,69 @@ export const ParentView: React.FC = () => {
         </button>
       </div>
 
+      {/* Registered Learners Overview + Switcher */}
+      {linkedChildren.length > 0 && (
+        <section className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="tone-paper px-4 py-3.5">
+              <p className="text-[12px] text-[var(--tone-ink-subtle)]">Registered learners</p>
+              <p className="tabular-nums mt-1 text-[26px] font-semibold leading-none text-[var(--tone-ink)]">
+                {familyStats.learnerCount}
+              </p>
+            </div>
+            <div className="tone-paper px-4 py-3.5">
+              <p className="text-[12px] text-[var(--tone-ink-subtle)]">Overall attendance</p>
+              <p className="tabular-nums mt-1 text-[26px] font-semibold leading-none text-[var(--tone-ink)]">
+                {familyStats.overallPct}%
+              </p>
+            </div>
+            <div className="tone-paper px-4 py-3.5">
+              <p className="text-[12px] text-[var(--tone-ink-subtle)]">Paid lessons</p>
+              <p className="tabular-nums mt-1 text-[26px] font-semibold leading-none text-[var(--tone-ink)]">
+                {familyStats.paidLessons}
+              </p>
+            </div>
+            <div className="tone-paper px-4 py-3.5">
+              <p className="text-[12px] text-[var(--tone-ink-subtle)]">Tracked sessions</p>
+              <p className="tabular-nums mt-1 text-[26px] font-semibold leading-none text-[var(--tone-ink)]">
+                {familyStats.totalSessions}
+              </p>
+            </div>
+          </div>
+
+          {linkedChildren.length > 1 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setFocusedChildId('all')}
+                className={`h-9 rounded-full border px-4 text-[13px] font-medium transition-colors ${
+                  focusedChildId === 'all'
+                    ? 'border-[var(--tone-accent)] bg-[var(--tone-accent-soft)] text-[var(--tone-accent)]'
+                    : 'border-[var(--tone-border)] bg-[var(--tone-paper)] text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]'
+                }`}
+              >
+                All learners ({linkedChildren.length})
+              </button>
+              {linkedChildren.map((ch) => (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => setFocusedChildId(ch.id)}
+                  className={`h-9 rounded-full border px-4 text-[13px] font-medium transition-colors ${
+                    focusedChildId === ch.id
+                      ? 'border-[var(--tone-accent)] bg-[var(--tone-accent-soft)] text-[var(--tone-accent)]'
+                      : 'border-[var(--tone-border)] bg-[var(--tone-paper)] text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]'
+                  }`}
+                >
+                  {ch.fullName}
+                  {ch.classLevel ? ` · ${ch.classLevel}` : ''}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Empty State */}
       {linkedChildren.length === 0 ? (
         <section className="tone-paper flex flex-col items-center justify-center px-6 py-14 text-center">
@@ -289,7 +384,7 @@ export const ParentView: React.FC = () => {
           </button>
         </section>
       ) : (
-        linkedChildren.map((child) => {
+        visibleChildren.map((child) => {
           const childEnrollments = state.enrollments.filter((e) => e.studentId === child.id);
           const childOrg =
             state.organizations.find((o) =>
@@ -312,12 +407,37 @@ export const ParentView: React.FC = () => {
               (c) => enrolledClassIds.has(c.id) && !gradeClasses.some((g) => g.id === c.id)
             ),
           ];
-          const records = state.attendance.filter((r) => r.studentId === child.id);
+          const childVisibleClassIds = new Set(childVisibleClasses.map((c) => c.id));
+
+          const records = state.attendance
+            .filter((r) => r.studentId === child.id)
+            .sort((a, b) => {
+              const ta = new Date(a.joinedAt || state.sessions.find((s) => s.id === a.sessionId)?.startsAt || 0).getTime();
+              const tb = new Date(b.joinedAt || state.sessions.find((s) => s.id === b.sessionId)?.startsAt || 0).getTime();
+              return tb - ta;
+            });
           const payments = state.payments.filter((p) => p.studentId === child.id);
-          const verified = records.filter((r) =>
-            ['verified_present', 'excused', 'overridden'].includes(r.status)
+          const effectiveStatuses = records.map((r) =>
+            getEffectiveAttendanceStatus(r, state.overrides)
+          );
+          const verified = effectiveStatuses.filter((st) => isCountedAsPresent(st)).length;
+          const lateCount = effectiveStatuses.filter((st) => st === 'late').length;
+          const excusedCount = effectiveStatuses.filter((st) => st === 'excused').length;
+          const missedCount = effectiveStatuses.filter((st) =>
+            ['absent', 'left_early', 'insufficient_checks'].includes(st)
           ).length;
           const pct = records.length ? Math.round((verified / records.length) * 100) : 0;
+
+          const liveOrNextSession = state.sessions
+            .filter((s) => childVisibleClassIds.has(s.classId) && isUpcomingOrLiveSession(s))
+            .sort((a, b) => {
+              if (a.windowOpen !== b.windowOpen) return a.windowOpen ? -1 : 1;
+              return new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime();
+            })[0] || null;
+          const liveOrNextClass = liveOrNextSession
+            ? childVisibleClasses.find((c) => c.id === liveOrNextSession.classId)
+            : undefined;
+
           const paidCount = childVisibleClasses.filter((cls) => {
             const enr = childEnrollments.find((e) => e.classId === cls.id);
             return enr && ['paid', 'partial', 'exempt'].includes(enr.entitlementStatus);
@@ -326,14 +446,14 @@ export const ParentView: React.FC = () => {
 
           return (
             <section key={child.id} className="space-y-5">
-              {/* Student Profile + Generated Login Credentials */}
+              {/* Student Profile + Attendance Summary + Login Credentials */}
               <div className="tone-paper p-6">
                 <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
                   <div>
                     <p className="text-[12.5px] font-medium text-[var(--tone-ink-subtle)]">
                       {childOrg?.name || 'School'} · {child.classLevel || 'Assigned class'} ·{' '}
                       <span className="font-mono-code text-[var(--tone-accent)]">
-                        {child.admissionNo}
+                        {child.admissionNo || 'No admission no.'}
                       </span>
                     </p>
                     <h2 className="mt-1 text-[24px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
@@ -353,12 +473,12 @@ export const ParentView: React.FC = () => {
 
                   <div className="flex flex-wrap items-center gap-6">
                     <div className="text-left lg:text-right">
-                      <p className="text-[12px] text-[var(--tone-ink-subtle)]">Attendance</p>
+                      <p className="text-[12px] text-[var(--tone-ink-subtle)]">Attendance rate</p>
                       <p className="tabular-nums text-[32px] font-semibold leading-none text-[var(--tone-ink)]">
                         {pct}%
                       </p>
                       <p className="tabular-nums mt-1 text-[12px] text-[var(--tone-ink-muted)]">
-                        {verified} of {records.length} sessions
+                        {verified} of {records.length} sessions verified
                       </p>
                     </div>
                     <button
@@ -376,9 +496,59 @@ export const ParentView: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Attendance Progress Bar & Status Breakdown */}
+                <div className="mt-5 border-t border-[var(--tone-border)] pt-4">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--tone-paper-muted)]">
+                    <div
+                      className="h-full rounded-full bg-[var(--tone-success)] transition-all duration-300"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  <div className="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-1 text-[12.5px] text-[var(--tone-ink-muted)]">
+                    <span className="tabular-nums">
+                      <strong className="text-[var(--tone-success)]">{verified}</strong> verified
+                    </span>
+                    <span className="tabular-nums">
+                      <strong className="text-[var(--tone-warning)]">{lateCount}</strong> late
+                    </span>
+                    <span className="tabular-nums">
+                      <strong className="text-[var(--tone-danger)]">{missedCount}</strong> missed / incomplete
+                    </span>
+                    <span className="tabular-nums">
+                      <strong className="text-[var(--tone-ink)]">{excusedCount}</strong> excused
+                    </span>
+                  </div>
+                </div>
+
+                {/* Live or Upcoming Lesson Notice */}
+                {liveOrNextSession && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)]/40 px-4 py-2.5 text-[13px]">
+                    <div className="flex items-center gap-2">
+                      <Radio
+                        className={`h-4 w-4 shrink-0 ${
+                          liveOrNextSession.windowOpen
+                            ? 'text-[var(--tone-success)]'
+                            : 'text-[var(--tone-accent)]'
+                        }`}
+                        strokeWidth={1.9}
+                      />
+                      <span className="text-[var(--tone-ink)]">
+                        <strong>
+                          {liveOrNextSession.windowOpen ? 'Live now:' : 'Next lesson:'}
+                        </strong>{' '}
+                        {liveOrNextClass?.title ? `${liveOrNextClass.title} — ` : ''}
+                        {liveOrNextSession.title}
+                      </span>
+                    </div>
+                    <span className="tabular-nums text-[12px] text-[var(--tone-ink-muted)]">
+                      {formatEAT(liveOrNextSession.startsAt, true)}
+                    </span>
+                  </div>
+                )}
+
                 {/* Student Portal Login Strip */}
                 {child.studentInviteCode && (
-                  <div className="mt-5 flex flex-col gap-3 border-t border-[var(--tone-border)] pt-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="mt-4 flex flex-col gap-3 border-t border-[var(--tone-border)] pt-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex items-start gap-2.5">
                       <KeyRound
                         className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-accent)]"
@@ -421,13 +591,13 @@ export const ParentView: React.FC = () => {
                 )}
               </div>
 
-              {/* Lessons / Payment Status + Receipts + Attendance */}
+              {/* Lessons / Attendance by Subject + Receipts + Full Lesson Log */}
               <div className="grid gap-5 lg:grid-cols-12">
                 <div className="tone-paper overflow-hidden lg:col-span-7">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border)] px-5 py-4">
                     <div>
                       <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
-                        {childBaseGrade} lessons &amp; payment status
+                        {childBaseGrade} lessons, attendance &amp; fees
                       </h3>
                       <p className="text-[12px] text-[var(--tone-ink-subtle)]">
                         All lessons for {childBaseGrade} regardless of stream
@@ -450,51 +620,75 @@ export const ParentView: React.FC = () => {
                         const isPaid = Boolean(
                           enr && ['paid', 'partial', 'exempt'].includes(enr.entitlementStatus)
                         );
+                        const classRecs = records.filter((r) => r.classId === cls.id);
+                        const classVerified = classRecs.filter((r) =>
+                          isCountedAsPresent(getEffectiveAttendanceStatus(r, state.overrides))
+                        ).length;
+                        const classPct = classRecs.length
+                          ? Math.round((classVerified / classRecs.length) * 100)
+                          : 0;
                         return (
                           <div
                             key={cls.id}
-                            className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-[13.5px]"
+                            className="space-y-2.5 px-5 py-3.5 text-[13.5px]"
                           >
-                            <div className="min-w-0">
-                              <p className="font-medium text-[var(--tone-ink)]">{cls.title}</p>
-                              <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
-                                {cls.academicLevel || cls.programName} ·{' '}
-                                {cls.scheduleSummary || 'Scheduled lesson'} ·{' '}
-                                <span className="tabular-nums">{formatKES(cls.feeFullKES)}</span>
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-3">
-                              <span
-                                className={`inline-flex items-center gap-1.5 text-[12.5px] font-semibold ${
-                                  isPaid
-                                    ? 'text-[var(--tone-success)]'
-                                    : 'text-[var(--tone-warning)]'
-                                }`}
-                              >
-                                {isPaid ? (
-                                  <CheckCircle2 className="h-4 w-4" strokeWidth={1.85} />
-                                ) : (
-                                  <Lock className="h-4 w-4" strokeWidth={1.85} />
-                                )}
-                                <span>
-                                  {enr?.entitlementStatus === 'exempt'
-                                    ? 'Exempt · Unlocked'
-                                    : enr?.entitlementStatus === 'partial'
-                                      ? 'Partial · Unlocked'
-                                      : enr?.entitlementStatus === 'paid'
-                                        ? 'Paid · Unlocked'
-                                        : 'Not paid · Locked'}
-                                </span>
-                              </span>
-                              {!isPaid && (
-                                <button
-                                  type="button"
-                                  onClick={() => openPayModalForChild(child, cls.id)}
-                                  className="rounded-full bg-[var(--tone-accent)] px-3 py-1 text-[12px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="font-medium text-[var(--tone-ink)]">{cls.title}</p>
+                                <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
+                                  {cls.academicLevel || cls.programName} ·{' '}
+                                  {cls.scheduleSummary || 'Scheduled lesson'} ·{' '}
+                                  <span className="tabular-nums">{formatKES(cls.feeFullKES)}</span>
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-3">
+                                <span
+                                  className={`inline-flex items-center gap-1.5 text-[12.5px] font-semibold ${
+                                    isPaid
+                                      ? 'text-[var(--tone-success)]'
+                                      : 'text-[var(--tone-warning)]'
+                                  }`}
                                 >
-                                  Pay
-                                </button>
-                              )}
+                                  {isPaid ? (
+                                    <CheckCircle2 className="h-4 w-4" strokeWidth={1.85} />
+                                  ) : (
+                                    <Lock className="h-4 w-4" strokeWidth={1.85} />
+                                  )}
+                                  <span>
+                                    {enr?.entitlementStatus === 'exempt'
+                                      ? 'Exempt · Unlocked'
+                                      : enr?.entitlementStatus === 'partial'
+                                        ? 'Partial · Unlocked'
+                                        : enr?.entitlementStatus === 'paid'
+                                          ? 'Paid · Unlocked'
+                                          : 'Not paid · Locked'}
+                                  </span>
+                                </span>
+                                {!isPaid && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openPayModalForChild(child, cls.id)}
+                                    className="rounded-full bg-[var(--tone-accent)] px-3 py-1 text-[12px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+                                  >
+                                    Pay
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Mini Lesson Attendance Tracker */}
+                            <div className="flex items-center gap-3 text-[12px] text-[var(--tone-ink-muted)]">
+                              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--tone-paper-muted)]">
+                                <div
+                                  className="h-full rounded-full bg-[var(--tone-accent)] transition-all duration-300"
+                                  style={{ width: `${classRecs.length ? classPct : 0}%` }}
+                                />
+                              </div>
+                              <span className="tabular-nums shrink-0">
+                                {classRecs.length === 0
+                                  ? 'No sessions attended yet'
+                                  : `${classVerified}/${classRecs.length} verified (${classPct}%)`}
+                              </span>
                             </div>
                           </div>
                         );
@@ -504,6 +698,54 @@ export const ParentView: React.FC = () => {
                 </div>
 
                 <div className="space-y-5 lg:col-span-5">
+                  <div className="tone-paper overflow-hidden">
+                    <div className="flex items-center justify-between border-b border-[var(--tone-border)] px-5 py-4">
+                      <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
+                        Lesson attendance log
+                      </h3>
+                      <span className="tabular-nums text-[12px] text-[var(--tone-ink-subtle)]">
+                        {records.length} record{records.length === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                    <div className="max-h-[360px] divide-y divide-[var(--tone-border)] overflow-y-auto">
+                      {records.length === 0 ? (
+                        <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)]">
+                          Attendance records appear here automatically once {child.fullName} joins a live lesson.
+                        </p>
+                      ) : (
+                        records.slice(0, 15).map((rec) => {
+                          const ses = state.sessions.find((s) => s.id === rec.sessionId);
+                          const cls = state.classes.find((c) => c.id === rec.classId);
+                          const details = getAttendanceStatusDetails(rec, state.overrides);
+                          return (
+                            <div
+                              key={rec.id}
+                              className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-[13px]"
+                            >
+                              <div className="min-w-0">
+                                <p className="truncate font-medium text-[var(--tone-ink)]">
+                                  {ses?.title || cls?.title || 'Lesson session'}
+                                </p>
+                                <p className="tabular-nums text-[12px] text-[var(--tone-ink-subtle)]">
+                                  {cls?.title ? `${cls.title} · ` : ''}
+                                  {rec.minutesPresent} min · Checks {rec.checksPassed}/{rec.checksSent} ·{' '}
+                                  {rec.joinedAt ? formatEAT(rec.joinedAt, true) : 'Not joined'}
+                                </p>
+                              </div>
+                              <EffectiveStatusBadge
+                                effectiveStatus={details.effectiveStatus}
+                                originalStatus={details.originalStatus}
+                                isOverridden={details.isOverridden}
+                                overrideReason={details.latestReason}
+                                compact
+                              />
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
                   <div className="tone-paper overflow-hidden">
                     <div className="border-b border-[var(--tone-border)] px-5 py-4">
                       <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
@@ -531,42 +773,6 @@ export const ParentView: React.FC = () => {
                             </p>
                           </div>
                         ))
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="tone-paper overflow-hidden">
-                    <div className="border-b border-[var(--tone-border)] px-5 py-4">
-                      <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
-                        Recent attendance
-                      </h3>
-                    </div>
-                    <div className="divide-y divide-[var(--tone-border)]">
-                      {records.length === 0 ? (
-                        <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)]">
-                          Attendance records appear here once {child.fullName} joins a live lesson.
-                        </p>
-                      ) : (
-                        records.slice(0, 5).map((rec) => {
-                          const ses = state.sessions.find((s) => s.id === rec.sessionId);
-                          return (
-                            <div
-                              key={rec.id}
-                              className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-[13px]"
-                            >
-                              <div>
-                                <p className="font-medium text-[var(--tone-ink)]">
-                                  {ses?.title || rec.sessionId}
-                                </p>
-                                <p className="tabular-nums text-[12px] text-[var(--tone-ink-subtle)]">
-                                  {rec.minutesPresent} min ·{' '}
-                                  {rec.joinedAt ? formatEAT(rec.joinedAt, true) : 'Not joined'}
-                                </p>
-                              </div>
-                              <StatusBadge status={rec.status} compact />
-                            </div>
-                          );
-                        })
                       )}
                     </div>
                   </div>

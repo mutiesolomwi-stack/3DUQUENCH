@@ -1212,8 +1212,19 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           for (const item of incoming) map.set(item.id, item);
           return Array.from(map.values());
         };
+        let nextProfiles = prev.profiles;
+        if (snap.linkedChildProfiles || snap.linkedChildIds) {
+          const mergedProfiles = mergeById(prev.profiles, snap.linkedChildProfiles);
+          const incomingIds = snap.linkedChildIds || [];
+          nextProfiles = mergedProfiles.map((p) => {
+            if (p.id !== session.userId) return p;
+            const combined = Array.from(new Set([...(p.linkedChildIds || []), ...incomingIds]));
+            return { ...p, linkedChildIds: combined };
+          });
+        }
         return {
           ...prev,
+          profiles: nextProfiles,
           classes: mergeById(prev.classes, snap.classes),
           sessions: mergeById(prev.sessions, snap.sessions),
           enrollments: mergeById(prev.enrollments, snap.enrollments),
@@ -1300,6 +1311,14 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           table: 'payments',
           filter: isStudent ? `student_id=eq.${session.userId}` : orgFilter,
         },
+        ...(session.activeRole === 'parent'
+          ? [
+              {
+                table: 'guardian_student_links',
+                filter: `parent_id=eq.${session.userId}`,
+              },
+            ]
+          : []),
       ],
       onStatus: setRealtimeStatus,
       onSync: (signal) => {

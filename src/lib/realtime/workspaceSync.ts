@@ -9,6 +9,7 @@ import type {
   Enrollment,
   NotificationItem,
   PaymentRecord,
+  Profile,
   UserRole,
 } from '../../types/eduquench';
 
@@ -31,6 +32,8 @@ export interface CriticalWorkspaceSnapshot {
   attendanceEvents?: AttendanceEvent[];
   notifications?: NotificationItem[];
   payments?: PaymentRecord[];
+  linkedChildProfiles?: Profile[];
+  linkedChildIds?: string[];
 }
 
 export async function fetchCriticalWorkspaceSnapshot(params: {
@@ -56,6 +59,96 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
   const errors: string[] = [];
 
   const tasks: Array<Promise<void>> = [];
+
+  if (role === 'parent' && want('guardian_student_links')) {
+    tasks.push(
+      (async () => {
+        const linkOrgMap = new Map<string, string>();
+        const linkRes = await supabase
+          .from('guardian_student_links')
+          .select('student_id, org_id')
+          .eq('parent_id', userId);
+
+        if (!linkRes.error && Array.isArray(linkRes.data)) {
+          for (const row of linkRes.data as Array<Record<string, unknown>>) {
+            if (row.student_id) {
+              linkOrgMap.set(String(row.student_id), String(row.org_id || orgId));
+            }
+          }
+        }
+
+        // Also check profiles directly created by this parent as a safe fallback
+        const createdRes = await supabase
+          .from('profiles')
+          .select(
+            'id, full_name, email, phone, admission_no, student_invite_code, class_level, created_by_parent_id, is_minor, guardian_name, guardian_phone, guardian_consent_at, approved'
+          )
+          .eq('created_by_parent_id', userId);
+
+        const createdRows =
+          !createdRes.error && Array.isArray(createdRes.data)
+            ? (createdRes.data as Array<Record<string, unknown>>)
+            : [];
+
+        const linkedIds = Array.from(
+          new Set([
+            ...Array.from(linkOrgMap.keys()),
+            ...createdRows.map((r) => String(r.id)),
+          ])
+        );
+
+        let allRows: Array<Record<string, unknown>> = [...createdRows];
+        const missingIds = linkedIds.filter((id) => !allRows.some((r) => String(r.id) === id));
+        if (missingIds.length > 0) {
+          const profRes = await supabase
+            .from('profiles')
+            .select(
+              'id, full_name, email, phone, admission_no, student_invite_code, class_level, created_by_parent_id, is_minor, guardian_name, guardian_phone, guardian_consent_at, approved'
+            )
+            .in('id', missingIds);
+          if (!profRes.error && Array.isArray(profRes.data)) {
+            allRows = [...allRows, ...(profRes.data as Array<Record<string, unknown>>)];
+          }
+        }
+
+        const dedup = new Map<string, Record<string, unknown>>();
+        for (const row of allRows) {
+          if (row.id) dedup.set(String(row.id), row);
+        }
+
+        snapshot.linkedChildIds = linkedIds;
+        snapshot.linkedChildProfiles = Array.from(dedup.values()).map((row) => {
+          const id = String(row.id);
+          const fullName = String(row.full_name || 'Student');
+          const initials = fullName
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .map((p) => p[0]?.toUpperCase() || '')
+            .join('');
+          return {
+            id,
+            fullName,
+            email: String(row.email || ''),
+            phone: String(row.phone || ''),
+            admissionNo: row.admission_no ? String(row.admission_no) : undefined,
+            studentInviteCode: row.student_invite_code ? String(row.student_invite_code) : undefined,
+            classLevel: row.class_level ? String(row.class_level) : undefined,
+            createdByParentId: row.created_by_parent_id ? String(row.created_by_parent_id) : userId,
+            isMinor: Boolean(row.is_minor ?? true),
+            guardianName: row.guardian_name ? String(row.guardian_name) : undefined,
+            guardianPhone: row.guardian_phone ? String(row.guardian_phone) : undefined,
+            guardianConsentAt: row.guardian_consent_at ? String(row.guardian_consent_at) : undefined,
+            roles: [{ orgId: linkOrgMap.get(id) || orgId, role: 'student' as const }],
+            avatarInitials: initials || 'ST',
+            approved: Boolean(row.approved ?? true),
+            notificationsEnabled: { push: true, email: true, sms: true, whatsapp: false },
+          };
+        });
+      })()
+    );
+  }
 
   if (want('classes')) {
     tasks.push(
