@@ -46,6 +46,9 @@ interface RawProfileRow {
   phone?: string | null;
   admission_no?: string | null;
   student_invite_code?: string | null;
+  teacher_login_code?: string | null;
+  teacher_subject?: string | null;
+  created_by_admin_id?: string | null;
   class_level?: string | null;
   created_by_parent_id?: string | null;
   learner_upi?: string | null;
@@ -77,6 +80,13 @@ interface RawOrgRow {
   sms_spent_kes?: number | null;
   whatsapp_enabled?: boolean | null;
   created_at?: string | null;
+  applicant_user_id?: string | null;
+  applicant_name?: string | null;
+  applicant_email?: string | null;
+  applicant_phone?: string | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  rejection_reason?: string | null;
 }
 
 interface RawPrefsRow {
@@ -125,6 +135,13 @@ function mapProfile(
     studentInviteCode:
       raw?.student_invite_code ||
       (typeof metadata?.student_invite_code === 'string' ? metadata.student_invite_code : undefined),
+    teacherLoginCode:
+      raw?.teacher_login_code ||
+      (typeof metadata?.teacher_login_code === 'string' ? metadata.teacher_login_code : undefined),
+    teacherSubject:
+      raw?.teacher_subject ||
+      (typeof metadata?.teacher_subject === 'string' ? metadata.teacher_subject : undefined),
+    createdByAdminId: raw?.created_by_admin_id || undefined,
     classLevel:
       raw?.class_level ||
       (typeof metadata?.class_level === 'string' ? metadata.class_level : undefined),
@@ -163,6 +180,13 @@ function mapOrg(raw: RawOrgRow): Organization {
     smsSpentKES: typeof raw.sms_spent_kes === 'number' ? raw.sms_spent_kes : 0,
     whatsappEnabled: Boolean(raw.whatsapp_enabled),
     createdAt: raw.created_at || new Date().toISOString(),
+    applicantUserId: raw.applicant_user_id || undefined,
+    applicantName: raw.applicant_name || undefined,
+    applicantEmail: raw.applicant_email || undefined,
+    applicantPhone: raw.applicant_phone || undefined,
+    approvedBy: raw.approved_by || undefined,
+    approvedAt: raw.approved_at || undefined,
+    rejectionReason: raw.rejection_reason || undefined,
   };
 }
 

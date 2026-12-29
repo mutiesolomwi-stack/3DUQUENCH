@@ -8,6 +8,7 @@ import type {
   ClassSession,
   Enrollment,
   NotificationItem,
+  Organization,
   PaymentRecord,
   Profile,
   UserRole,
@@ -25,6 +26,7 @@ import type {
 
 export interface CriticalWorkspaceSnapshot {
   fetchedAt: string;
+  organizations?: Organization[];
   classes?: ClassCourse[];
   sessions?: ClassSession[];
   enrollments?: Enrollment[];
@@ -34,6 +36,7 @@ export interface CriticalWorkspaceSnapshot {
   payments?: PaymentRecord[];
   linkedChildProfiles?: Profile[];
   linkedChildIds?: string[];
+  schoolProfiles?: Profile[];
 }
 
 export async function fetchCriticalWorkspaceSnapshot(params: {
@@ -58,7 +61,141 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
   const snapshot: CriticalWorkspaceSnapshot = { fetchedAt: new Date().toISOString() };
   const errors: string[] = [];
 
-  const tasks: Array<Promise<void>> = [];
+  const tasks: Promise<void>[] = [];
+
+  if ((role === 'system_admin' || role === 'school_admin') && want('organizations')) {
+    tasks.push(
+      (async () => {
+        const buildQuery = (cols: string) => {
+          let q = supabase!.from('organizations').select(cols).limit(200);
+          if (role !== 'system_admin') q = q.eq('id', orgId);
+          return q;
+        };
+        let res = await buildQuery(
+          'id, name, county, short_code, short_code_type, status, brand_label, logo_url, accent_hex, commission_pct, sms_budget_kes, sms_spent_kes, whatsapp_enabled, created_at, applicant_user_id, applicant_name, applicant_email, applicant_phone, approved_by, approved_at, rejection_reason'
+        );
+        if (res.error && res.error.message.toLowerCase().includes('column')) {
+          res = await buildQuery(
+            'id, name, county, short_code, short_code_type, status, brand_label, logo_url, accent_hex, commission_pct, sms_budget_kes, sms_spent_kes, whatsapp_enabled, created_at'
+          );
+        }
+        if (res.error) {
+          errors.push(`organizations: ${res.error.message}`);
+          return;
+        }
+        snapshot.organizations = ((res.data as unknown as Array<Record<string, unknown>>) || []).map(
+          (row) => ({
+            id: String(row.id),
+            name: String(row.name || 'School'),
+            county: String(row.county || 'Nairobi'),
+            shortCode: String(row.short_code || ''),
+            shortCodeType: row.short_code_type === 'Till' ? 'Till' : 'Paybill',
+            status: (row.status as Organization['status']) || 'approved',
+            brandLabel: String(row.brand_label || row.name || 'School'),
+            logoUrl: row.logo_url ? String(row.logo_url) : undefined,
+            accentHex: String(row.accent_hex || '#0B3D91'),
+            commissionPct: Number(row.commission_pct ?? 0),
+            smsBudgetKES: Number(row.sms_budget_kes ?? 0),
+            smsSpentKES: Number(row.sms_spent_kes ?? 0),
+            whatsappEnabled: Boolean(row.whatsapp_enabled),
+            createdAt: String(row.created_at || new Date().toISOString()),
+            applicantUserId: row.applicant_user_id ? String(row.applicant_user_id) : undefined,
+            applicantName: row.applicant_name ? String(row.applicant_name) : undefined,
+            applicantEmail: row.applicant_email ? String(row.applicant_email) : undefined,
+            applicantPhone: row.applicant_phone ? String(row.applicant_phone) : undefined,
+            approvedBy: row.approved_by ? String(row.approved_by) : undefined,
+            approvedAt: row.approved_at ? String(row.approved_at) : undefined,
+            rejectionReason: row.rejection_reason ? String(row.rejection_reason) : undefined,
+          })
+        );
+      })()
+    );
+  }
+
+  if ((role === 'school_admin' || role === 'system_admin') && want('memberships')) {
+    tasks.push(
+      (async () => {
+        const memQuery =
+          role === 'system_admin'
+            ? supabase!.from('memberships').select('user_id, org_id, role').limit(300)
+            : supabase!
+                .from('memberships')
+                .select('user_id, org_id, role')
+                .eq('org_id', orgId)
+                .limit(300);
+        const { data: memRows, error: memErr } = await memQuery;
+        if (memErr || !Array.isArray(memRows) || memRows.length === 0) return;
+
+        const roleMap = new Map<string, Array<{ orgId: string; role: UserRole }>>();
+        for (const m of memRows as Array<Record<string, unknown>>) {
+          const uid = String(m.user_id || '');
+          if (!uid) continue;
+          const list = roleMap.get(uid) || [];
+          list.push({ orgId: String(m.org_id || orgId), role: m.role as UserRole });
+          roleMap.set(uid, list);
+        }
+        const ids = Array.from(roleMap.keys());
+        const primaryProfRes = await supabase!
+          .from('profiles')
+          .select(
+            'id, full_name, email, phone, admission_no, student_invite_code, teacher_login_code, teacher_subject, created_by_admin_id, class_level, is_minor, approved'
+          )
+          .in('id', ids);
+
+        let profRows: Array<Record<string, unknown>> | null = primaryProfRes.error
+          ? null
+          : (primaryProfRes.data as unknown as Array<Record<string, unknown>>);
+
+        if (primaryProfRes.error && primaryProfRes.error.message.toLowerCase().includes('column')) {
+          const fallbackProfRes = await supabase!
+            .from('profiles')
+            .select('id, full_name, email, phone, admission_no, is_minor, approved')
+            .in('id', ids);
+          if (!fallbackProfRes.error && Array.isArray(fallbackProfRes.data)) {
+            profRows = fallbackProfRes.data as unknown as Array<Record<string, unknown>>;
+          }
+        }
+        if (!Array.isArray(profRows)) return;
+
+        snapshot.schoolProfiles = profRows.map(
+          (row) => {
+            const id = String(row.id);
+            const fullName = String(row.full_name || 'Member');
+            const initials = fullName
+              .trim()
+              .split(/\s+/)
+              .filter(Boolean)
+              .slice(0, 2)
+              .map((p) => p[0]?.toUpperCase() || '')
+              .join('');
+            return {
+              id,
+              fullName,
+              email: String(row.email || ''),
+              phone: String(row.phone || ''),
+              admissionNo: row.admission_no ? String(row.admission_no) : undefined,
+              studentInviteCode: row.student_invite_code
+                ? String(row.student_invite_code)
+                : undefined,
+              teacherLoginCode: row.teacher_login_code
+                ? String(row.teacher_login_code)
+                : undefined,
+              teacherSubject: row.teacher_subject ? String(row.teacher_subject) : undefined,
+              createdByAdminId: row.created_by_admin_id
+                ? String(row.created_by_admin_id)
+                : undefined,
+              classLevel: row.class_level ? String(row.class_level) : undefined,
+              isMinor: Boolean(row.is_minor),
+              roles: roleMap.get(id) || [],
+              avatarInitials: initials || 'EQ',
+              approved: Boolean(row.approved ?? true),
+              notificationsEnabled: { push: true, email: true, sms: false, whatsapp: false },
+            };
+          }
+        );
+      })()
+    );
+  }
 
   if (role === 'parent' && want('guardian_student_links')) {
     tasks.push(

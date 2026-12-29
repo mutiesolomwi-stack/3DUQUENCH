@@ -28,7 +28,7 @@ import { KENYAN_COUNTIES } from '../lib/constants/kenyanCounties';
 import type { UserRole } from '../types/eduquench';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
-type SignInMethod = 'password' | 'student_code' | 'otp';
+type SignInMethod = 'password' | 'student_code' | 'teacher_code' | 'otp';
 
 interface AuthPageProps {
   initialMode?: 'signin' | 'signup';
@@ -74,6 +74,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     state,
     signInWithIdentifier,
     signInStudentByCode,
+    signInTeacherByCode,
     requestSignInOtp,
     verifySignInOtp,
     signInWithGoogle,
@@ -89,6 +90,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [password, setPassword] = useState('');
   const [studentInviteCode, setStudentInviteCode] = useState('');
   const [studentAdmPassword, setStudentAdmPassword] = useState('');
+  const [teacherCode, setTeacherCode] = useState('');
+  const [teacherPasscode, setTeacherPasscode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -156,6 +159,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       if (mode === 'signin') {
         if (signInMethod === 'student_code') {
           const res = await signInStudentByCode(studentInviteCode, studentAdmPassword);
+          if (!res.ok) {
+            setBanner({ kind: 'error', text: res.message });
+            return;
+          }
+          redirectToRoleRoute(res.dashboardRoute);
+          onSuccess();
+          return;
+        }
+
+        if (signInMethod === 'teacher_code') {
+          const res = await signInTeacherByCode(teacherCode, teacherPasscode);
           if (!res.ok) {
             setBanner({ kind: 'error', text: res.message });
             return;
@@ -452,7 +466,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       type="button"
                       onClick={() => {
                         setSelectedRole(opt.role);
-                        setSignInMethod(opt.role === 'student' ? 'student_code' : 'password');
+                        setSignInMethod(
+                          opt.role === 'student'
+                            ? 'student_code'
+                            : opt.role === 'teacher'
+                              ? 'teacher_code'
+                              : 'password'
+                        );
                         setOtpSent(false);
                         setBanner(null);
                       }}
@@ -522,10 +542,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       ['password', 'Email / phone'],
                       ['otp', 'One-time code'],
                     ] as const)
-                  : ([
-                      ['password', 'Email / phone'],
-                      ['otp', 'One-time code'],
-                    ] as const)
+                  : selectedRole === 'teacher'
+                    ? ([
+                        ['teacher_code', 'Teacher code'],
+                        ['password', 'Email / phone'],
+                        ['otp', 'One-time code'],
+                      ] as const)
+                    : ([
+                        ['password', 'Email / phone'],
+                        ['otp', 'One-time code'],
+                      ] as const)
               ).map(([method, label]) => (
                 <button
                   key={method}
@@ -745,37 +771,43 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
                 {/* SCHOOL ADMIN FIELDS */}
                 {selectedRole === 'school_admin' && (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
-                        School name
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={schoolName}
-                        onChange={(e) => setSchoolName(e.target.value)}
-                        placeholder="Alliance High School"
-                        className={INPUT_CLASS}
-                      />
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                          School name
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={schoolName}
+                          onChange={(e) => setSchoolName(e.target.value)}
+                          placeholder="Alliance High School"
+                          className={INPUT_CLASS}
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                          County
+                        </label>
+                        <select
+                          required
+                          value={county}
+                          onChange={(e) => setCounty(e.target.value)}
+                          className={INPUT_CLASS}
+                        >
+                          {KENYAN_COUNTIES.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
-                    <div>
-                      <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
-                        County
-                      </label>
-                      <select
-                        required
-                        value={county}
-                        onChange={(e) => setCounty(e.target.value)}
-                        className={INPUT_CLASS}
-                      >
-                        {KENYAN_COUNTIES.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    <p className="rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-soft)] px-3 py-2 text-[12px] leading-snug text-[var(--tone-warning)]">
+                      New school account applications require approval before you can manage
+                      classes, teachers, students, or M-Pesa payments.
+                    </p>
                   </div>
                 )}
 
@@ -906,6 +938,54 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               </div>
               <p className="text-[11.5px] text-[var(--tone-ink-subtle)]">
                 Demo preview login: code <span className="font-mono-code font-medium text-[var(--tone-accent)]">EQ-9E1042</span> and password <span className="font-mono-code font-medium text-[var(--tone-accent)]">ADM-1042</span>.
+              </p>
+            </div>
+          ) : mode === 'signin' && signInMethod === 'teacher_code' ? (
+            <div className="space-y-3">
+              <div>
+                <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                  Unique teacher code
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={teacherCode}
+                  onChange={(e) => setTeacherCode(e.target.value.toUpperCase())}
+                  placeholder="TCH-7K4M9Q"
+                  autoComplete="username"
+                  className={`font-mono-code tracking-[0.06em] ${INPUT_CLASS}`}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                  Staff passcode (or last 6 digits of phone)
+                </label>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    value={teacherPasscode}
+                    onChange={(e) => setTeacherPasscode(e.target.value)}
+                    placeholder="Enter your staff passcode"
+                    autoComplete="current-password"
+                    className={`font-mono-code pr-11 ${INPUT_CLASS}`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide passcode' : 'Show passcode'}
+                    className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-[var(--tone-ink-subtle)] hover:bg-[var(--tone-paper-muted)]"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" strokeWidth={1.7} />
+                    ) : (
+                      <Eye className="h-4 w-4" strokeWidth={1.7} />
+                    )}
+                  </button>
+                </div>
+              </div>
+              <p className="text-[11.5px] text-[var(--tone-ink-subtle)]">
+                Your School Admin generates this code when creating your teacher account.
               </p>
             </div>
           ) : (

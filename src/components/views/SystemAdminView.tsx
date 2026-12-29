@@ -14,6 +14,26 @@ export const SystemAdminView: React.FC = () => {
   const { state, approveOrganization, approveRefundStage, verifyAuditChain } = useEduquench();
   const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'suspended'>('all');
   const [countyFilter, setCountyFilter] = useState<string>('all');
+  const [decliningOrgId, setDecliningOrgId] = useState<string | null>(null);
+  const [declineReason, setDeclineReason] = useState('');
+  const [busyOrgId, setBusyOrgId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const handleReviewOrg = async (
+    orgId: string,
+    decision: 'approved' | 'suspended',
+    reason?: string
+  ) => {
+    setBusyOrgId(orgId);
+    setFeedback(null);
+    const res = await approveOrganization(orgId, decision, reason);
+    setBusyOrgId(null);
+    setFeedback({ ok: res.ok, text: res.message });
+    if (res.ok && decision === 'suspended') {
+      setDecliningOrgId(null);
+      setDeclineReason('');
+    }
+  };
 
   const counts = useMemo(
     () => ({
@@ -147,6 +167,19 @@ export const SystemAdminView: React.FC = () => {
           </div>
         </div>
 
+        {feedback && (
+          <div
+            role="status"
+            className={`mx-5 mt-4 rounded-xl border px-4 py-2.5 text-[13px] font-medium sm:mx-6 ${
+              feedback.ok
+                ? 'border-[var(--tone-success)]/25 bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                : 'border-[var(--tone-danger)]/25 bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
+            }`}
+          >
+            {feedback.text}
+          </div>
+        )}
+
         <div className="divide-y divide-[var(--tone-border)]">
           {visibleOrgs.length === 0 ? (
             <p className="p-6 text-center text-[13.5px] text-[var(--tone-ink-subtle)]">
@@ -159,59 +192,129 @@ export const SystemAdminView: React.FC = () => {
                 p.roles.some((r) => r.orgId === o.id)
               ).length;
               const classCount = state.classes.filter((c) => c.orgId === o.id).length;
+              const fallbackApplicant = state.profiles.find(
+                (p) =>
+                  p.id === o.applicantUserId ||
+                  p.roles.some((r) => r.orgId === o.id && r.role === 'school_admin')
+              );
+              const applicantName = o.applicantName || fallbackApplicant?.fullName;
+              const applicantEmail = o.applicantEmail || fallbackApplicant?.email;
+              const applicantPhone = o.applicantPhone || fallbackApplicant?.phone;
+              const isDecliningThis = decliningOrgId === o.id;
+              const isBusy = busyOrgId === o.id;
 
               return (
-                <div
-                  key={o.id}
-                  className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between sm:px-6"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-[15px] font-semibold text-[var(--tone-ink)]">{o.name}</p>
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
-                          o.status === 'approved'
-                            ? 'bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
-                            : o.status === 'pending'
-                              ? 'bg-[var(--tone-warning-soft)] text-[var(--tone-warning)]'
-                              : 'bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
-                        }`}
-                      >
-                        {o.status === 'approved' ? (
-                          <CheckCircle2 className="h-3 w-3" />
-                        ) : (
-                          <ShieldAlert className="h-3 w-3" />
-                        )}
-                        <span>{o.status}</span>
-                      </span>
+                <div key={o.id} className="space-y-3 p-5 sm:px-6">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-[15px] font-semibold text-[var(--tone-ink)]">{o.name}</p>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
+                            o.status === 'approved'
+                              ? 'bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                              : o.status === 'pending'
+                                ? 'bg-[var(--tone-warning-soft)] text-[var(--tone-warning)]'
+                                : 'bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
+                          }`}
+                        >
+                          {o.status === 'approved' ? (
+                            <CheckCircle2 className="h-3 w-3" />
+                          ) : (
+                            <ShieldAlert className="h-3 w-3" />
+                          )}
+                          <span>{o.status === 'pending' ? 'Pending approval' : o.status}</span>
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
+                        {o.county} County · {o.shortCodeType} {o.shortCode} · {memberCount} users ·{' '}
+                        {classCount} classes · {o.commissionPct}% commission
+                      </p>
+                      {(applicantName || applicantEmail || applicantPhone) && (
+                        <p className="mt-1 text-[12.5px] text-[var(--tone-ink-muted)]">
+                          Applicant: <span className="font-medium text-[var(--tone-ink)]">{applicantName || 'School Admin'}</span>
+                          {applicantEmail ? ` · ${applicantEmail}` : ''}
+                          {applicantPhone ? ` · ${applicantPhone}` : ''}
+                        </p>
+                      )}
+                      {o.status === 'suspended' && o.rejectionReason && (
+                        <p className="mt-1 text-[12px] text-[var(--tone-danger)]">
+                          Note: {o.rejectionReason}
+                        </p>
+                      )}
                     </div>
-                    <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
-                      {o.county} County · {o.shortCodeType} {o.shortCode} · {memberCount} users ·{' '}
-                      {classCount} classes · {o.commissionPct}% commission
-                    </p>
+
+                    <div className="flex flex-wrap gap-2">
+                      {o.status !== 'approved' && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleReviewOrg(o.id, 'approved')}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+                          >
+                            <ShieldCheck className="h-3.5 w-3.5" />
+                            <span>{isBusy ? 'Saving…' : 'Approve school'}</span>
+                          </button>
+                          {o.status === 'pending' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setDecliningOrgId(isDecliningThis ? null : o.id);
+                                setDeclineReason('');
+                              }}
+                              className="min-h-[38px] rounded-full border border-[var(--tone-border-strong)] px-4 text-[12.5px] font-medium text-[var(--tone-ink-muted)] hover:border-[var(--tone-danger)] hover:text-[var(--tone-danger)]"
+                            >
+                              Decline
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {o.status === 'approved' && o.id !== 'org-1' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleReviewOrg(o.id, 'suspended')}
+                          className="min-h-[38px] rounded-full border border-[var(--tone-border-strong)] px-4 text-[12.5px] font-medium text-[var(--tone-ink-muted)] hover:border-[var(--tone-danger)] hover:text-[var(--tone-danger)] disabled:opacity-60"
+                        >
+                          Suspend
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="flex flex-wrap gap-2">
-                    {o.status !== 'approved' && (
-                      <button
-                        type="button"
-                        onClick={() => approveOrganization(o.id, 'approved')}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
-                      >
-                        <ShieldCheck className="h-3.5 w-3.5" />
-                        <span>Approve school</span>
-                      </button>
-                    )}
-                    {o.status === 'approved' && o.id !== 'org-1' && (
-                      <button
-                        type="button"
-                        onClick={() => approveOrganization(o.id, 'suspended')}
-                        className="min-h-[38px] rounded-full border border-[var(--tone-border-strong)] px-4 text-[12.5px] font-medium text-[var(--tone-ink-muted)] hover:border-[var(--tone-danger)] hover:text-[var(--tone-danger)]"
-                      >
-                        Suspend
-                      </button>
-                    )}
-                  </div>
+                  {isDecliningThis && (
+                    <div className="flex flex-col gap-2 rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 p-3 sm:flex-row sm:items-center">
+                      <input
+                        type="text"
+                        value={declineReason}
+                        onChange={(e) => setDeclineReason(e.target.value)}
+                        placeholder="Optional reason for declining this school application..."
+                        className="h-10 flex-1 rounded-lg border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3 text-[13px] text-[var(--tone-ink)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleReviewOrg(o.id, 'suspended', declineReason)}
+                          className="h-10 rounded-full bg-[var(--tone-danger)] px-4 text-[12.5px] font-medium text-white hover:opacity-90 disabled:opacity-60"
+                        >
+                          Confirm decline
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDecliningOrgId(null);
+                            setDeclineReason('');
+                          }}
+                          className="h-10 rounded-full border border-[var(--tone-border)] px-3.5 text-[12.5px] text-[var(--tone-ink-muted)]"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })

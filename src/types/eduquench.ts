@@ -35,6 +35,13 @@ export interface Organization {
   smsSpentKES: number;
   whatsappEnabled: boolean;
   createdAt: string;
+  applicantUserId?: string;
+  applicantName?: string;
+  applicantEmail?: string;
+  applicantPhone?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
 }
 
 export interface Profile {
@@ -51,6 +58,10 @@ export interface Profile {
   isMinor?: boolean;
   /** Unique auto-generated invitation code used as the student's login username */
   studentInviteCode?: string;
+  /** Unique auto-generated login code created when School Admin adds a teacher */
+  teacherLoginCode?: string;
+  teacherSubject?: string;
+  createdByAdminId?: string;
   /** Enrolled class/stream label e.g. Grade 9 East, Form 2 West */
   classLevel?: string;
   createdByParentId?: string;

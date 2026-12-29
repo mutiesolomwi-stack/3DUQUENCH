@@ -2,9 +2,15 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
+  ExternalLink,
   KeyRound,
+  Link2,
+  Megaphone,
+  MessageSquare,
+  Pencil,
   Percent,
   Radio,
+  Send,
   Settings2,
   ShieldAlert,
   Users,
@@ -28,7 +34,22 @@ import {
 } from '../../lib/dashboard/dashboardService';
 import { formatDateShort, formatEAT } from '../../lib/verification';
 import { useOnlineStatus } from '../../lib/pwa';
-import type { AttendanceRecord } from '../../types/eduquench';
+import type {
+  AttendanceRecord,
+  ChatMessage,
+  ClassCourse,
+  MeetingPlatform,
+} from '../../types/eduquench';
+
+function isSafeHttpUrl(raw?: string): boolean {
+  if (!raw?.trim()) return false;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
 
 interface TeacherViewProps {
   isLoading?: boolean;
@@ -45,6 +66,9 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
     overrideAttendance,
     resolveReview,
     updateClassRules,
+    updateLessonDetails,
+    sendChatMessage,
+    sendAnnouncement,
     approveRefundStage,
   } = useEduquench();
 
@@ -90,6 +114,27 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
   const [overrideTarget, setOverrideTarget] = useState<AttendanceRecord | null>(null);
   const [overrideNotice, setOverrideNotice] = useState('');
   const [showRules, setShowRules] = useState(false);
+
+  // Edit lesson & joining link modal state
+  const [editingLesson, setEditingLesson] = useState<ClassCourse | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editSubject, setEditSubject] = useState('');
+  const [editSchedule, setEditSchedule] = useState('');
+  const [editPlatform, setEditPlatform] = useState<MeetingPlatform>('google_meet');
+  const [editMeetingUrl, setEditMeetingUrl] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
+  const [editBanner, setEditBanner] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
+
+  // Announcement composer state
+  const [annClassId, setAnnClassId] = useState('all');
+  const [annTitle, setAnnTitle] = useState('');
+  const [annBody, setAnnBody] = useState('');
+  const [annSending, setAnnSending] = useState(false);
+  const [annBanner, setAnnBanner] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
+
+  // Student message replies state
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [replyNotice, setReplyNotice] = useState('');
 
   // Subscribe to Supabase Realtime Postgres Changes + Broadcast channel for live attendance
   useEffect(() => {
@@ -150,6 +195,114 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
       window.setTimeout(() => setOverrideNotice(''), 4500);
     }
     return res;
+  };
+
+  const myClassIds = useMemo(() => new Set(myClasses.map((c) => c.id)), [myClasses]);
+  const studentMessages = useMemo(
+    () =>
+      state.messages
+        .filter((m) => myClassIds.has(m.classId) && m.channel !== 'announcements')
+        .slice()
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
+    [state.messages, myClassIds]
+  );
+
+  const openEditLesson = (cls: ClassCourse) => {
+    setEditingLesson(cls);
+    setEditTitle(cls.title);
+    setEditSubject(cls.subject);
+    setEditSchedule(cls.scheduleSummary);
+    setEditPlatform(cls.meetingPlatform || 'google_meet');
+    setEditMeetingUrl(cls.meetingUrl || '');
+    setEditBanner(null);
+  };
+
+  const handleSaveLesson = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingLesson) return;
+    setEditBanner(null);
+    setEditSaving(true);
+    try {
+      const res = await updateLessonDetails(editingLesson.id, {
+        title: editTitle.trim(),
+        subject: editSubject.trim(),
+        scheduleSummary: editSchedule.trim(),
+        meetingPlatform: editPlatform,
+        meetingUrl: editMeetingUrl.trim(),
+      });
+      if (!res.ok) {
+        setEditBanner({ kind: 'error', text: res.message });
+        return;
+      }
+      setEditBanner({ kind: 'success', text: res.message });
+      window.setTimeout(() => {
+        setEditingLesson(null);
+        setEditBanner(null);
+      }, 900);
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const handlePostAnnouncement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!annBody.trim()) return;
+    setAnnBanner(null);
+    setAnnSending(true);
+    try {
+      const targetClassId =
+        annClassId === 'all' ? myClasses[0]?.id || '' : annClassId;
+      const titleText = annTitle.trim() || 'Class announcement';
+      const bodyText = annBody.trim();
+
+      const res = await sendAnnouncement({
+        scope: 'class',
+        title: titleText,
+        body: bodyText,
+        classId: targetClassId || undefined,
+        sendEmail: false,
+        actionTarget: 'chat',
+      });
+
+      const targets =
+        annClassId === 'all' ? myClasses : myClasses.filter((c) => c.id === annClassId);
+      targets.forEach((cls) => {
+        sendChatMessage({
+          classId: cls.id,
+          channel: 'announcements',
+          body: titleText !== 'Class announcement' ? `${titleText}: ${bodyText}` : bodyText,
+        });
+      });
+
+      if (!res.ok) {
+        setAnnBanner({ kind: 'error', text: res.message });
+        return;
+      }
+      setAnnBanner({ kind: 'success', text: 'Announcement posted to students and parents.' });
+      setAnnTitle('');
+      setAnnBody('');
+    } finally {
+      setAnnSending(false);
+    }
+  };
+
+  const handleReplyToMessage = (
+    messageId: string,
+    classId: string,
+    channel: ChatMessage['channel']
+  ) => {
+    const draft = (replyDrafts[messageId] || '').trim();
+    if (!draft) return;
+    const res = sendChatMessage({
+      classId,
+      channel,
+      body: draft,
+    });
+    if (res.ok) {
+      setReplyDrafts((prev) => ({ ...prev, [messageId]: '' }));
+      setReplyNotice('Reply sent to class thread.');
+      window.setTimeout(() => setReplyNotice(''), 2500);
+    }
   };
 
   if (isLoading) {
@@ -252,11 +405,11 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
         />
       </div>
 
-      {/* Role-Scoped My Classes Selector */}
+      {/* Role-Scoped My Classes & Joining Links */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-            My classes ({myClasses.length})
+            My lessons &amp; joining links ({myClasses.length})
           </h2>
           <span className="text-[12.5px] text-[var(--tone-ink-subtle)]">
             All times in EAT (Africa/Nairobi)
@@ -274,13 +427,21 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
             const clsNext =
               clsLive ??
               state.sessions.find((s) => s.classId === cls.id && s.status === 'scheduled');
+            const validLink = isSafeHttpUrl(cls.meetingUrl);
 
             return (
-              <button
+              <div
                 key={cls.id}
-                type="button"
                 onClick={() => setSelectedClassId(cls.id)}
-                className={`tone-paper flex flex-col justify-between p-4 text-left transition-colors ${
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedClassId(cls.id);
+                  }
+                }}
+                className={`tone-paper flex cursor-pointer flex-col justify-between p-4 text-left transition-colors ${
                   clsSelected
                     ? 'border-[var(--tone-accent)] ring-1 ring-[var(--tone-accent)]'
                     : 'hover:border-[var(--tone-border-strong)]'
@@ -305,17 +466,187 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
                     {cls.scheduleSummary}
                   </p>
                 </div>
-                <div className="mt-3 flex items-center justify-between border-t border-[var(--tone-border)] pt-2.5 text-[12px] text-[var(--tone-ink-subtle)]">
-                  <span className="tabular-nums">{clsEnrolled} enrolled</span>
-                  <span className="tabular-nums">
-                    {clsNext ? formatEAT(clsNext.startsAt) : 'No session'}
-                  </span>
+
+                <div className="mt-3 space-y-2 border-t border-[var(--tone-border)] pt-2.5">
+                  <div className="flex items-center justify-between text-[12px] text-[var(--tone-ink-subtle)]">
+                    <span className="tabular-nums">{clsEnrolled} enrolled</span>
+                    <span className="tabular-nums">
+                      {clsNext ? formatEAT(clsNext.startsAt) : 'No session'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    {validLink ? (
+                      <a
+                        href={cls.meetingUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--tone-success)] hover:underline"
+                      >
+                        <Link2 className="h-3.5 w-3.5" />
+                        <span>Link ready</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[12px] text-[var(--tone-ink-subtle)]">
+                        <Link2 className="h-3.5 w-3.5" />
+                        <span>No link yet</span>
+                      </span>
+                    )}
+                    {!isAssistant && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openEditLesson(cls);
+                        }}
+                        className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/60 px-2.5 text-[11.5px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)] hover:text-[var(--tone-accent)]"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        <span>Edit lesson &amp; link</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>
       </section>
+
+      {/* Announcements & Student Messages */}
+      <div className="grid gap-5 lg:grid-cols-2">
+        <section className="tone-paper p-5">
+          <div className="flex items-center gap-2">
+            <Megaphone className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.8} />
+            <h2 className="text-[16px] font-semibold text-[var(--tone-ink)]">
+              Make an announcement
+            </h2>
+          </div>
+          <p className="mt-1 text-[12.5px] text-[var(--tone-ink-subtle)]">
+            Share updates, homework notes, or joining reminders with your students.
+          </p>
+          <form onSubmit={handlePostAnnouncement} className="mt-4 space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <select
+                value={annClassId}
+                onChange={(e) => setAnnClassId(e.target.value)}
+                className="h-10 rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13px]"
+              >
+                <option value="all">All my lessons ({myClasses.length})</option>
+                {myClasses.map((cls) => (
+                  <option key={cls.id} value={cls.id}>
+                    {cls.title}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={annTitle}
+                onChange={(e) => setAnnTitle(e.target.value)}
+                placeholder="Headline (optional)"
+                className="h-10 rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13px]"
+              />
+            </div>
+            <textarea
+              required
+              rows={3}
+              value={annBody}
+              onChange={(e) => setAnnBody(e.target.value)}
+              placeholder="Write your announcement for students and parents…"
+              className="w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 py-2.5 text-[13.5px]"
+            />
+            {annBanner && (
+              <p
+                className={`text-[12.5px] font-medium ${
+                  annBanner.kind === 'error'
+                    ? 'text-[var(--tone-danger)]'
+                    : 'text-[var(--tone-success)]'
+                }`}
+              >
+                {annBanner.text}
+              </p>
+            )}
+            <button
+              type="submit"
+              disabled={annSending}
+              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-5 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>{annSending ? 'Posting…' : 'Post announcement'}</span>
+            </button>
+          </form>
+        </section>
+
+        <section className="tone-paper overflow-hidden">
+          <div className="flex items-center justify-between border-b border-[var(--tone-border)] px-5 py-4">
+            <div className="flex items-center gap-2">
+              <MessageSquare className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.8} />
+              <h2 className="text-[16px] font-semibold text-[var(--tone-ink)]">
+                Student messages ({studentMessages.length})
+              </h2>
+            </div>
+            {replyNotice && (
+              <span className="text-[12px] font-medium text-[var(--tone-success)]">
+                {replyNotice}
+              </span>
+            )}
+          </div>
+          <div className="max-h-80 divide-y divide-[var(--tone-border)] overflow-y-auto">
+            {studentMessages.length === 0 ? (
+              <p className="p-5 text-[13px] text-[var(--tone-ink-subtle)]">
+                No student questions or messages in your lessons yet.
+              </p>
+            ) : (
+              studentMessages.slice(0, 12).map((msg) => {
+                const msgClass = myClasses.find((c) => c.id === msg.classId);
+                return (
+                  <div key={msg.id} className="space-y-2 p-4">
+                    <div className="flex items-center justify-between gap-2 text-[12px]">
+                      <span className="font-semibold text-[var(--tone-ink)]">
+                        {msg.authorName}{' '}
+                        <span className="font-normal capitalize text-[var(--tone-ink-subtle)]">
+                          ({msg.authorRole.replace('_', ' ')})
+                        </span>
+                      </span>
+                      <span className="text-[var(--tone-ink-subtle)]">
+                        {msgClass?.title || msg.channel} · {formatEAT(msg.createdAt)}
+                      </span>
+                    </div>
+                    <p className="text-[13.5px] leading-snug text-[var(--tone-ink-muted)]">
+                      {msg.body}
+                    </p>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleReplyToMessage(msg.id, msg.classId, msg.channel);
+                      }}
+                      className="flex gap-2 pt-1"
+                    >
+                      <input
+                        type="text"
+                        value={replyDrafts[msg.id] || ''}
+                        onChange={(e) =>
+                          setReplyDrafts((prev) => ({ ...prev, [msg.id]: e.target.value }))
+                        }
+                        placeholder={`Reply in ${msgClass?.title || 'thread'}…`}
+                        className="h-8 flex-1 rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[12.5px]"
+                      />
+                      <button
+                        type="submit"
+                        className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--tone-pill-bg)] px-3 text-[12px] font-medium text-[var(--tone-pill-ink)]"
+                      >
+                        <Send className="h-3 w-3" />
+                        <span>Reply</span>
+                      </button>
+                    </form>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+      </div>
 
       {/* Live Attendance Window, Rotating Code & Pop-Up Check Dispatcher */}
       {liveSession && (
@@ -557,6 +888,146 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
         onClose={() => setOverrideTarget(null)}
         onSubmit={handleOverrideSubmit}
       />
+
+      {/* Edit Lesson & Joining Link Modal */}
+      <AnimatePresence>
+        {editingLesson && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+            onClick={() => setEditingLesson(null)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              className="tone-paper w-full max-w-lg rounded-2xl p-6 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[12px] font-medium text-[var(--tone-accent)]">
+                    {editingLesson.academicLevel}
+                  </p>
+                  <h3 className="mt-0.5 text-[18px] font-semibold text-[var(--tone-ink)]">
+                    Edit lesson &amp; joining link
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingLesson(null)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--tone-ink-subtle)] hover:bg-[var(--tone-paper-muted)]"
+                  aria-label="Close"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveLesson} className="mt-4 space-y-3">
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Lesson title
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                      Subject
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editSubject}
+                      onChange={(e) => setEditSubject(e.target.value)}
+                      className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                      Platform
+                    </label>
+                    <select
+                      value={editPlatform}
+                      onChange={(e) => setEditPlatform(e.target.value as MeetingPlatform)}
+                      className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    >
+                      <option value="google_meet">Google Meet</option>
+                      <option value="microsoft_teams">Microsoft Teams</option>
+                      <option value="zoom">Zoom</option>
+                      <option value="custom_link">Custom link</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Schedule (EAT)
+                  </label>
+                  <input
+                    type="text"
+                    value={editSchedule}
+                    onChange={(e) => setEditSchedule(e.target.value)}
+                    placeholder="Mon & Wed · 4:00 PM EAT"
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Joining link URL (https://...)
+                  </label>
+                  <input
+                    type="url"
+                    value={editMeetingUrl}
+                    onChange={(e) => setEditMeetingUrl(e.target.value)}
+                    placeholder="https://meet.google.com/abc-defg-hij"
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                  <p className="mt-1 text-[11.5px] text-[var(--tone-ink-subtle)]">
+                    Updates the lesson and syncs to its open and upcoming sessions for paid students.
+                  </p>
+                </div>
+
+                {editBanner && (
+                  <p
+                    className={`rounded-xl border px-3 py-2 text-[12.5px] ${
+                      editBanner.kind === 'error'
+                        ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
+                        : 'border-[var(--tone-success)]/40 bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                    }`}
+                  >
+                    {editBanner.text}
+                  </p>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingLesson(null)}
+                    className="h-10 rounded-full border border-[var(--tone-border)] px-4 text-[13px] font-medium text-[var(--tone-ink-muted)]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={editSaving}
+                    className="h-10 rounded-full bg-[var(--tone-accent)] px-5 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+                  >
+                    {editSaving ? 'Saving…' : 'Save lesson & link'}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

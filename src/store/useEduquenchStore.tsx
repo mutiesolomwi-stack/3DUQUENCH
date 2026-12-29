@@ -81,6 +81,12 @@ import {
   type ParentCoursePaymentInput,
 } from '../lib/schemas/parentEnrollment';
 import {
+  createTeacherSchema,
+  generateTeacherLoginCode,
+  teacherCodeLoginSchema,
+  type CreateTeacherInput,
+} from '../lib/schemas/teacherOnboarding';
+import {
   isEmailNotConfirmedError,
   isKenyanPhoneIdentifier,
   mapSupabaseAuthError,
@@ -234,6 +240,22 @@ interface EduquenchContextValue {
   resendConfirmationEmail: (email: string) => Promise<ActionResult>;
   signUpWithRole: (input: RoleSignUpInput) => Promise<AuthActionResult>;
   signInStudentByCode: (inviteCode: string, admissionNo: string) => Promise<AuthActionResult>;
+  signInTeacherByCode: (teacherCode: string, passcode: string) => Promise<AuthActionResult>;
+  createTeacherAccount: (input: CreateTeacherInput) => Promise<
+    ActionResult & {
+      teacher?: {
+        id: string;
+        orgId: string;
+        fullName: string;
+        email: string;
+        phone: string;
+        subject: string;
+        teacherLoginCode: string;
+        passcode: string;
+      };
+      mode?: 'live' | 'preview';
+    }
+  >;
   enrollChildByParent: (input: EnrollChildInput) => Promise<
     ActionResult & {
       student?: {
@@ -324,7 +346,11 @@ interface EduquenchContextValue {
   resolveReview: (reviewId: string, decision: 'approved' | 'rejected', note: string) => void;
   updateClassRules: (classId: string, patch: Partial<AttendanceRule>) => void;
   grantExemption: (classId: string, studentName: string, admissionNo: string, reason: string) => void;
-  approveOrganization: (orgId: string, status: 'approved' | 'suspended') => void;
+  approveOrganization: (
+    orgId: string,
+    status: 'approved' | 'suspended',
+    reason?: string
+  ) => Promise<ActionResult>;
   updateOrgSettings: (orgId: string, patch: { smsBudgetKES?: number; brandLabel?: string; whatsappEnabled?: boolean }) => void;
   sendChatMessage: (input: {
     classId: string;
@@ -365,6 +391,16 @@ interface EduquenchContextValue {
   updateSchool: (orgId: string, input: SchoolSetupInput) => Promise<ActionResult>;
   createClass: (input: ClassSetupInput) => Promise<ActionResult>;
   updateClass: (classId: string, input: ClassSetupInput) => Promise<ActionResult>;
+  updateLessonDetails: (
+    classId: string,
+    patch: {
+      title: string;
+      subject: string;
+      scheduleSummary: string;
+      meetingPlatform: ClassCourse['meetingPlatform'];
+      meetingUrl: string;
+    }
+  ) => Promise<ActionResult>;
   archiveClass: (classId: string) => Promise<ActionResult>;
   restoreClass: (classId: string) => Promise<ActionResult>;
   createSessions: (classId: string, input: SessionScheduleInput) => Promise<ActionResult>;
@@ -1214,8 +1250,11 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           return Array.from(map.values());
         };
         let nextProfiles = prev.profiles;
+        if (snap.schoolProfiles && snap.schoolProfiles.length > 0) {
+          nextProfiles = mergeById(nextProfiles, snap.schoolProfiles);
+        }
         if (snap.linkedChildProfiles || snap.linkedChildIds) {
-          const mergedProfiles = mergeById(prev.profiles, snap.linkedChildProfiles);
+          const mergedProfiles = mergeById(nextProfiles, snap.linkedChildProfiles);
           const incomingIds = snap.linkedChildIds || [];
           nextProfiles = mergedProfiles.map((p) => {
             if (p.id !== session.userId) return p;
@@ -1225,6 +1264,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         return {
           ...prev,
+          organizations: mergeById(prev.organizations, snap.organizations),
           profiles: nextProfiles,
           classes: mergeById(prev.classes, snap.classes),
           sessions: mergeById(prev.sessions, snap.sessions),
@@ -1320,6 +1360,20 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               },
             ]
           : []),
+        ...(session.activeRole === 'system_admin'
+          ? [
+              {
+                table: 'organizations',
+              },
+            ]
+          : session.activeRole === 'school_admin'
+            ? [
+                {
+                  table: 'organizations',
+                  filter: `id=eq.${session.activeOrgId}`,
+                },
+              ]
+            : []),
       ],
       onStatus: setRealtimeStatus,
       onSync: (signal) => {
@@ -2459,6 +2513,10 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           smsSpentKES: 0,
           whatsappEnabled: false,
           createdAt: new Date().toISOString(),
+          applicantUserId: userId,
+          applicantName: data.fullName.trim(),
+          applicantEmail: data.email.trim().toLowerCase(),
+          applicantPhone: data.phone.trim(),
         };
       } else if (data.role === 'parent') {
         if (data.schoolOrgId) {
@@ -2572,10 +2630,316 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         dashboardRoute: getDashboardRouteForRole(data.role),
         message:
           data.role === 'school_admin'
-            ? `${data.schoolName} created in local preview only (connect Supabase env vars to save to your live database).`
+            ? `${data.schoolName} application submitted — pending System Admin approval before access is unlocked.`
             : data.role === 'student'
               ? 'Local preview account created (connect Supabase env vars to save to Supabase Auth). Your enrollment request is queued locally.'
               : 'Local preview account created (connect Supabase env vars to save to Supabase Auth). Opening your dashboard…',
+      };
+    },
+    [hydrateFromSupabaseUser, state.organizations, state.profiles]
+  );
+
+  const createTeacherAccount = useCallback(
+    async (
+      input: CreateTeacherInput
+    ): Promise<
+      ActionResult & {
+        teacher?: {
+          id: string;
+          orgId: string;
+          fullName: string;
+          email: string;
+          phone: string;
+          subject: string;
+          teacherLoginCode: string;
+          passcode: string;
+        };
+        mode?: 'live' | 'preview';
+      }
+    > => {
+      if (!session || !currentUser) {
+        return { ok: false, message: 'Sign in required.' };
+      }
+      if (session.activeRole !== 'school_admin' && session.activeRole !== 'system_admin') {
+        return { ok: false, message: 'Only School Admins can create teacher accounts.' };
+      }
+      const org = state.organizations.find((o) => o.id === session.activeOrgId) ?? state.organizations[0];
+      if (!org) return { ok: false, message: 'School organization not found.' };
+      if (session.activeRole !== 'system_admin' && org.status !== 'approved') {
+        return {
+          ok: false,
+          message: 'Your school account must be approved before creating teacher accounts.',
+        };
+      }
+
+      const parsed = createTeacherSchema.safeParse(input);
+      if (!parsed.success) {
+        return {
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Enter valid teacher details.',
+        };
+      }
+
+      // Live Supabase path via secure server endpoint
+      if (supabase && isSupabaseConfigured()) {
+        try {
+          const { data: sessionData } = await supabase.auth.getSession();
+          const accessToken = sessionData.session?.access_token;
+          if (!accessToken) {
+            return { ok: false, message: 'Session expired. Please sign in again.' };
+          }
+          const resp = await fetch('/api/admin/create-teacher', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify(parsed.data),
+          });
+          const isJson = (resp.headers.get('content-type') || '').includes('application/json');
+          if (!isJson && (resp.status === 404 || resp.status === 405)) {
+            // Static host without API route — fall through to local preview fallback
+          } else {
+            const payload = (await resp.json().catch(() => ({}))) as {
+              ok?: boolean;
+              message?: string;
+              code?: string;
+              teacher?: {
+                id: string;
+                orgId: string;
+                fullName: string;
+                email: string;
+                phone: string;
+                subject: string;
+                teacherLoginCode: string;
+                passcode: string;
+              };
+            };
+            if (!resp.ok || !payload.ok || !payload.teacher) {
+              if (payload.code !== 'service_role_missing') {
+                return {
+                  ok: false,
+                  message:
+                    payload.message ||
+                    `Unable to create teacher account (HTTP ${resp.status}).`,
+                };
+              }
+            } else {
+              const t = payload.teacher;
+              const initials = t.fullName
+                .trim()
+                .split(/\s+/)
+                .filter(Boolean)
+                .slice(0, 2)
+                .map((p) => p[0]?.toUpperCase() || '')
+                .join('');
+              setState((prev) => ({
+                ...prev,
+                profiles: [
+                  ...prev.profiles.filter((p) => p.id !== t.id),
+                  {
+                    id: t.id,
+                    fullName: t.fullName,
+                    email: t.email,
+                    phone: t.phone,
+                    teacherLoginCode: t.teacherLoginCode,
+                    teacherSubject: t.subject || undefined,
+                    createdByAdminId: currentUser.id,
+                    roles: [{ orgId: t.orgId, role: 'teacher' }],
+                    avatarInitials: initials || 'TR',
+                    approved: true,
+                    notificationsEnabled: { push: true, email: true, sms: true, whatsapp: false },
+                  },
+                ],
+                auditLog: appendAudit(prev, {
+                  orgId: t.orgId,
+                  actorName: currentUser.fullName,
+                  actorRole: session.activeRole,
+                  action: 'teacher.created',
+                  target: `${t.fullName} (${t.teacherLoginCode})`,
+                  newValue: t.subject || 'teacher',
+                }),
+                lastUpdatedAt: new Date().toISOString(),
+              }));
+              return {
+                ok: true,
+                mode: 'live',
+                teacher: t,
+                message: payload.message || `Teacher created with code ${t.teacherLoginCode}.`,
+              };
+            }
+          }
+        } catch (err) {
+          return {
+            ok: false,
+            message: err instanceof Error ? err.message : 'Unable to reach teacher creation server.',
+          };
+        }
+      }
+
+      // Local preview fallback
+      const existingCodes = new Set(
+        state.profiles.map((p) => p.teacherLoginCode?.toUpperCase()).filter(Boolean)
+      );
+      let teacherCode = generateTeacherLoginCode();
+      while (existingCodes.has(teacherCode)) {
+        teacherCode = generateTeacherLoginCode();
+      }
+      const effectivePasscode =
+        parsed.data.passcode?.trim() || parsed.data.phone.replace(/\D/g, '').slice(-6);
+      const teacherId = `usr-teacher-${Date.now()}`;
+      const contactEmail =
+        parsed.data.email?.trim().toLowerCase() ||
+        `${teacherCode.toLowerCase()}@teachers.eduquench.local`;
+      const initials = parsed.data.fullName
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((p) => p[0]?.toUpperCase() || '')
+        .join('');
+
+      const newTeacher = {
+        id: teacherId,
+        orgId: org.id,
+        fullName: parsed.data.fullName,
+        email: contactEmail,
+        phone: parsed.data.phone,
+        subject: parsed.data.subject?.trim() || '',
+        teacherLoginCode: teacherCode,
+        passcode: effectivePasscode,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        profiles: [
+          ...prev.profiles,
+          {
+            id: teacherId,
+            fullName: newTeacher.fullName,
+            email: newTeacher.email,
+            phone: newTeacher.phone,
+            teacherLoginCode: teacherCode,
+            teacherSubject: newTeacher.subject || undefined,
+            createdByAdminId: currentUser.id,
+            admissionNo: effectivePasscode,
+            roles: [{ orgId: org.id, role: 'teacher' }],
+            avatarInitials: initials || 'TR',
+            approved: true,
+            notificationsEnabled: { push: true, email: true, sms: true, whatsapp: false },
+          },
+        ],
+        auditLog: appendAudit(prev, {
+          orgId: org.id,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'teacher.created',
+          target: `${newTeacher.fullName} (${teacherCode})`,
+          newValue: newTeacher.subject || 'teacher',
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+
+      return {
+        ok: true,
+        mode: 'preview',
+        teacher: newTeacher,
+        message: `Teacher ${newTeacher.fullName} created with login code ${teacherCode}.`,
+      };
+    },
+    [currentUser, session, state.organizations, state.profiles]
+  );
+
+  const signInTeacherByCode = useCallback(
+    async (teacherCode: string, passcode: string): Promise<AuthActionResult> => {
+      const parsed = teacherCodeLoginSchema.safeParse({ teacherCode, passcode });
+      if (!parsed.success) {
+        return {
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Enter your teacher code and passcode.',
+        };
+      }
+
+      const cleanCode = parsed.data.teacherCode;
+      const cleanPass = parsed.data.passcode.trim();
+
+      if (supabase && isSupabaseConfigured()) {
+        try {
+          const resp = await fetch('/api/auth/teacher-login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ teacherCode: cleanCode, passcode: cleanPass }),
+          });
+          const isJson = (resp.headers.get('content-type') || '').includes('application/json');
+          if (!isJson && (resp.status === 404 || resp.status === 405)) {
+            // Fall through to local preview check
+          } else {
+            const payload = (await resp.json().catch(() => ({}))) as {
+              ok?: boolean;
+              access_token?: string;
+              refresh_token?: string;
+              message?: string;
+              code?: string;
+            };
+            if (resp.ok && payload.ok && payload.access_token && payload.refresh_token) {
+              const setRes = await supabase.auth.setSession({
+                access_token: payload.access_token,
+                refresh_token: payload.refresh_token,
+              });
+              if (setRes.data.user) {
+                await hydrateFromSupabaseUser(setRes.data.user, 'teacher');
+                return {
+                  ok: true,
+                  role: 'teacher',
+                  dashboardRoute: getDashboardRouteForRole('teacher'),
+                  message: `Signed in with teacher code ${cleanCode}.`,
+                };
+              }
+            } else if (payload.code !== 'supabase_unconfigured') {
+              return {
+                ok: false,
+                message:
+                  payload.message ||
+                  `Invalid teacher code or passcode (HTTP ${resp.status}). Check with your School Admin.`,
+              };
+            }
+          }
+        } catch {
+          // Fall through to local preview check
+        }
+      }
+
+      const normDigits = cleanPass.replace(/\D/g, '');
+      const matched = state.profiles.find((p) => {
+        if (!p.roles.some((r) => r.role === 'teacher')) return false;
+        if (p.teacherLoginCode?.toUpperCase() !== cleanCode) return false;
+        const storedPass = p.admissionNo?.trim().toUpperCase() || '';
+        const phoneTail = p.phone.replace(/\D/g, '').slice(-6);
+        return (
+          (storedPass && storedPass === cleanPass.toUpperCase()) ||
+          (normDigits.length >= 6 && phoneTail && normDigits.endsWith(phoneTail))
+        );
+      });
+
+      if (!matched) {
+        return {
+          ok: false,
+          message:
+            'No teacher account matched that code and passcode. Double-check the credentials issued by your School Admin.',
+        };
+      }
+
+      const teacherRole = matched.roles.find((r) => r.role === 'teacher') || matched.roles[0];
+      setSession({
+        userId: matched.id,
+        activeRole: 'teacher',
+        activeOrgId: teacherRole?.orgId || state.organizations[0]?.id || 'org-1',
+      });
+      return {
+        ok: true,
+        role: 'teacher',
+        dashboardRoute: getDashboardRouteForRole('teacher'),
+        message: `Welcome back, ${matched.fullName}.`,
       };
     },
     [hydrateFromSupabaseUser, state.organizations, state.profiles]
@@ -4655,29 +5019,110 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const approveOrganization = useCallback(
-    (orgId: string, status: 'approved' | 'suspended') => {
+    async (
+      orgId: string,
+      status: 'approved' | 'suspended',
+      reason?: string
+    ): Promise<ActionResult> => {
+      if (!session || !currentUser || session.activeRole !== 'system_admin') {
+        return {
+          ok: false,
+          message: 'Only a System Admin can approve or decline school account applications.',
+        };
+      }
+      const org = state.organizations.find((o) => o.id === orgId);
+      if (!org) {
+        return { ok: false, message: 'School organization not found.' };
+      }
+      const cleanReason = reason?.trim() || undefined;
+      const nowIso = new Date().toISOString();
+
+      if (supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(orgId)) {
+        const rpcRes = await supabase.rpc('review_school_application', {
+          p_org_id: orgId,
+          p_decision: status,
+          p_reason: cleanReason ?? null,
+        });
+        if (rpcRes.error) {
+          const msg = rpcRes.error.message.toLowerCase();
+          const missing = msg.includes('could not find the function') || msg.includes('does not exist');
+          if (!missing) {
+            return { ok: false, message: rpcRes.error.message };
+          }
+          const { error: updErr } = await supabase
+            .from('organizations')
+            .update({ status })
+            .eq('id', orgId);
+          if (updErr) {
+            return { ok: false, message: updErr.message };
+          }
+        }
+      }
+
       setState((prev) => {
-        const org = prev.organizations.find((o) => o.id === orgId);
-        if (!org) return prev;
+        const applicantIds = new Set<string>();
+        if (org.applicantUserId) applicantIds.add(org.applicantUserId);
+        for (const p of prev.profiles) {
+          if (p.roles.some((r) => r.orgId === orgId && r.role === 'school_admin')) {
+            applicantIds.add(p.id);
+          }
+        }
+        const addedNotifications = Array.from(applicantIds).map((uid) => ({
+          id: `ntf-org-${Date.now()}-${uid}`,
+          orgId,
+          userId: uid,
+          title:
+            status === 'approved'
+              ? 'School account approved!'
+              : 'School account application declined',
+          body:
+            status === 'approved'
+              ? `${org.name} has been approved. You now have full School Admin access.`
+              : `${org.name} was not approved.${cleanReason ? ` Reason: ${cleanReason}` : ''}`,
+          channel: 'in_app' as const,
+          category: 'security' as const,
+          critical: true,
+          read: false,
+          createdAt: nowIso,
+        }));
+
         return {
           ...prev,
           organizations: prev.organizations.map((o) =>
-            o.id === orgId ? { ...o, status } : o
+            o.id === orgId
+              ? {
+                  ...o,
+                  status,
+                  approvedBy: status === 'approved' ? currentUser.id : o.approvedBy,
+                  approvedAt: status === 'approved' ? nowIso : o.approvedAt,
+                  rejectionReason: status === 'suspended' ? cleanReason : undefined,
+                }
+              : o
           ),
+          notifications: [...addedNotifications, ...prev.notifications],
           auditLog: appendAudit(prev, {
             orgId,
-            actorName: currentUser?.fullName || 'System Admin',
+            actorName: currentUser.fullName || 'System Admin',
             actorRole: 'system_admin',
             action: `school.${status}`,
             target: org.name,
             oldValue: org.status,
             newValue: status,
+            reason: cleanReason,
           }),
-          lastUpdatedAt: new Date().toISOString(),
+          lastUpdatedAt: nowIso,
         };
       });
+
+      return {
+        ok: true,
+        message:
+          status === 'approved'
+            ? `${org.name} approved. The applicant now has School Admin access.`
+            : `${org.name} declined / suspended.`,
+      };
     },
-    [currentUser]
+    [currentUser, session, state.organizations]
   );
 
   const updateOrgSettings = useCallback(
@@ -5497,6 +5942,12 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       const existing = state.organizations.find((o) => o.id === orgId);
       if (!existing) return { ok: false, message: 'School not found.' };
+      if (session.activeRole !== 'system_admin' && existing.status !== 'approved') {
+        return {
+          ok: false,
+          message: 'Your school account must be approved before updating school details.',
+        };
+      }
 
       const duplicate = state.organizations.some(
         (o) => o.id !== orgId && o.shortCode === input.shortCode.trim()
@@ -5564,6 +6015,12 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       const org = state.organizations.find((o) => o.id === session.activeOrgId) ?? state.organizations[0];
       if (!org) return { ok: false, message: 'Create a school before adding classes.' };
+      if (session.activeRole !== 'system_admin' && org.status !== 'approved') {
+        return {
+          ok: false,
+          message: 'Your school account must be approved before creating classes.',
+        };
+      }
 
       const prefix = org.shortCode.slice(0, 3) || 'EDU';
       const inviteCode = `${prefix}-${generateToken(4)}`;
@@ -5738,6 +6195,118 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }));
 
       return { ok: true, message: `Saved changes to “${fullTitle}”.` };
+    },
+    [currentUser, session, state.classes]
+  );
+
+  const updateLessonDetails = useCallback(
+    async (
+      classId: string,
+      patch: {
+        title: string;
+        subject: string;
+        scheduleSummary: string;
+        meetingPlatform: ClassCourse['meetingPlatform'];
+        meetingUrl: string;
+      }
+    ): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const existing = state.classes.find((c) => c.id === classId);
+      if (!existing) return { ok: false, message: 'Lesson not found.' };
+
+      const isAdmin =
+        session.activeRole === 'school_admin' || session.activeRole === 'system_admin';
+      const isAssignedTeacher =
+        (session.activeRole === 'teacher' || session.activeRole === 'assistant') &&
+        (existing.teacherId === currentUser.id ||
+          (existing.teacherIds ?? []).includes(currentUser.id));
+
+      if (!isAdmin && !isAssignedTeacher) {
+        return { ok: false, message: 'You can only edit lessons assigned to you.' };
+      }
+
+      const cleanTitle = patch.title.trim();
+      const cleanSubject = patch.subject.trim();
+      const cleanSchedule = patch.scheduleSummary.trim();
+      const cleanUrl = patch.meetingUrl.trim();
+      if (cleanTitle.length < 2) {
+        return { ok: false, message: 'Enter a lesson title.' };
+      }
+      if (cleanUrl) {
+        try {
+          const parsedUrl = new URL(cleanUrl);
+          if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+            return { ok: false, message: 'Joining link must start with https:// or http://.' };
+          }
+        } catch {
+          return { ok: false, message: 'Enter a valid joining link URL (e.g. https://meet.google.com/...).' };
+        }
+      }
+
+      if (supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(classId)) {
+        const { error: clsErr } = await supabase
+          .from('classes')
+          .update({
+            title: cleanTitle,
+            subject: cleanSubject || existing.subject,
+            schedule_summary: cleanSchedule || existing.scheduleSummary,
+            meeting_platform: patch.meetingPlatform,
+            meeting_url: cleanUrl || null,
+          })
+          .eq('id', classId);
+        if (clsErr) {
+          return { ok: false, message: clsErr.message };
+        }
+        if (cleanUrl) {
+          await supabase
+            .from('sessions')
+            .update({
+              meeting_platform: patch.meetingPlatform,
+              meeting_url: cleanUrl,
+            })
+            .eq('class_id', classId)
+            .in('status', ['scheduled', 'live', 'rescheduled']);
+        }
+      }
+
+      setState((prev) => ({
+        ...prev,
+        classes: prev.classes.map((c) =>
+          c.id === classId
+            ? {
+                ...c,
+                title: cleanTitle,
+                subject: cleanSubject || c.subject,
+                scheduleSummary: cleanSchedule || c.scheduleSummary,
+                meetingPlatform: patch.meetingPlatform,
+                meetingUrl: cleanUrl,
+              }
+            : c
+        ),
+        sessions: cleanUrl
+          ? prev.sessions.map((s) =>
+              s.classId === classId &&
+              (s.status === 'scheduled' || s.status === 'live' || s.status === 'rescheduled')
+                ? {
+                    ...s,
+                    meetingPlatform: patch.meetingPlatform,
+                    meetingUrl: cleanUrl,
+                  }
+                : s
+            )
+          : prev.sessions,
+        auditLog: appendAudit(prev, {
+          orgId: existing.orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'lesson.updated',
+          target: cleanTitle,
+          newValue: cleanUrl ? `Joining link updated` : 'Lesson details updated',
+        }),
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+
+      return { ok: true, message: `Updated “${cleanTitle}”${cleanUrl ? ' and joining link' : ''}.` };
     },
     [currentUser, session, state.classes]
   );
@@ -6586,6 +7155,8 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         resendConfirmationEmail,
         signUpWithRole,
         signInStudentByCode,
+        signInTeacherByCode,
+        createTeacherAccount,
         enrollChildByParent,
         payCoursesForChild,
         signUpStudent,
@@ -6635,6 +7206,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         updateSchool,
         createClass,
         updateClass,
+        updateLessonDetails,
         archiveClass,
         restoreClass,
         createSessions,

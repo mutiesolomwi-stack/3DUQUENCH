@@ -20,6 +20,31 @@ import {
   parentCoursePaymentSchema,
   studentCodeLoginSchema,
 } from './src/lib/schemas/parentEnrollment';
+import {
+  createTeacherSchema,
+  generateTeacherLoginCode,
+  teacherCodeLoginSchema,
+} from './src/lib/schemas/teacherOnboarding';
+
+const teacherLoginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function buildTeacherSyntheticEmail(teacherCode: string): string {
+  const clean = teacherCode.trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+  return `${clean}@teachers.eduquench.local`;
+}
+
+function deriveTeacherAuthPassword(passcode: string): string {
+  const normalized = passcode.trim().toUpperCase().replace(/\s+/g, '');
+  const pepper =
+    process.env.TEACHER_AUTH_PEPPER ||
+    process.env.STUDENT_AUTH_PEPPER ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    '';
+  if (pepper) {
+    return `EQT-${crypto.createHmac('sha256', pepper).update(normalized).digest('hex').slice(0, 28)}`;
+  }
+  return `EQT-PIN-${normalized}-KE`;
+}
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();
@@ -1026,6 +1051,258 @@ async function createApp() {
       res.status(500).json({
         ok: false,
         message: err instanceof Error ? err.message : 'Student sign-in failed.',
+      });
+    }
+  });
+
+  app.post('/api/admin/create-teacher', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const parsed = createTeacherSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Invalid teacher details.',
+        });
+        return;
+      }
+
+      const { url, anonKey, serviceKey } = getServerSupabaseConfig();
+      if (!url || !serviceKey || !anonKey) {
+        res.status(503).json({
+          ok: false,
+          code: 'service_role_missing',
+          message: 'Server teacher creation requires SUPABASE_SERVICE_ROLE_KEY.',
+        });
+        return;
+      }
+
+      const authHeader = String(req.headers.authorization || '');
+      const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+      if (!token) {
+        res.status(401).json({ ok: false, message: 'Missing authentication token. Sign in again.' });
+        return;
+      }
+
+      const userClient = createClient(url, anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+        global: { headers: { Authorization: `Bearer ${token}` } },
+      });
+      const { data: userData, error: userErr } = await userClient.auth.getUser(token);
+      if (userErr || !userData.user) {
+        res.status(401).json({ ok: false, message: 'Session expired. Please sign in again.' });
+        return;
+      }
+      const caller = userData.user;
+
+      const admin = createClient(url, serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+
+      const { data: memberships, error: memErr } = await admin
+        .from('memberships')
+        .select('org_id, role')
+        .eq('user_id', caller.id)
+        .in('role', ['school_admin', 'system_admin']);
+
+      if (memErr) {
+        res.status(502).json({ ok: false, message: memErr.message });
+        return;
+      }
+      const adminMembership = (memberships || [])[0];
+      if (!adminMembership) {
+        res.status(403).json({
+          ok: false,
+          message: 'Only an approved School Admin or System Admin can create teacher accounts.',
+        });
+        return;
+      }
+
+      const orgId = String(adminMembership.org_id);
+      if (adminMembership.role === 'school_admin') {
+        const { data: orgRow } = await admin
+          .from('organizations')
+          .select('status')
+          .eq('id', orgId)
+          .maybeSingle();
+        if (orgRow && orgRow.status !== 'approved') {
+          res.status(403).json({
+            ok: false,
+            message: 'Your school account must be approved before creating teacher accounts.',
+          });
+          return;
+        }
+      }
+
+      const effectivePasscode =
+        parsed.data.passcode?.trim() || parsed.data.phone.replace(/\D/g, '').slice(-6);
+      const derivedPassword = deriveTeacherAuthPassword(effectivePasscode);
+
+      let teacherCode = generateTeacherLoginCode();
+      let createdUserId = '';
+      let syntheticEmail = buildTeacherSyntheticEmail(teacherCode);
+
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        syntheticEmail = buildTeacherSyntheticEmail(teacherCode);
+        const { data: created, error: createErr } = await admin.auth.admin.createUser({
+          email: syntheticEmail,
+          password: derivedPassword,
+          email_confirm: true,
+          user_metadata: {
+            full_name: parsed.data.fullName,
+            phone: parsed.data.phone,
+            teacher_login_code: teacherCode,
+            teacher_subject: parsed.data.subject || undefined,
+            role_hint: 'teacher',
+          },
+        });
+        if (!createErr && created.user) {
+          createdUserId = created.user.id;
+          break;
+        }
+        teacherCode = generateTeacherLoginCode();
+      }
+
+      if (!createdUserId) {
+        res.status(502).json({
+          ok: false,
+          message: 'Could not generate a unique teacher login account. Please try again.',
+        });
+        return;
+      }
+
+      const contactEmail = parsed.data.email?.trim().toLowerCase() || syntheticEmail;
+      const { error: profErr } = await admin.from('profiles').upsert(
+        {
+          id: createdUserId,
+          full_name: parsed.data.fullName,
+          email: contactEmail,
+          phone: parsed.data.phone,
+          teacher_login_code: teacherCode,
+          teacher_subject: parsed.data.subject?.trim() || null,
+          created_by_admin_id: caller.id,
+          is_minor: false,
+          approved: true,
+        },
+        { onConflict: 'id' }
+      );
+      if (profErr) {
+        await admin.auth.admin.deleteUser(createdUserId);
+        res.status(502).json({ ok: false, message: profErr.message });
+        return;
+      }
+
+      const { error: roleErr } = await admin.from('memberships').upsert(
+        {
+          user_id: createdUserId,
+          org_id: orgId,
+          role: 'teacher',
+        },
+        { onConflict: 'user_id,org_id,role' }
+      );
+      if (roleErr) {
+        await admin.auth.admin.deleteUser(createdUserId);
+        res.status(502).json({ ok: false, message: roleErr.message });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        teacher: {
+          id: createdUserId,
+          orgId,
+          fullName: parsed.data.fullName,
+          email: contactEmail,
+          phone: parsed.data.phone,
+          subject: parsed.data.subject?.trim() || '',
+          teacherLoginCode: teacherCode,
+          passcode: effectivePasscode,
+        },
+        message: `Teacher ${parsed.data.fullName} created with login code ${teacherCode}.`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unable to create teacher account.',
+      });
+    }
+  });
+
+  app.post('/api/auth/teacher-login', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const parsed = teacherCodeLoginSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Enter your teacher code and passcode.',
+        });
+        return;
+      }
+
+      const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+        .split(',')[0]
+        .trim();
+      const rateKey = `${clientIp}:${parsed.data.teacherCode}`;
+      const now = Date.now();
+      const bucket = teacherLoginAttempts.get(rateKey);
+      if (bucket && bucket.resetAt > now && bucket.count >= 8) {
+        res.status(429).json({
+          ok: false,
+          message: 'Too many sign-in attempts. Please wait a minute and try again.',
+        });
+        return;
+      }
+      if (!bucket || bucket.resetAt <= now) {
+        teacherLoginAttempts.set(rateKey, { count: 1, resetAt: now + 60_000 });
+      } else {
+        bucket.count += 1;
+      }
+
+      const { url, anonKey } = getServerSupabaseConfig();
+      if (!url || !anonKey) {
+        res.status(503).json({
+          ok: false,
+          code: 'supabase_unconfigured',
+          message: 'Supabase Auth environment variables are not configured on the server.',
+        });
+        return;
+      }
+
+      const anonClient = createClient(url, anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+
+      const syntheticEmail = buildTeacherSyntheticEmail(parsed.data.teacherCode);
+      const derivedPassword = deriveTeacherAuthPassword(parsed.data.passcode);
+
+      const { data, error } = await anonClient.auth.signInWithPassword({
+        email: syntheticEmail,
+        password: derivedPassword,
+      });
+
+      if (error || !data.session || !data.user) {
+        res.status(401).json({
+          ok: false,
+          message: 'Invalid teacher code or passcode. Check the login details from your School Admin.',
+        });
+        return;
+      }
+
+      teacherLoginAttempts.delete(rateKey);
+      res.json({
+        ok: true,
+        access_token: data.session.access_token,
+        refresh_token: data.session.refresh_token,
+        user: {
+          id: data.user.id,
+          email: data.user.email,
+        },
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Teacher sign-in failed.',
       });
     }
   });

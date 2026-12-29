@@ -1,10 +1,25 @@
-import React, { useEffect, useState } from 'react';
-import { BookOpen, FileSpreadsheet, Users } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  BookOpen,
+  Check,
+  Copy,
+  FileSpreadsheet,
+  GraduationCap,
+  Layers,
+  Plus,
+  UserPlus,
+  Users,
+} from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
 import { AuditLogViewer } from '../attendance/AuditLogViewer';
 import { DeviceApprovalQueue } from '../device/DeviceApprovalQueue';
 import { formatKES } from '../../lib/verification';
 import { ROLE_SHORT_LABELS } from '../../lib/navigation/navConfig';
+import {
+  KENYAN_CLASS_STREAMS,
+  KENYAN_GRADE_OPTIONS,
+} from '../../lib/schemas/teacherOnboarding';
+import type { MeetingPlatform } from '../../types/eduquench';
 
 interface AdminViewProps {
   onNavigateTab?: (tab: 'dashboard' | 'setup' | 'chat' | 'reports' | 'notifications') => void;
@@ -14,19 +29,69 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   const {
     state,
     session,
+    currentUser,
     grantExemption,
     updateOrgSettings,
     verifyAuditChain,
+    createTeacherAccount,
+    createClass,
   } = useEduquench();
 
   const activeOrgId = session?.activeOrgId || state.organizations[0]?.id;
   const org = state.organizations.find((o) => o.id === activeOrgId) || state.organizations[0];
   const orgClasses = state.classes.filter((c) => c.orgId === org.id);
   const orgMembers = state.profiles.filter((p) => p.roles.some((r) => r.orgId === org.id));
+  const orgTeachers = useMemo(
+    () =>
+      orgMembers.filter((p) =>
+        p.roles.some((r) => r.orgId === org.id && r.role === 'teacher')
+      ),
+    [orgMembers, org.id]
+  );
   const orgSessions = state.sessions.filter((s) => orgClasses.some((c) => c.id === s.classId));
   const orgPayments = state.payments.filter((p) => p.orgId === org.id);
   const orgAttendance = state.attendance.filter((a) => orgClasses.some((c) => c.id === a.classId));
   const orgAudit = state.auditLog.filter((a) => !a.orgId || a.orgId === org.id);
+
+  const [adminTab, setAdminTab] = useState<'teachers' | 'classes' | 'lessons'>('teachers');
+
+  // Teacher creation state
+  const [tFullName, setTFullName] = useState('');
+  const [tPhone, setTPhone] = useState('+2547');
+  const [tEmail, setTEmail] = useState('');
+  const [tSubject, setTSubject] = useState('');
+  const [tPasscode, setTPasscode] = useState('');
+  const [tSubmitting, setTSubmitting] = useState(false);
+  const [tBanner, setTBanner] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
+  const [createdTeacher, setCreatedTeacher] = useState<{
+    fullName: string;
+    teacherLoginCode: string;
+    passcode: string;
+    subject: string;
+  } | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Class & stream creation state
+  const [cGrade, setCGrade] = useState<string>(KENYAN_GRADE_OPTIONS[2]);
+  const [cStream, setCStream] = useState<string>(KENYAN_CLASS_STREAMS[0]);
+  const [cCustomStream, setCCustomStream] = useState('');
+  const [cPeriod, setCPeriod] = useState('Term 1, 2027');
+  const [cFee, setCFee] = useState('2500');
+  const [cTeacherId, setCTeacherId] = useState('');
+  const [cSubmitting, setCSubmitting] = useState(false);
+  const [cBanner, setCBanner] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
+
+  // Lesson creation state
+  const [lTitle, setLTitle] = useState('');
+  const [lSubject, setLSubject] = useState('Mathematics');
+  const [lClassLevel, setLClassLevel] = useState('Grade 9 East');
+  const [lTeacherId, setLTeacherId] = useState('');
+  const [lSchedule, setLSchedule] = useState('Mon & Wed · 4:00 PM EAT');
+  const [lFee, setLFee] = useState('1500');
+  const [lPlatform, setLPlatform] = useState<MeetingPlatform>('google_meet');
+  const [lMeetingUrl, setLMeetingUrl] = useState('');
+  const [lSubmitting, setLSubmitting] = useState(false);
+  const [lBanner, setLBanner] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
 
   const [exName, setExName] = useState('');
   const [exAdm, setExAdm] = useState('');
@@ -38,6 +103,149 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   useEffect(() => {
     setBudgetInput(String(org.smsBudgetKES));
   }, [org.id, org.smsBudgetKES]);
+
+  useEffect(() => {
+    if (!cTeacherId && orgTeachers[0]?.id) {
+      setCTeacherId(orgTeachers[0].id);
+    }
+    if (!lTeacherId && orgTeachers[0]?.id) {
+      setLTeacherId(orgTeachers[0].id);
+    }
+  }, [orgTeachers, cTeacherId, lTeacherId]);
+
+  const classStreamOptions = useMemo(() => {
+    const levels = new Set<string>();
+    for (const cls of orgClasses) {
+      if (cls.academicLevel?.trim()) levels.add(cls.academicLevel.trim());
+    }
+    for (const grade of KENYAN_GRADE_OPTIONS) {
+      for (const stream of KENYAN_CLASS_STREAMS.slice(0, 4)) {
+        levels.add(`${grade} ${stream}`);
+      }
+    }
+    return Array.from(levels);
+  }, [orgClasses]);
+
+  const copyText = (text: string, id: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(text);
+    }
+    setCopiedId(id);
+    window.setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 2200);
+  };
+
+  const handleCreateTeacher = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTBanner(null);
+    setCreatedTeacher(null);
+    setTSubmitting(true);
+    try {
+      const res = await createTeacherAccount({
+        fullName: tFullName,
+        phone: tPhone,
+        email: tEmail,
+        subject: tSubject,
+        passcode: tPasscode,
+      });
+      if (!res.ok || !res.teacher) {
+        setTBanner({ kind: 'error', text: res.message || 'Unable to create teacher account.' });
+        return;
+      }
+      setCreatedTeacher({
+        fullName: res.teacher.fullName,
+        teacherLoginCode: res.teacher.teacherLoginCode,
+        passcode: res.teacher.passcode,
+        subject: res.teacher.subject,
+      });
+      setTBanner({ kind: 'success', text: res.message });
+      setTFullName('');
+      setTPhone('+2547');
+      setTEmail('');
+      setTSubject('');
+      setTPasscode('');
+    } finally {
+      setTSubmitting(false);
+    }
+  };
+
+  const handleCreateClassStream = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCBanner(null);
+    const resolvedStream = (cCustomStream.trim() || cStream).trim();
+    if (!resolvedStream) {
+      setCBanner({ kind: 'error', text: 'Choose or enter a stream name (e.g. East, West).' });
+      return;
+    }
+    const classTitle = `${cGrade} ${resolvedStream}`.trim();
+    const assignedTeacher = cTeacherId || orgTeachers[0]?.id || currentUser?.id || '';
+    if (!assignedTeacher) {
+      setCBanner({ kind: 'error', text: 'Create or assign a teacher first.' });
+      return;
+    }
+    setCSubmitting(true);
+    try {
+      const res = await createClass({
+        title: classTitle,
+        subject: 'Homeroom & Core',
+        academicLevel: classTitle,
+        programName: `${org.name} Curriculum`,
+        periodName: cPeriod.trim() || 'Term 1, 2027',
+        type: 'multi_week',
+        teacherIds: [assignedTeacher],
+        meetingPlatform: 'google_meet',
+        meetingUrl: '',
+        feeFullKES: Number(cFee) || 0,
+        scheduleSummary: 'Mon–Fri timetable',
+      });
+      if (!res.ok) {
+        setCBanner({ kind: 'error', text: res.message });
+        return;
+      }
+      setCBanner({ kind: 'success', text: `Created class & stream "${classTitle}".` });
+      setLClassLevel(classTitle);
+      setCCustomStream('');
+    } finally {
+      setCSubmitting(false);
+    }
+  };
+
+  const handleCreateLesson = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLBanner(null);
+    const assignedTeacher = lTeacherId || orgTeachers[0]?.id || currentUser?.id || '';
+    if (!assignedTeacher) {
+      setLBanner({ kind: 'error', text: 'Create or select a teacher to assign this lesson.' });
+      return;
+    }
+    setLSubmitting(true);
+    try {
+      const res = await createClass({
+        title: lTitle.trim(),
+        subject: lSubject.trim() || 'General',
+        academicLevel: lClassLevel.trim() || 'Grade 9',
+        programName: `${org.name} Lessons`,
+        periodName: cPeriod.trim() || 'Term 1, 2027',
+        type: 'weekly',
+        teacherIds: [assignedTeacher],
+        meetingPlatform: lPlatform,
+        meetingUrl: lMeetingUrl.trim(),
+        feeFullKES: Number(lFee) || 0,
+        scheduleSummary: lSchedule.trim() || 'Scheduled weekly',
+      });
+      if (!res.ok) {
+        setLBanner({ kind: 'error', text: res.message });
+        return;
+      }
+      setLBanner({
+        kind: 'success',
+        text: `Lesson "${lTitle.trim()}" created and assigned for ${lClassLevel}.`,
+      });
+      setLTitle('');
+      setLMeetingUrl('');
+    } finally {
+      setLSubmitting(false);
+    }
+  };
 
   const totalCollected = orgPayments
     .filter((p) => p.status !== 'refunded')
@@ -132,6 +340,530 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
           </p>
         </div>
       </div>
+
+      {/* Quick Create: Teachers, Classes & Streams, and Lessons */}
+      <section className="tone-paper overflow-hidden">
+        <div className="flex flex-col gap-3 border-b border-[var(--tone-border)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-[17px] font-semibold text-[var(--tone-ink)]">
+              Create teachers, classes, streams &amp; lessons
+            </h2>
+            <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
+              Teachers receive a unique login code automatically when added here.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5 rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/60 p-1">
+            {(
+              [
+                ['teachers', 'Teachers', UserPlus],
+                ['classes', 'Classes & streams', Layers],
+                ['lessons', 'Lessons', GraduationCap],
+              ] as const
+            ).map(([key, label, Icon]) => {
+              const active = adminTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setAdminTab(key)}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+                    active
+                      ? 'bg-[var(--tone-accent)] text-white'
+                      : 'text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="p-5 sm:p-6">
+          {/* TAB 1: TEACHERS */}
+          {adminTab === 'teachers' && (
+            <div className="space-y-6">
+              <form onSubmit={handleCreateTeacher} className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Teacher full name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={tFullName}
+                    onChange={(e) => setTFullName(e.target.value)}
+                    placeholder="e.g. Grace Muthoni"
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Phone (+254)
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={tPhone}
+                    onChange={(e) => setTPhone(e.target.value)}
+                    placeholder="+254712345678"
+                    className="tabular-nums h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Email (optional)
+                  </label>
+                  <input
+                    type="email"
+                    value={tEmail}
+                    onChange={(e) => setTEmail(e.target.value)}
+                    placeholder="grace@school.ac.ke"
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Subject speciality (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={tSubject}
+                    onChange={(e) => setTSubject(e.target.value)}
+                    placeholder="e.g. Mathematics"
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Initial passcode (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={tPasscode}
+                    onChange={(e) => setTPasscode(e.target.value)}
+                    placeholder="Defaults to last 6 phone digits"
+                    className="font-mono-code h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13px]"
+                  />
+                </div>
+                <div className="flex items-end">
+                  <button
+                    type="submit"
+                    disabled={tSubmitting}
+                    className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-5 text-[13.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+                  >
+                    <Plus className="h-4 w-4" strokeWidth={2} />
+                    <span>{tSubmitting ? 'Creating…' : 'Create teacher & generate code'}</span>
+                  </button>
+                </div>
+              </form>
+
+              {tBanner && (
+                <div
+                  className={`rounded-xl border px-4 py-2.5 text-[13px] ${
+                    tBanner.kind === 'error'
+                      ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
+                      : 'border-[var(--tone-success)]/40 bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                  }`}
+                >
+                  {tBanner.text}
+                </div>
+              )}
+
+              {createdTeacher && (
+                <div className="rounded-2xl border border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)]/50 p-4">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <p className="text-[12px] font-semibold uppercase tracking-wide text-[var(--tone-accent)]">
+                        Teacher login code created
+                      </p>
+                      <p className="mt-1 text-[15px] font-semibold text-[var(--tone-ink)]">
+                        {createdTeacher.fullName}
+                        {createdTeacher.subject ? ` · ${createdTeacher.subject}` : ''}
+                      </p>
+                      <div className="mt-2 flex flex-wrap items-center gap-4 text-[13px]">
+                        <span>
+                          Unique code:{' '}
+                          <strong className="font-mono-code rounded bg-[var(--tone-paper)] px-2 py-0.5 text-[var(--tone-accent)]">
+                            {createdTeacher.teacherLoginCode}
+                          </strong>
+                        </span>
+                        <span>
+                          Passcode:{' '}
+                          <strong className="font-mono-code rounded bg-[var(--tone-paper)] px-2 py-0.5 text-[var(--tone-ink)]">
+                            {createdTeacher.passcode}
+                          </strong>
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyText(
+                          `Eduquench Teacher Login\nName: ${createdTeacher.fullName}\nTeacher Code: ${createdTeacher.teacherLoginCode}\nPasscode: ${createdTeacher.passcode}`,
+                          'new-teacher'
+                        )
+                      }
+                      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white"
+                    >
+                      {copiedId === 'new-teacher' ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>{copiedId === 'new-teacher' ? 'Copied' : 'Copy login details'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <h3 className="mb-2.5 text-[14px] font-semibold text-[var(--tone-ink)]">
+                  School teachers ({orgTeachers.length})
+                </h3>
+                {orgTeachers.length === 0 ? (
+                  <p className="text-[13px] text-[var(--tone-ink-subtle)]">
+                    No teachers added yet. Create one above to generate their unique login code.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[var(--tone-border)] rounded-xl border border-[var(--tone-border)]">
+                    {orgTeachers.map((teacher) => {
+                      const assignedCount = orgClasses.filter(
+                        (c) => c.teacherId === teacher.id || c.teacherIds?.includes(teacher.id)
+                      ).length;
+                      return (
+                        <div
+                          key={teacher.id}
+                          className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-[14px] font-medium text-[var(--tone-ink)]">
+                              {teacher.fullName}
+                              {teacher.teacherSubject ? (
+                                <span className="ml-2 text-[12px] font-normal text-[var(--tone-ink-subtle)]">
+                                  · {teacher.teacherSubject}
+                                </span>
+                              ) : null}
+                            </p>
+                            <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">
+                              {teacher.phone} {teacher.email ? `· ${teacher.email}` : ''} ·{' '}
+                              {assignedCount} lesson{assignedCount === 1 ? '' : 's'}
+                            </p>
+                          </div>
+                          {teacher.teacherLoginCode ? (
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono-code rounded-full border border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)]/40 px-3 py-1 text-[12px] font-medium text-[var(--tone-accent)]">
+                                {teacher.teacherLoginCode}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => copyText(teacher.teacherLoginCode || '', teacher.id)}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--tone-border)] text-[var(--tone-ink-muted)] hover:border-[var(--tone-accent)] hover:text-[var(--tone-accent)]"
+                                aria-label={`Copy code for ${teacher.fullName}`}
+                              >
+                                {copiedId === teacher.id ? (
+                                  <Check className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11.5px] text-[var(--tone-ink-subtle)]">
+                              Email / phone login
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: CLASSES & STREAMS */}
+          {adminTab === 'classes' && (
+            <div className="space-y-5">
+              <form
+                onSubmit={handleCreateClassStream}
+                className="grid gap-3 md:grid-cols-2 lg:grid-cols-3"
+              >
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Grade / Form
+                  </label>
+                  <select
+                    value={cGrade}
+                    onChange={(e) => setCGrade(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  >
+                    {KENYAN_GRADE_OPTIONS.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Stream preset
+                  </label>
+                  <select
+                    value={cStream}
+                    onChange={(e) => setCStream(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  >
+                    {KENYAN_CLASS_STREAMS.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Or custom stream name
+                  </label>
+                  <input
+                    type="text"
+                    value={cCustomStream}
+                    onChange={(e) => setCCustomStream(e.target.value)}
+                    placeholder="e.g. Acacia, Lions, K"
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Term / period
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={cPeriod}
+                    onChange={(e) => setCPeriod(e.target.value)}
+                    placeholder="Term 1, 2027"
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Class fee (KES)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={cFee}
+                    onChange={(e) => setCFee(e.target.value)}
+                    className="tabular-nums h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Class teacher
+                  </label>
+                  <select
+                    value={cTeacherId}
+                    onChange={(e) => setCTeacherId(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  >
+                    {orgTeachers.length === 0 ? (
+                      <option value={currentUser?.id || ''}>
+                        {currentUser?.fullName || 'Assign later'} (School Admin)
+                      </option>
+                    ) : (
+                      orgTeachers.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.fullName}
+                          {t.teacherLoginCode ? ` (${t.teacherLoginCode})` : ''}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+                <div className="md:col-span-2 lg:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
+                    Will create:{' '}
+                    <strong className="text-[var(--tone-ink)]">
+                      {cGrade} {cCustomStream.trim() || cStream}
+                    </strong>
+                  </p>
+                  <button
+                    type="submit"
+                    disabled={cSubmitting}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-5 text-[13.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+                  >
+                    <Plus className="h-4 w-4" strokeWidth={2} />
+                    <span>{cSubmitting ? 'Creating…' : 'Create class & stream'}</span>
+                  </button>
+                </div>
+              </form>
+              {cBanner && (
+                <div
+                  className={`rounded-xl border px-4 py-2.5 text-[13px] ${
+                    cBanner.kind === 'error'
+                      ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
+                      : 'border-[var(--tone-success)]/40 bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                  }`}
+                >
+                  {cBanner.text}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: LESSONS */}
+          {adminTab === 'lessons' && (
+            <div className="space-y-5">
+              <form
+                onSubmit={handleCreateLesson}
+                className="grid gap-3 md:grid-cols-2 lg:grid-cols-3"
+              >
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Lesson title
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={lTitle}
+                    onChange={(e) => setLTitle(e.target.value)}
+                    placeholder="e.g. Grade 9 Algebra & Equations"
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Subject
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={lSubject}
+                    onChange={(e) => setLSubject(e.target.value)}
+                    placeholder="e.g. Mathematics"
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Class / stream
+                  </label>
+                  <input
+                    list="admin-class-streams"
+                    required
+                    value={lClassLevel}
+                    onChange={(e) => setLClassLevel(e.target.value)}
+                    placeholder="Grade 9 East"
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                  <datalist id="admin-class-streams">
+                    {classStreamOptions.map((opt) => (
+                      <option key={opt} value={opt} />
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Assigned teacher
+                  </label>
+                  <select
+                    value={lTeacherId}
+                    onChange={(e) => setLTeacherId(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  >
+                    {orgTeachers.length === 0 ? (
+                      <option value={currentUser?.id || ''}>
+                        {currentUser?.fullName || 'School Admin'} (Create a teacher first)
+                      </option>
+                    ) : (
+                      orgTeachers.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.fullName}
+                          {t.teacherSubject ? ` — ${t.teacherSubject}` : ''}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Schedule (EAT)
+                  </label>
+                  <input
+                    type="text"
+                    value={lSchedule}
+                    onChange={(e) => setLSchedule(e.target.value)}
+                    placeholder="Mon & Wed · 4:00 PM EAT"
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Lesson fee (KES)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={lFee}
+                    onChange={(e) => setLFee(e.target.value)}
+                    className="tabular-nums h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Meeting platform
+                  </label>
+                  <select
+                    value={lPlatform}
+                    onChange={(e) => setLPlatform(e.target.value as MeetingPlatform)}
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  >
+                    <option value="google_meet">Google Meet</option>
+                    <option value="microsoft_teams">Microsoft Teams</option>
+                    <option value="zoom">Zoom</option>
+                    <option value="custom_link">Custom link</option>
+                  </select>
+                </div>
+                <div className="md:col-span-2">
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Joining link URL (optional — teacher can also add/edit later)
+                  </label>
+                  <input
+                    type="url"
+                    value={lMeetingUrl}
+                    onChange={(e) => setLMeetingUrl(e.target.value)}
+                    placeholder="https://meet.google.com/..."
+                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                  />
+                </div>
+                <div className="md:col-span-2 lg:col-span-3 flex justify-end pt-1">
+                  <button
+                    type="submit"
+                    disabled={lSubmitting}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-5 text-[13.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+                  >
+                    <Plus className="h-4 w-4" strokeWidth={2} />
+                    <span>{lSubmitting ? 'Creating…' : 'Create lesson'}</span>
+                  </button>
+                </div>
+              </form>
+              {lBanner && (
+                <div
+                  className={`rounded-xl border px-4 py-2.5 text-[13px] ${
+                    lBanner.kind === 'error'
+                      ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
+                      : 'border-[var(--tone-success)]/40 bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                  }`}
+                >
+                  {lBanner.text}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
 
       {/* School Users & Classes Directory */}
       <div className="grid gap-5 lg:grid-cols-2">

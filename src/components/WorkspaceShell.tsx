@@ -29,6 +29,7 @@ import { SetupWorkspace } from './setup/SetupWorkspace';
 import { NotificationBell } from './notifications/NotificationBell';
 import { NotificationsView } from './notifications/NotificationsView';
 import { PWAInstallButton } from './PWAInstallButton';
+import { PendingSchoolApprovalScreen } from './PendingSchoolApprovalScreen';
 import { MenuDiagnosticModal } from './diagnostics/MenuDiagnosticModal';
 import { useEduquench } from '../store/useEduquenchStore';
 import { useTheme } from '../lib/theme';
@@ -68,6 +69,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     accountContextError,
     authorizedRoles,
     refreshAccountContext,
+    refreshWorkspaceData,
     switchRole,
     switchActiveOrg,
     signOut,
@@ -111,9 +113,13 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const activeRole = menuResolution.activeRole;
   const activeOrgId = menuResolution.activeOrgId || requestedOrgId;
   const activeOrg = state.organizations.find((o) => o.id === activeOrgId) || state.organizations[0];
-  const safeTab = resolveSafeTab(tab, activeRole);
-  const canAccessSetup = canAccessSetupTab(activeRole);
-  const navDefinitions = menuResolution.navItems;
+  const isPendingSchoolAdmin =
+    activeRole === 'school_admin' && Boolean(activeOrg) && activeOrg.status !== 'approved';
+  const safeTab = isPendingSchoolAdmin ? 'dashboard' : resolveSafeTab(tab, activeRole);
+  const canAccessSetup = !isPendingSchoolAdmin && canAccessSetupTab(activeRole);
+  const navDefinitions = isPendingSchoolAdmin
+    ? menuResolution.navItems.filter((item) => item.id === 'dashboard')
+    : menuResolution.navItems;
 
   // Allow diagnostics for admins, or during dev/localhost preview testing
   const isLocalDevHost =
@@ -223,6 +229,19 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   };
 
   const renderMain = () => {
+    if (isPendingSchoolAdmin && activeOrg) {
+      return (
+        <PendingSchoolApprovalScreen
+          organization={activeOrg}
+          applicant={currentUser}
+          onRefresh={async () => {
+            await refreshAccountContext();
+            await refreshWorkspaceData('*');
+          }}
+          onSignOut={signOut}
+        />
+      );
+    }
     if (safeTab === 'setup' && canAccessSetup) {
       return <SetupWorkspace onOpenInvitePreview={onOpenInvitePreview} />;
     }
