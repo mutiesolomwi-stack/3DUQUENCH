@@ -3,6 +3,7 @@ import { Building2, CheckCircle2, Globe2, ShieldAlert, ShieldCheck, Users } from
 import { useEduquench } from '../../store/useEduquenchStore';
 import { AuditLogViewer } from '../attendance/AuditLogViewer';
 import { formatKES } from '../../lib/verification';
+import { KENYAN_COUNTIES } from '../../lib/constants/kenyanCounties';
 
 /**
  * Distinct Platform-Wide System Admin Dashboard Shell.
@@ -12,6 +13,7 @@ import { formatKES } from '../../lib/verification';
 export const SystemAdminView: React.FC = () => {
   const { state, approveOrganization, approveRefundStage, verifyAuditChain } = useEduquench();
   const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'suspended'>('all');
+  const [countyFilter, setCountyFilter] = useState<string>('all');
 
   const counts = useMemo(
     () => ({
@@ -25,10 +27,14 @@ export const SystemAdminView: React.FC = () => {
 
   const visibleOrgs = useMemo(
     () =>
-      filter === 'all'
-        ? state.organizations
-        : state.organizations.filter((o) => o.status === filter),
-    [filter, state.organizations]
+      state.organizations.filter((o) => {
+        const matchesStatus = filter === 'all' || o.status === filter;
+        const matchesCounty =
+          countyFilter === 'all' ||
+          o.county.toLowerCase() === countyFilter.toLowerCase();
+        return matchesStatus && matchesCounty;
+      }),
+    [countyFilter, filter, state.organizations]
   );
 
   const totalCollected = state.payments
@@ -108,28 +114,44 @@ export const SystemAdminView: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
-            {(['all', 'pending', 'approved', 'suspended'] as const).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => setFilter(tab)}
-                className={`min-h-[34px] rounded-full px-3 text-[12px] font-medium capitalize transition-colors ${
-                  filter === tab
-                    ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
-                    : 'border border-[var(--tone-border)] text-[var(--tone-ink-muted)]'
-                }`}
-              >
-                {tab} ({counts[tab]})
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter schools by county"
+              value={countyFilter}
+              onChange={(e) => setCountyFilter(e.target.value)}
+              className="min-h-[34px] rounded-full border border-[var(--tone-border)] bg-[var(--tone-canvas)] px-3 text-[12px] font-medium text-[var(--tone-ink)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none"
+            >
+              <option value="all">All 47 counties</option>
+              {KENYAN_COUNTIES.map((c) => (
+                <option key={c} value={c}>
+                  {c} County
+                </option>
+              ))}
+            </select>
+            <div className="flex flex-wrap gap-1.5">
+              {(['all', 'pending', 'approved', 'suspended'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setFilter(tab)}
+                  className={`min-h-[34px] rounded-full px-3 text-[12px] font-medium capitalize transition-colors ${
+                    filter === tab
+                      ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
+                      : 'border border-[var(--tone-border)] text-[var(--tone-ink-muted)]'
+                  }`}
+                >
+                  {tab} ({counts[tab]})
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
         <div className="divide-y divide-[var(--tone-border)]">
           {visibleOrgs.length === 0 ? (
             <p className="p-6 text-center text-[13.5px] text-[var(--tone-ink-subtle)]">
-              No schools match the “{filter}” filter.
+              No schools match the selected filters
+              {countyFilter !== 'all' ? ` in ${countyFilter} County` : ''}.
             </p>
           ) : (
             visibleOrgs.map((o) => {

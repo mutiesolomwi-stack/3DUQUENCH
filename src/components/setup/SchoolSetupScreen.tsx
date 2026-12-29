@@ -4,28 +4,12 @@ import { ArrowRight, Building2, CheckCircle2, Plus, X } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
 import { schoolSetupSchema } from '../../lib/schemas/setup';
 import { iosSpringSheet } from '../../lib/motion';
+import { getCountyOptions, KENYAN_COUNTIES } from '../../lib/constants/kenyanCounties';
 
 interface SchoolSetupScreenProps {
   onOpenClasses: () => void;
   onNotify: (kind: 'success' | 'error', text: string) => void;
 }
-
-const KENYAN_COUNTIES = [
-  'Nairobi',
-  'Mombasa',
-  'Kisumu',
-  'Nakuru',
-  'Kiambu',
-  'Uasin Gishu',
-  'Machakos',
-  'Kajiado',
-  'Meru',
-  'Nyeri',
-  'Kakamega',
-  'Kilifi',
-  'Bungoma',
-  'Kisii',
-];
 
 type FieldErrors = Partial<Record<'name' | 'county' | 'shortCode' | 'brandLabel' | 'logoUrl', string>>;
 
@@ -343,7 +327,7 @@ export const SchoolSetupScreen: React.FC<SchoolSetupScreenProps> = ({
                   onChange={(e) => setEditCounty(e.target.value)}
                   className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3 text-base text-[var(--tone-ink)] disabled:opacity-65 focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 sm:text-[14px]"
                 >
-                  {KENYAN_COUNTIES.map((c) => (
+                  {getCountyOptions(editCounty).map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>
@@ -412,7 +396,7 @@ export const SchoolSetupScreen: React.FC<SchoolSetupScreenProps> = ({
               </div>
             ) : (
               <p className="border-t border-[var(--tone-border)] pt-4 text-[13px] text-[var(--tone-ink-subtle)]">
-                Read-only view for teachers. Ask your School Admin to update organization settings.
+                Read-only view for teachers and teaching assistants. Ask your School Admin or System Admin to update organization settings.
               </p>
             )}
           </form>

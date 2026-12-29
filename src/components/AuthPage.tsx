@@ -24,6 +24,7 @@ import {
 import { listRegisteredSchools, type RegisteredSchoolOption } from '../lib/auth/authService';
 import { getDashboardRouteForRole } from '../lib/navigation/navConfig';
 import { isSupabaseConfigured, SUPABASE_CONFIG } from '../lib/supabase';
+import { KENYAN_COUNTIES } from '../lib/constants/kenyanCounties';
 import type { UserRole } from '../types/eduquench';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
@@ -762,13 +763,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       <label className="mb-1 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
                         County
                       </label>
-                      <input
-                        type="text"
+                      <select
+                        required
                         value={county}
                         onChange={(e) => setCounty(e.target.value)}
-                        placeholder="Kiambu"
                         className={INPUT_CLASS}
-                      />
+                      >
+                        {KENYAN_COUNTIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
                 )}
@@ -827,13 +833,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                           <label className="mb-1 block text-[12px] text-[var(--tone-ink-subtle)]">
                             County
                           </label>
-                          <input
-                            type="text"
+                          <select
+                            required
                             value={county}
                             onChange={(e) => setCounty(e.target.value)}
-                            placeholder="Kiambu"
                             className={INPUT_CLASS}
-                          />
+                          >
+                            {KENYAN_COUNTIES.map((c) => (
+                              <option key={c} value={c}>
+                                {c}
+                              </option>
+                            ))}
+                          </select>
                         </div>
                       </div>
                     )}
