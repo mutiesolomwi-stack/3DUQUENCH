@@ -780,7 +780,9 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
       )}
 
       {/* Append-Only Live Attendance Events Feed */}
-      <AttendanceEventsFeed events={state.attendanceEvents || []} sessionId={liveSession.id} />
+      {liveSession && (
+        <AttendanceEventsFeed events={state.attendanceEvents || []} sessionId={liveSession.id} />
+      )}
 
       {/* Device Change Requests Approval Queue */}
       <DeviceApprovalQueue orgId={activeClass.orgId} readOnly={isAssistant} />
@@ -884,7 +886,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
       <OverrideDialog
         record={overrideTarget}
         overrides={state.overrides || []}
-        sessionTitle={liveSession.title}
+        sessionTitle={liveSession?.title || activeClass.title}
         onClose={() => setOverrideTarget(null)}
         onSubmit={handleOverrideSubmit}
       />

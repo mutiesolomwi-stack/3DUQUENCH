@@ -9,7 +9,6 @@ import {
   Menu,
   Moon,
   RefreshCw,
-  RotateCcw,
   Stethoscope,
   Sun,
   Type,
@@ -73,7 +72,6 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     switchRole,
     switchActiveOrg,
     signOut,
-    resetDemoData,
   } = useEduquench();
   const { theme, toggleTheme, fontPref, setFontPref, fontScale, setFontScale } = useTheme();
 
@@ -95,7 +93,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
 
   const requestedRole = session?.activeRole || 'student';
-  const requestedOrgId = session?.activeOrgId || state.organizations[0]?.id || 'org-1';
+  const requestedOrgId = session?.activeOrgId || state.organizations[0]?.id || '';
   const memberships = currentUser?.roles || [];
 
   // Single authoritative menu & permission resolution shared by Android/mobile, tablet & web
@@ -711,19 +709,6 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   >
                     <Stethoscope className="h-3.5 w-3.5" />
                     <span>Menu &amp; role diagnostics</span>
-                  </button>
-                )}
-                {!isLiveAuth && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetDemoData();
-                      setAccountOpen(false);
-                    }}
-                    className="flex h-10 w-full items-center justify-center gap-2 rounded-full border border-[var(--tone-border)] text-[13px] font-medium text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    <span>Reset local sample data</span>
                   </button>
                 )}
                 <button

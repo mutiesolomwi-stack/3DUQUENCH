@@ -39,19 +39,20 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
 
   const activeOrgId = session?.activeOrgId || state.organizations[0]?.id;
   const org = state.organizations.find((o) => o.id === activeOrgId) || state.organizations[0];
-  const orgClasses = state.classes.filter((c) => c.orgId === org.id);
-  const orgMembers = state.profiles.filter((p) => p.roles.some((r) => r.orgId === org.id));
+  const orgId = org?.id || '';
+  const orgClasses = state.classes.filter((c) => c.orgId === orgId);
+  const orgMembers = state.profiles.filter((p) => p.roles.some((r) => r.orgId === orgId));
   const orgTeachers = useMemo(
     () =>
       orgMembers.filter((p) =>
-        p.roles.some((r) => r.orgId === org.id && r.role === 'teacher')
+        p.roles.some((r) => r.orgId === orgId && r.role === 'teacher')
       ),
-    [orgMembers, org.id]
+    [orgMembers, orgId]
   );
   const orgSessions = state.sessions.filter((s) => orgClasses.some((c) => c.id === s.classId));
-  const orgPayments = state.payments.filter((p) => p.orgId === org.id);
+  const orgPayments = state.payments.filter((p) => p.orgId === orgId);
   const orgAttendance = state.attendance.filter((a) => orgClasses.some((c) => c.id === a.classId));
-  const orgAudit = state.auditLog.filter((a) => !a.orgId || a.orgId === org.id);
+  const orgAudit = state.auditLog.filter((a) => !a.orgId || a.orgId === orgId);
 
   const [adminTab, setAdminTab] = useState<'teachers' | 'classes' | 'lessons'>('teachers');
 
@@ -98,11 +99,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   const [exReason, setExReason] = useState('');
   const [exSaved, setExSaved] = useState(false);
 
-  const [budgetInput, setBudgetInput] = useState(String(org.smsBudgetKES));
+  const [budgetInput, setBudgetInput] = useState(String(org?.smsBudgetKES ?? 12000));
 
   useEffect(() => {
-    setBudgetInput(String(org.smsBudgetKES));
-  }, [org.id, org.smsBudgetKES]);
+    if (org) setBudgetInput(String(org.smsBudgetKES));
+  }, [org?.id, org?.smsBudgetKES]);
 
   useEffect(() => {
     if (!cTeacherId && orgTeachers[0]?.id) {
@@ -260,13 +261,35 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
 
   const handleGrantExemption = (e: React.FormEvent) => {
     e.preventDefault();
-    grantExemption(orgClasses[0]?.id || 'cls-math-9e', exName, exAdm, exReason);
+    if (!orgClasses[0]) return;
+    grantExemption(orgClasses[0].id, exName, exAdm, exReason);
     setExName('');
     setExAdm('');
     setExReason('');
     setExSaved(true);
     window.setTimeout(() => setExSaved(false), 3000);
   };
+
+  if (!org) {
+    return (
+      <div className="tone-paper p-8 text-center">
+        <h1 className="font-greeting text-[32px] text-[var(--tone-ink)]">No school linked yet</h1>
+        <p className="mt-2 text-[14px] text-[var(--tone-ink-muted)]">
+          Register or approve a school organization first to create teachers, classes, streams, and lessons.
+        </p>
+        {onNavigateTab && (
+          <button
+            type="button"
+            onClick={() => onNavigateTab('setup')}
+            className="mt-5 inline-flex h-10 items-center gap-2 rounded-full bg-[var(--tone-accent)] px-5 text-[13.5px] font-medium text-white"
+          >
+            <BookOpen className="h-4 w-4" />
+            <span>Open school setup</span>
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-8">

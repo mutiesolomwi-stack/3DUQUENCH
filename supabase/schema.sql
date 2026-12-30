@@ -469,43 +469,5 @@ create policy "admins read org audit log"
   on public.audit_log for select to authenticated
   using ((select private.is_org_admin_or_teacher(org_id)));
 
--- Seed Starter Organizations & Term 1 Classes
-insert into public.organizations (name, county, short_code, short_code_type, status, brand_label, accent_hex, commission_pct, sms_budget_kes, sms_spent_kes, whatsapp_enabled)
-values
-  ('Starehe Horizon Academy', 'Nairobi', '522533', 'Paybill', 'approved', 'Starehe Horizon', '#0B3D91', 4.5, 12000, 3480, true),
-  ('Kisumu Lakeview Secondary', 'Kisumu', '842910', 'Till', 'pending', 'Lakeview Sec', '#0F7F9E', 4.5, 6000, 0, false)
-on conflict (short_code) do nothing;
-
-insert into public.classes (org_id, period_name, program_name, title, cohort, type, schedule_summary, fee_full_kes, fee_per_session_kes, fee_monthly_kes, fee_installment_kes, invite_code, meeting_platform, meeting_url)
-select
-  o.id,
-  'Term 1, 2027',
-  'Grade 9 Revision Programme',
-  'Grade 9 East — Mathematics',
-  'Junior Secondary · Stream East',
-  'multi_week',
-  'Mon & Wed · 4:00 PM – 5:15 PM EAT',
-  2400, 250, 900, 1200,
-  'SHA-M9E',
-  'google_meet',
-  'https://meet.google.com/edu-math-g9e'
-from public.organizations o
-where o.short_code = '522533'
-on conflict (invite_code) do nothing;
-
-insert into public.classes (org_id, period_name, program_name, title, cohort, type, schedule_summary, fee_full_kes, fee_per_session_kes, fee_monthly_kes, fee_installment_kes, invite_code, meeting_platform, meeting_url)
-select
-  o.id,
-  'Term 1, 2027',
-  'Form 3 Sciences Bootcamp',
-  'Form 3 — Chemistry Practical Prep',
-  'Senior Secondary · Cohort B',
-  'bootcamp',
-  'Tue & Thu · 5:00 PM – 6:15 PM EAT',
-  3000, 300, 1100, 1500,
-  'SHA-C3B',
-  'microsoft_teams',
-  'https://teams.microsoft.com/l/meetup-join/edu-chem-f3'
-from public.organizations o
-where o.short_code = '522533'
-on conflict (invite_code) do nothing;
+-- Production schema starts clean with zero sample organizations or classes.
+-- Create official accounts and schools via the app or Supabase Auth.

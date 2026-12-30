@@ -94,7 +94,7 @@ export const ReportsAndCertsView: React.FC<ReportsAndCertsViewProps> = ({ onVeri
     : allowedReports[0]?.key || 'class_attendance';
 
   const [exportNotice, setExportNotice] = useState<{ ok: boolean; text: string } | null>(null);
-  const [selectedStudentId, setSelectedStudentId] = useState('usr-student-1');
+  const [selectedStudentId, setSelectedStudentId] = useState('');
   const [certMsg, setCertMsg] = useState('');
   const [overrideTarget, setOverrideTarget] = useState<AttendanceRecord | null>(null);
   const [overrideNotice, setOverrideNotice] = useState('');

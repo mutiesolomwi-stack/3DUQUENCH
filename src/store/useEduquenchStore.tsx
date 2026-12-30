@@ -137,8 +137,8 @@ import type {
   UserRole,
 } from '../types/eduquench';
 
-const STORAGE_KEY = 'eduquench-state-v1';
-const SESSION_KEY = 'eduquench-session-v1';
+const STORAGE_KEY = 'eduquench-state-v2';
+const SESSION_KEY = 'eduquench-session-v2';
 
 interface SessionUser {
   userId: string;
@@ -428,6 +428,9 @@ const EduquenchContext = createContext<EduquenchContextValue | null>(null);
 
 function loadState(): AppState {
   try {
+    // Purge legacy v1 demo/test cache so browsers start with clean official state
+    localStorage.removeItem('eduquench-state-v1');
+    localStorage.removeItem('eduquench-session-v1');
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as AppState;
@@ -450,7 +453,7 @@ function loadState(): AppState {
         const normalizedEnrollments: Enrollment[] = (parsed.enrollments || []).map((enr) => {
           if (enr.orgId) return enr;
           const cls = normalizedClasses.find((c) => c.id === enr.classId);
-          return { ...enr, orgId: cls?.orgId || 'org-1' };
+          return { ...enr, orgId: cls?.orgId || '' };
         });
         return {
           ...parsed,
@@ -1865,24 +1868,11 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [currentUser, ensureStudentDeviceRegistered, session, state.devices]);
 
   const signInAsDemo = useCallback(
-    (role: UserRole) => {
-      const target =
-        state.profiles.find((p) => p.roles.some((r) => r.role === role)) ?? state.profiles[0];
-      const orgId = target.roles.find((r) => r.role === role)?.orgId ?? state.organizations[0].id;
-      setSession({ userId: target.id, activeRole: role, activeOrgId: orgId });
-      setState((prev) => ({
-        ...prev,
-        lastUpdatedAt: new Date().toISOString(),
-        auditLog: appendAudit(prev, {
-          orgId,
-          actorName: target.fullName,
-          actorRole: role,
-          action: 'auth.sign_in',
-          target: `${role} workspace`,
-        }),
-      }));
+    (_role: UserRole) => {
+      // Demo/test accounts have been removed for official production launch.
+      // All accounts must authenticate through Supabase Auth.
     },
-    [state.organizations, state.profiles]
+    []
   );
 
   const signInWithEmail = useCallback(
@@ -2332,7 +2322,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           isPhone
             ? normalizeKenyanPhone(p.phone) === normalizedPhone
             : p.email.toLowerCase() === normalizedEmail
-        ) || state.profiles.find((p) => p.id === 'usr-student-1');
+        );
 
       if (!matched || matched.roles.length === 0) {
         return { ok: false, message: 'No matching account found for that identifier.' };
@@ -3557,12 +3547,10 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         return;
       }
-      // In live Supabase mode, never silently swap to a different user's demo account
-      if (isLiveAuth) return;
-      // Local demo exploration only
-      signInAsDemo(role);
+      // Only allow switching between roles the authenticated user legitimately holds
+      if (isLiveAuth || !membership) return;
     },
-    [currentUser, isLiveAuth, session, signInAsDemo]
+    [currentUser, isLiveAuth, session]
   );
 
   const appendAttendanceEvent = (
@@ -3815,7 +3803,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         notifications: [
           {
             id: `ntf-${nowMs}`,
-            userId: 'usr-student-1',
+            userId: currentUser?.id || '',
             title: 'Pop-up attendance check',
             body: parsed.data.prompt,
             channel: 'push',
@@ -3875,7 +3863,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         };
       }
 
-      const studentId = currentUser?.id || 'usr-student-1';
+      const studentId = currentUser?.id || '';
       const studentName = currentUser?.fullName || 'Student';
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
@@ -4105,7 +4093,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const markChallengeMissed = useCallback(
     (challengeId: string) => {
-      const studentId = currentUser?.id || 'usr-student-1';
+      const studentId = currentUser?.id || '';
       const studentName = currentUser?.fullName || 'Student';
       const chl = state.challenges.find((c) => c.id === challengeId);
       if (!chl) return;
@@ -4178,7 +4166,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return { ok: false, code: 'invalid_input', message: 'Invalid response format.' };
       }
 
-      const studentId = currentUser?.id || 'usr-student-1';
+      const studentId = currentUser?.id || '';
       const studentName = currentUser?.fullName || 'Student';
       const chl = state.challenges.find((c) => c.id === challengeId);
       if (!chl) return { ok: false, code: 'not_found', message: 'Check not found.' };
@@ -4367,7 +4355,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     async (sessionId: string): Promise<JoinSessionResult> => {
       const ses = state.sessions.find((s) => s.id === sessionId);
       if (!ses) return { ok: false, message: 'Session not found.' };
-      const studentId = currentUser?.id || 'usr-student-1';
+      const studentId = currentUser?.id || '';
       const enrollment = state.enrollments.find(
         (e) => e.classId === ses.classId && e.studentId === studentId
       );
@@ -4471,8 +4459,8 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             classId: cls.id,
             classTitle: cls.title,
             sessionId,
-            studentId: currentUser?.id || 'usr-student-1',
-            studentName: currentUser?.fullName || 'Wanjiku Kamau',
+            studentId: currentUser?.id || '',
+            studentName: currentUser?.fullName || 'Student',
             type: 'connection_issue',
             detail: note.trim() || 'Experienced intermittent mobile data drop during the lesson.',
             status: 'pending',
@@ -4506,8 +4494,8 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             orgId: cls.orgId,
             classId,
             classTitle: cls.title,
-            studentId: currentUser?.id || 'usr-student-1',
-            studentName: currentUser?.fullName || 'Wanjiku Kamau',
+            studentId: currentUser?.id || '',
+            studentName: currentUser?.fullName || 'Student',
             type: 'device_change',
             detail: reason.trim() || 'Switching to backup family device for this week.',
             metaValue: newDevice.trim() || 'Android Phone · Chrome',
@@ -4534,7 +4522,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const org = state.organizations.find((o) => o.id === cls?.orgId);
       if (!cls || !org) return { ok: false, message: 'Class not found.' };
 
-      const requesterId = currentUser?.id || 'usr-student-1';
+      const requesterId = currentUser?.id || '';
       const existingEnrollment = state.enrollments.find(
         (e) => e.classId === cls.id && e.studentId === requesterId
       );
@@ -4561,8 +4549,8 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const commissionKES = Math.round(input.amountKES * (org.commissionPct / 100));
       const schoolShareKES = input.amountKES - commissionKES;
       const isPartial = input.amountKES < cls.feeFullKES && input.planType !== 'per_session';
-      const studentId = currentUser?.id || 'usr-student-1';
-      const beneficiary = input.beneficiaryName?.trim() || currentUser?.fullName || 'Wanjiku Kamau';
+      const studentId = currentUser?.id || '';
+      const beneficiary = input.beneficiaryName?.trim() || currentUser?.fullName || 'Student';
       const paidForOther = Boolean(input.beneficiaryName?.trim() && input.beneficiaryName.trim() !== currentUser?.fullName);
 
       const newPayment: PaymentRecord = {
@@ -4611,7 +4599,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 classId: cls.id,
                 studentId,
                 studentName: beneficiary,
-                admissionNo: currentUser?.admissionNo || 'ADM-1042',
+                admissionNo: currentUser?.admissionNo || '',
                 status: 'approved' as const,
                 requestedAt: new Date().toISOString(),
                 entitlementStatus: isPartial ? ('partial' as const) : ('paid' as const),
@@ -5163,10 +5151,13 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         id: `msg-${Date.now()}`,
         classId: input.classId,
         channel: input.channel,
-        authorId: currentUser?.id || 'usr-student-1',
+        authorId: currentUser?.id || '',
         authorName: currentUser?.fullName || 'Student',
         authorRole: role,
-        recipientTeacherId: input.channel === 'private_teacher' ? 'usr-teacher-1' : undefined,
+        recipientTeacherId:
+          input.channel === 'private_teacher'
+            ? state.classes.find((c) => c.id === input.classId)?.teacherId
+            : undefined,
         body: input.body.trim(),
         attachmentName: input.attachmentName,
         createdAt: new Date().toISOString(),

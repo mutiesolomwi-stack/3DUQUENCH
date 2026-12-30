@@ -1347,9 +1347,40 @@ async function createApp() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    // vite.config.ts reads process.env.DISABLE_HMR and overrides inline server.hmr.
+    process.env.DISABLE_HMR = 'true';
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+    });
+    // In Vite 8 middlewareMode, /@vite/client still calls transport.connect() to a
+    // non-existent ws://...:24678 port. Keep updateStyle/removeStyle/createHotContext
+    // intact while skipping the dead WebSocket connection in dev preview.
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) {
+          next();
+          return;
+        }
+        const patched = result.code
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR disabled in middleware mode — skip dead WebSocket connect */'
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("send was called before connect");',
+            'else return;'
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("invoke was called before connect");',
+            'else return;'
+          );
+        res.setHeader('Cache-Control', 'no-store');
+        res.type('application/javascript').send(patched);
+      } catch {
+        next();
+      }
     });
     app.use(vite.middlewares);
   }

@@ -19,6 +19,17 @@ export const ChatView: React.FC = () => {
     role === 'system_admin';
   const activeClass = state.classes[0];
 
+  if (!activeClass) {
+    return (
+      <div className="tone-paper p-8 text-center">
+        <h1 className="font-greeting text-[32px] text-[var(--tone-ink)]">No class channels yet</h1>
+        <p className="mt-2 text-[14px] text-[var(--tone-ink-muted)]">
+          Once your school creates a class or lesson, its announcements and discussion threads will appear here.
+        </p>
+      </div>
+    );
+  }
+
   const messages = state.messages
     .filter((m) => m.classId === activeClass.id && m.channel === channel)
     .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));

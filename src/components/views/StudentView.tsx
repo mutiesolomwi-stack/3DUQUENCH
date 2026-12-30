@@ -80,7 +80,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
     isStrictStudentPolicy &&
     (deviceStatus.status === 'pending_approval' || deviceStatus.status === 'rejected');
 
-  const studentId = currentUser?.id || 'usr-student-1';
+  const studentId = currentUser?.id || '';
   const mySchoolId =
     session?.activeOrgId ||
     currentUser?.roles.find((r) => r.role === 'student')?.orgId ||

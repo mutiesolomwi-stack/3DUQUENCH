@@ -25,7 +25,6 @@ import { listRegisteredSchools, type RegisteredSchoolOption } from '../lib/auth/
 import { getDashboardRouteForRole } from '../lib/navigation/navConfig';
 import { isSupabaseConfigured, SUPABASE_CONFIG } from '../lib/supabase';
 import { KENYAN_COUNTIES } from '../lib/constants/kenyanCounties';
-import type { UserRole } from '../types/eduquench';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
 type SignInMethod = 'password' | 'student_code' | 'teacher_code' | 'otp';
@@ -35,15 +34,6 @@ interface AuthPageProps {
   onBack: () => void;
   onSuccess: () => void;
 }
-
-const DEMO_ROLES: { role: UserRole; label: string; name: string }[] = [
-  { role: 'student', label: 'Student', name: 'Wanjiku Kamau' },
-  { role: 'teacher', label: 'Teacher', name: 'Grace Muthoni' },
-  { role: 'assistant', label: 'Assistant', name: 'Samuel Kipchoge' },
-  { role: 'school_admin', label: 'School admin', name: 'Peter Mwangi' },
-  { role: 'system_admin', label: 'System admin', name: 'Dr. Margaret Njoroge' },
-  { role: 'parent', label: 'Parent', name: 'Esther Kamau' },
-];
 
 const ROLE_ICONS: Record<SelfSignUpRole, React.ComponentType<{ className?: string; strokeWidth?: number }>> = {
   student: GraduationCap,
@@ -81,7 +71,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     resetPassword,
     resendConfirmationEmail,
     signUpWithRole,
-    signInAsDemo,
   } = useEduquench();
 
   const [mode, setMode] = useState<AuthMode>(initialMode);
@@ -104,7 +93,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('+2547');
   const [admissionNo, setAdmissionNo] = useState('');
-  const [schoolCode, setSchoolCode] = useState('SHA-M9E');
+  const [schoolCode, setSchoolCode] = useState('');
   const [schoolName, setSchoolName] = useState('');
   const [county, setCounty] = useState('Nairobi');
   const [isMinor, setIsMinor] = useState(true);
@@ -917,7 +906,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   required
                   value={studentInviteCode}
                   onChange={(e) => setStudentInviteCode(e.target.value.toUpperCase())}
-                  placeholder="EQ-9E1042"
+                  placeholder="EQ-XXXXXX"
                   autoComplete="username"
                   className={`font-mono-code tracking-[0.06em] ${INPUT_CLASS}`}
                 />
@@ -931,13 +920,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   required
                   value={studentAdmPassword}
                   onChange={(e) => setStudentAdmPassword(e.target.value)}
-                  placeholder="ADM-1042"
+                  placeholder="Enter admission number"
                   autoComplete="current-password"
                   className={`font-mono-code ${INPUT_CLASS}`}
                 />
               </div>
               <p className="text-[11.5px] text-[var(--tone-ink-subtle)]">
-                Demo preview login: code <span className="font-mono-code font-medium text-[var(--tone-accent)]">EQ-9E1042</span> and password <span className="font-mono-code font-medium text-[var(--tone-accent)]">ADM-1042</span>.
+                Use the unique student code and admission number issued by your parent or school.
               </p>
             </div>
           ) : mode === 'signin' && signInMethod === 'teacher_code' ? (
@@ -1138,34 +1127,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             </button>
           )}
         </form>
-
-        {/* Workspace Role Preview Selector */}
-        <div className="mt-7 border-t border-[var(--tone-border)]/80 pt-5">
-          <p className="text-center text-[12px] font-medium text-[var(--tone-ink-subtle)]">
-            Explore a workspace role
-          </p>
-          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {DEMO_ROLES.map((item) => (
-              <button
-                key={item.role}
-                type="button"
-                onClick={() => {
-                  signInAsDemo(item.role);
-                  redirectToRoleRoute(getDashboardRouteForRole(item.role));
-                  onSuccess();
-                }}
-                className="rounded-[10px] border border-[var(--tone-border)] bg-[var(--tone-paper)]/75 px-2.5 py-2 text-center transition-colors hover:border-[var(--tone-accent-border)] hover:bg-[var(--tone-accent-wash)] active:scale-[0.98]"
-              >
-                <span className="block whitespace-nowrap text-[12.5px] font-medium text-[var(--tone-ink)]">
-                  {item.label}
-                </span>
-                <span className="block truncate text-[11px] text-[var(--tone-ink-subtle)]">
-                  {item.name}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
       </motion.main>
     </div>
   );
