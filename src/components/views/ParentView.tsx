@@ -148,11 +148,14 @@ export const ParentView: React.FC = () => {
     setChildFullName('');
     setChildAdmNo('');
     const matchedOption = defaultClassLevel
-      ? KENYAN_CLASS_LEVELS.find((lvl) =>
+      ? KENYAN_CLASS_LEVELS.find(
+          (lvl) => lvl.toLowerCase() === defaultClassLevel.trim().toLowerCase()
+        ) ||
+        KENYAN_CLASS_LEVELS.find((lvl) =>
           doesClassMatchLevel({ academicLevel: defaultClassLevel, title: defaultClassLevel }, lvl)
         )
       : undefined;
-    setChildClassLevel(matchedOption || 'Grade 9 East');
+    setChildClassLevel(matchedOption || 'Grade 9');
     setEnrollError(null);
     setPayError(null);
     setPayConfirmation(null);

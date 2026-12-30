@@ -2,16 +2,22 @@ import { z } from 'zod';
 import { normalizeKenyanPhone } from './invitations';
 
 export const KENYAN_CLASS_LEVELS = [
+  'Grade 6',
   'Grade 7',
   'Grade 8',
+  'Grade 9',
   'Grade 9 East',
   'Grade 9 West',
+  'Grade 10',
+  'Grade 11',
+  'Grade 12',
   'Form 1 East',
   'Form 1 West',
   'Form 2 East',
   'Form 2 West',
   'Form 3 East',
   'Form 3 West',
+  'Form 4',
   'Form 4 East',
   'Form 4 West',
 ] as const;
