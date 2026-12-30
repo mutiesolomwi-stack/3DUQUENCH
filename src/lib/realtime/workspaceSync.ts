@@ -117,21 +117,29 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
       (async () => {
         const memQuery =
           role === 'system_admin'
-            ? supabase!.from('memberships').select('user_id, org_id, role').limit(300)
+            ? supabase!.from('memberships').select('user_id, org_id, role').limit(500)
             : supabase!
                 .from('memberships')
                 .select('user_id, org_id, role')
                 .eq('org_id', orgId)
-                .limit(300);
+                .limit(500);
         const { data: memRows, error: memErr } = await memQuery;
-        if (memErr || !Array.isArray(memRows) || memRows.length === 0) return;
+        if (memErr) {
+          errors.push(`memberships: ${memErr.message}`);
+          return;
+        }
+        if (!Array.isArray(memRows) || memRows.length === 0) return;
 
         const roleMap = new Map<string, Array<{ orgId: string; role: UserRole }>>();
         for (const m of memRows as Array<Record<string, unknown>>) {
           const uid = String(m.user_id || '');
           if (!uid) continue;
           const list = roleMap.get(uid) || [];
-          list.push({ orgId: String(m.org_id || orgId), role: m.role as UserRole });
+          const nextOrgId = String(m.org_id || orgId);
+          const nextRole = m.role as UserRole;
+          if (!list.some((r) => r.orgId === nextOrgId && r.role === nextRole)) {
+            list.push({ orgId: nextOrgId, role: nextRole });
+          }
           roleMap.set(uid, list);
         }
         const ids = Array.from(roleMap.keys());
@@ -147,52 +155,64 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
           : (primaryProfRes.data as unknown as Array<Record<string, unknown>>);
 
         if (primaryProfRes.error && primaryProfRes.error.message.toLowerCase().includes('column')) {
-          const fallbackProfRes = await supabase!
+          const midProfRes = await supabase!
             .from('profiles')
-            .select('id, full_name, email, phone, admission_no, is_minor, approved')
+            .select(
+              'id, full_name, email, phone, admission_no, teacher_login_code, teacher_subject, created_by_admin_id, is_minor, approved'
+            )
             .in('id', ids);
-          if (!fallbackProfRes.error && Array.isArray(fallbackProfRes.data)) {
-            profRows = fallbackProfRes.data as unknown as Array<Record<string, unknown>>;
+          if (!midProfRes.error && Array.isArray(midProfRes.data)) {
+            profRows = midProfRes.data as unknown as Array<Record<string, unknown>>;
+          } else {
+            const fallbackProfRes = await supabase!
+              .from('profiles')
+              .select('id, full_name, email, phone, admission_no, is_minor, approved')
+              .in('id', ids);
+            if (!fallbackProfRes.error && Array.isArray(fallbackProfRes.data)) {
+              profRows = fallbackProfRes.data as unknown as Array<Record<string, unknown>>;
+            } else if (fallbackProfRes.error) {
+              errors.push(`profiles: ${fallbackProfRes.error.message}`);
+            }
           }
+        } else if (primaryProfRes.error) {
+          errors.push(`profiles: ${primaryProfRes.error.message}`);
         }
         if (!Array.isArray(profRows)) return;
 
-        snapshot.schoolProfiles = profRows.map(
-          (row) => {
-            const id = String(row.id);
-            const fullName = String(row.full_name || 'Member');
-            const initials = fullName
-              .trim()
-              .split(/\s+/)
-              .filter(Boolean)
-              .slice(0, 2)
-              .map((p) => p[0]?.toUpperCase() || '')
-              .join('');
-            return {
-              id,
-              fullName,
-              email: String(row.email || ''),
-              phone: String(row.phone || ''),
-              admissionNo: row.admission_no ? String(row.admission_no) : undefined,
-              studentInviteCode: row.student_invite_code
-                ? String(row.student_invite_code)
-                : undefined,
-              teacherLoginCode: row.teacher_login_code
-                ? String(row.teacher_login_code)
-                : undefined,
-              teacherSubject: row.teacher_subject ? String(row.teacher_subject) : undefined,
-              createdByAdminId: row.created_by_admin_id
-                ? String(row.created_by_admin_id)
-                : undefined,
-              classLevel: row.class_level ? String(row.class_level) : undefined,
-              isMinor: Boolean(row.is_minor),
-              roles: roleMap.get(id) || [],
-              avatarInitials: initials || 'EQ',
-              approved: Boolean(row.approved ?? true),
-              notificationsEnabled: { push: true, email: true, sms: false, whatsapp: false },
-            };
-          }
-        );
+        snapshot.schoolProfiles = profRows.map((row) => {
+          const id = String(row.id);
+          const fullName = String(row.full_name || 'Member');
+          const initials = fullName
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .map((p) => p[0]?.toUpperCase() || '')
+            .join('');
+          return {
+            id,
+            fullName,
+            email: String(row.email || ''),
+            phone: String(row.phone || ''),
+            admissionNo: row.admission_no ? String(row.admission_no) : undefined,
+            studentInviteCode: row.student_invite_code
+              ? String(row.student_invite_code)
+              : undefined,
+            teacherLoginCode: row.teacher_login_code
+              ? String(row.teacher_login_code)
+              : undefined,
+            teacherSubject: row.teacher_subject ? String(row.teacher_subject) : undefined,
+            createdByAdminId: row.created_by_admin_id
+              ? String(row.created_by_admin_id)
+              : undefined,
+            classLevel: row.class_level ? String(row.class_level) : undefined,
+            isMinor: Boolean(row.is_minor),
+            roles: roleMap.get(id) || [],
+            avatarInitials: initials || 'EQ',
+            approved: Boolean(row.approved ?? true),
+            notificationsEnabled: { push: true, email: true, sms: false, whatsapp: false },
+          };
+        });
       })()
     );
   }
@@ -287,7 +307,7 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
     );
   }
 
-  if (want('classes')) {
+  if (want('classes') || want('class_staff')) {
     tasks.push(
       (async () => {
         const defaultRules: AttendanceRule = {
@@ -301,17 +321,26 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
           optionalSelfieCheck: false,
           recordingCountsAsAttendance: true,
         };
-        let { data, error } = await supabase
-          .from('classes')
-          .select(
-            'id, org_id, period_name, program_name, title, subject, academic_level, cohort, type, teacher_id, assistant_id, schedule_summary, fee_full_kes, fee_per_session_kes, fee_monthly_kes, fee_installment_kes, invite_code, meeting_platform, meeting_url, rules, archived_at'
-          )
-          .eq('org_id', orgId)
-          .order('created_at', { ascending: false })
-          .limit(200);
+        const [classesInitial, staffRes] = await Promise.all([
+          supabase!
+            .from('classes')
+            .select(
+              'id, org_id, period_name, program_name, title, subject, academic_level, cohort, type, teacher_id, assistant_id, schedule_summary, fee_full_kes, fee_per_session_kes, fee_monthly_kes, fee_installment_kes, invite_code, meeting_platform, meeting_url, rules, archived_at'
+            )
+            .eq('org_id', orgId)
+            .order('created_at', { ascending: false })
+            .limit(200),
+          supabase!
+            .from('class_staff')
+            .select('class_id, user_id, staff_role')
+            .eq('org_id', orgId)
+            .limit(500),
+        ]);
+
+        let { data, error } = classesInitial;
         // Safe fallback if optional columns (subject/academic_level/archived_at) aren't migrated yet
-        if (error && /subject|academic_level|archived_at/i.test(error.message)) {
-          const fallback = await supabase
+        if (error && /subject|academic_level|archived_at|column/i.test(error.message)) {
+          const fallback = await supabase!
             .from('classes')
             .select(
               'id, org_id, period_name, program_name, title, cohort, type, teacher_id, assistant_id, schedule_summary, fee_full_kes, fee_per_session_kes, fee_monthly_kes, fee_installment_kes, invite_code, meeting_platform, meeting_url, rules'
@@ -326,30 +355,68 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
           errors.push(`classes: ${error.message}`);
           return;
         }
-        snapshot.classes = ((data as Array<Record<string, unknown>>) || []).map((row) => ({
-          id: String(row.id),
-          orgId: String(row.org_id || orgId),
-          periodName: String(row.period_name || 'Current Term'),
-          programName: String(row.program_name || 'Secondary Curriculum'),
-          title: String(row.title || 'Untitled class'),
-          subject: String(row.subject || row.program_name || 'General'),
-          academicLevel: String(row.academic_level || row.cohort || ''),
-          cohort: String(row.cohort || ''),
-          type: (row.type as ClassCourse['type']) || 'weekly',
-          teacherId: String(row.teacher_id || ''),
-          teacherIds: row.teacher_id ? [String(row.teacher_id)] : [],
-          assistantId: row.assistant_id ? String(row.assistant_id) : undefined,
-          scheduleSummary: String(row.schedule_summary || 'Scheduled online'),
-          feeFullKES: Number(row.fee_full_kes || 0),
-          feePerSessionKES: Number(row.fee_per_session_kes || 0),
-          feeMonthlyKES: Number(row.fee_monthly_kes || 0),
-          feeInstallmentKES: Number(row.fee_installment_kes || 0),
-          inviteCode: String(row.invite_code || ''),
-          meetingPlatform: (row.meeting_platform as ClassCourse['meetingPlatform']) || 'google_meet',
-          meetingUrl: String(row.meeting_url || ''),
-          rules: (row.rules as AttendanceRule) || defaultRules,
-          archivedAt: row.archived_at ? String(row.archived_at) : undefined,
-        }));
+
+        const staffTeachersByClass = new Map<string, string[]>();
+        const staffAssistantByClass = new Map<string, string>();
+        if (!staffRes.error && Array.isArray(staffRes.data)) {
+          for (const sr of staffRes.data as Array<Record<string, unknown>>) {
+            const cid = String(sr.class_id || '');
+            const uid = String(sr.user_id || '');
+            const staffRole = String(sr.staff_role || 'teacher');
+            if (!cid || !uid) continue;
+            if (staffRole === 'assistant') {
+              if (!staffAssistantByClass.has(cid)) staffAssistantByClass.set(cid, uid);
+            } else {
+              const list = staffTeachersByClass.get(cid) || [];
+              if (!list.includes(uid)) list.push(uid);
+              staffTeachersByClass.set(cid, list);
+            }
+          }
+        } else if (
+          staffRes.error &&
+          staffRes.error.code !== 'PGRST205' &&
+          !/does not exist/i.test(staffRes.error.message || '')
+        ) {
+          errors.push(`class_staff: ${staffRes.error.message}`);
+        }
+
+        snapshot.classes = ((data as Array<Record<string, unknown>>) || []).map((row) => {
+          const id = String(row.id);
+          const primaryTeacher = row.teacher_id ? String(row.teacher_id) : '';
+          const staffTeachers = staffTeachersByClass.get(id) || [];
+          const teacherIds = Array.from(
+            new Set([primaryTeacher, ...staffTeachers].filter(Boolean))
+          );
+          const resolvedTeacherId = primaryTeacher || teacherIds[0] || '';
+          const assistantId = row.assistant_id
+            ? String(row.assistant_id)
+            : staffAssistantByClass.get(id);
+
+          return {
+            id,
+            orgId: String(row.org_id || orgId),
+            periodName: String(row.period_name || 'Current Term'),
+            programName: String(row.program_name || 'Secondary Curriculum'),
+            title: String(row.title || 'Untitled class'),
+            subject: String(row.subject || row.program_name || 'General'),
+            academicLevel: String(row.academic_level || row.cohort || ''),
+            cohort: String(row.cohort || ''),
+            type: (row.type as ClassCourse['type']) || 'weekly',
+            teacherId: resolvedTeacherId,
+            teacherIds,
+            assistantId,
+            scheduleSummary: String(row.schedule_summary || 'Scheduled online'),
+            feeFullKES: Number(row.fee_full_kes || 0),
+            feePerSessionKES: Number(row.fee_per_session_kes || 0),
+            feeMonthlyKES: Number(row.fee_monthly_kes || 0),
+            feeInstallmentKES: Number(row.fee_installment_kes || 0),
+            inviteCode: String(row.invite_code || ''),
+            meetingPlatform: (row.meeting_platform as ClassCourse['meetingPlatform']) || 'google_meet',
+            meetingUrl: String(row.meeting_url || ''),
+            rules: (row.rules as AttendanceRule) || defaultRules,
+            archivedAt: row.archived_at ? String(row.archived_at) : undefined,
+          };
+        });
       })()
     );
   }

@@ -1109,7 +1109,15 @@ async function createApp() {
         res.status(502).json({ ok: false, message: memErr.message });
         return;
       }
-      const adminMembership = (memberships || [])[0];
+      const requestedOrgId =
+        typeof req.body?.orgId === 'string' && /^[0-9a-f-]{36}$/i.test(req.body.orgId)
+          ? req.body.orgId
+          : undefined;
+      const isSystemAdmin = (memberships || []).some((m) => m.role === 'system_admin');
+      const matchedMembership = requestedOrgId
+        ? (memberships || []).find((m) => String(m.org_id) === requestedOrgId)
+        : undefined;
+      const adminMembership = matchedMembership || (memberships || [])[0];
       if (!adminMembership) {
         res.status(403).json({
           ok: false,
@@ -1118,8 +1126,9 @@ async function createApp() {
         return;
       }
 
-      const orgId = String(adminMembership.org_id);
-      if (adminMembership.role === 'school_admin') {
+      const orgId =
+        isSystemAdmin && requestedOrgId ? requestedOrgId : String(adminMembership.org_id);
+      if (!isSystemAdmin && adminMembership.role === 'school_admin') {
         const { data: orgRow } = await admin
           .from('organizations')
           .select('status')
@@ -1142,6 +1151,7 @@ async function createApp() {
       let createdUserId = '';
       let syntheticEmail = buildTeacherSyntheticEmail(teacherCode);
 
+      let lastCreateErrMessage = '';
       for (let attempt = 0; attempt < 5; attempt += 1) {
         syntheticEmail = buildTeacherSyntheticEmail(teacherCode);
         const { data: created, error: createErr } = await admin.auth.admin.createUser({
@@ -1160,13 +1170,20 @@ async function createApp() {
           createdUserId = created.user.id;
           break;
         }
+        lastCreateErrMessage = createErr?.message || '';
+        const isDuplicate = /already|exists|registered|duplicate/i.test(lastCreateErrMessage);
+        if (!isDuplicate) {
+          break;
+        }
         teacherCode = generateTeacherLoginCode();
       }
 
       if (!createdUserId) {
         res.status(502).json({
           ok: false,
-          message: 'Could not generate a unique teacher login account. Please try again.',
+          message: lastCreateErrMessage
+            ? `Could not create teacher login: ${lastCreateErrMessage}`
+            : 'Could not generate a unique teacher login account. Please try again.',
         });
         return;
       }

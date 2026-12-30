@@ -9,6 +9,7 @@ import {
   Layers,
   Percent,
   Plus,
+  RefreshCw,
   UserPlus,
   Users,
   Wallet,
@@ -54,7 +55,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     verifyAuditChain,
     createTeacherAccount,
     createClass,
+    refreshWorkspaceData,
   } = useEduquench();
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   const activeOrgId = session?.activeOrgId || state.organizations[0]?.id;
   const org = state.organizations.find((o) => o.id === activeOrgId) || state.organizations[0];
@@ -135,8 +138,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   }, [org?.id, org?.smsBudgetKES]);
 
   useEffect(() => {
-    if (!cTeacherId && orgTeachers[0]?.id) setCTeacherId(orgTeachers[0].id);
-    if (!lTeacherId && orgTeachers[0]?.id) setLTeacherId(orgTeachers[0].id);
+    if (orgTeachers.length === 0) return;
+    const validIds = new Set(orgTeachers.map((t) => t.id));
+    if (!cTeacherId || !validIds.has(cTeacherId)) setCTeacherId(orgTeachers[0].id);
+    if (!lTeacherId || !validIds.has(lTeacherId)) setLTeacherId(orgTeachers[0].id);
   }, [orgTeachers, cTeacherId, lTeacherId]);
 
   const classStreamOptions = useMemo(() => {
@@ -203,6 +208,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
         passcode: res.teacher.passcode,
         subject: res.teacher.subject,
       });
+      setCTeacherId(res.teacher.id);
+      setLTeacherId(res.teacher.id);
       setTBanner({ kind: 'success', text: res.message });
       setTFullName('');
       setTPhone('+2547');
@@ -465,26 +472,47 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
             Overview, users &amp; classes
           </h1>
         </div>
-        {onNavigateTab && (
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => onNavigateTab('setup')}
-              className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-border-strong)]"
-            >
-              <BookOpen className="h-3.5 w-3.5 text-[var(--tone-accent)]" strokeWidth={1.8} />
-              <span>Manage setup</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigateTab('reports')}
-              className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--tone-accent)] px-3.5 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5" strokeWidth={1.8} />
-              <span>Open reports</span>
-            </button>
-          </div>
-        )}
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={isRefreshing}
+            onClick={async () => {
+              setIsRefreshing(true);
+              try {
+                await refreshWorkspaceData('*');
+              } finally {
+                setIsRefreshing(false);
+              }
+            }}
+            className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3 text-[12.5px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-border-strong)] disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 text-[var(--tone-accent)] ${isRefreshing ? 'animate-spin' : ''}`}
+              strokeWidth={1.8}
+            />
+            <span>{isRefreshing ? 'Syncing…' : 'Refresh'}</span>
+          </button>
+          {onNavigateTab && (
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('setup')}
+                className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-border-strong)]"
+              >
+                <BookOpen className="h-3.5 w-3.5 text-[var(--tone-accent)]" strokeWidth={1.8} />
+                <span>Manage setup</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('reports')}
+                className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--tone-accent)] px-3.5 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>Open reports</span>
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* KPI Row */}

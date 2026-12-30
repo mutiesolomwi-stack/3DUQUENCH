@@ -23,6 +23,7 @@ const createTeacherSchema = z.object({
   email: z.string().trim().email('Enter a valid email address.').max(120).optional().or(z.literal('')),
   subject: z.string().trim().max(80).optional().or(z.literal('')),
   passcode: z.string().trim().min(4).max(40).optional().or(z.literal('')),
+  orgId: z.string().uuid().optional(),
 });
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -159,7 +160,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       res.status(502).json({ ok: false, message: mapSchemaError(memErr.message) });
       return;
     }
-    const adminMembership = (memberships || [])[0];
+    const requestedOrgId = parsed.data.orgId;
+    const isSystemAdmin = (memberships || []).some((m) => m.role === 'system_admin');
+    const matchedMembership = requestedOrgId
+      ? (memberships || []).find((m) => String(m.org_id) === requestedOrgId)
+      : undefined;
+    const adminMembership = matchedMembership || (memberships || [])[0];
     if (!adminMembership) {
       res.status(403).json({
         ok: false,
@@ -168,8 +174,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return;
     }
 
-    const orgId = String(adminMembership.org_id);
-    if (adminMembership.role === 'school_admin') {
+    const orgId =
+      isSystemAdmin && requestedOrgId ? requestedOrgId : String(adminMembership.org_id);
+    if (!isSystemAdmin && adminMembership.role === 'school_admin') {
       const { data: orgRow } = await admin
         .from('organizations')
         .select('status')
@@ -192,6 +199,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     let createdUserId = '';
     let syntheticEmail = buildTeacherSyntheticEmail(teacherCode);
 
+    let lastCreateErrMessage = '';
     for (let attempt = 0; attempt < 5; attempt += 1) {
       syntheticEmail = buildTeacherSyntheticEmail(teacherCode);
       const { data: created, error: createErr } = await admin.auth.admin.createUser({
@@ -210,13 +218,20 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         createdUserId = created.user.id;
         break;
       }
+      lastCreateErrMessage = createErr?.message || '';
+      const isDuplicate = /already|exists|registered|duplicate/i.test(lastCreateErrMessage);
+      if (!isDuplicate) {
+        break;
+      }
       teacherCode = generateTeacherLoginCode();
     }
 
     if (!createdUserId) {
       res.status(502).json({
         ok: false,
-        message: 'Could not generate a unique teacher login account. Please try again.',
+        message: lastCreateErrMessage
+          ? `Could not create teacher login: ${mapSchemaError(lastCreateErrMessage)}`
+          : 'Could not generate a unique teacher login account. Please try again.',
       });
       return;
     }

@@ -10,6 +10,7 @@ import {
   Pencil,
   Percent,
   Radio,
+  RefreshCw,
   Send,
   Settings2,
   ShieldAlert,
@@ -97,8 +98,8 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
   );
 
   const [selectedClassId, setSelectedClassId] = useState<string>('');
-  const activeClass =
-    myClasses.find((c) => c.id === selectedClassId) ?? myClasses[0] ?? state.classes[0];
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const activeClass = myClasses.find((c) => c.id === selectedClassId) ?? myClasses[0];
 
   const classSessions = useMemo(
     () =>
@@ -116,9 +117,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
   );
 
   const liveSession =
-    classSessions.find((s) => s.windowOpen || s.status === 'live') ??
-    classSessions[0] ??
-    state.sessions[0];
+    classSessions.find((s) => s.windowOpen || s.status === 'live') ?? classSessions[0];
 
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [overrideTarget, setOverrideTarget] = useState<AttendanceRecord | null>(null);
@@ -443,16 +442,40 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
     return <TeacherDashboardSkeleton />;
   }
 
-  if (myClasses.length === 0) {
+  const handleManualRefresh = async () => {
+    setIsRefreshing(true);
+    try {
+      await refreshWorkspaceData('*');
+      setRefreshNonce((n) => n + 1);
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
+
+  if (myClasses.length === 0 || !activeClass) {
     return (
       <div className="space-y-6">
-        <div>
-          <p className="text-[13px] font-medium text-[var(--tone-ink-subtle)]">
-            {isAssistant ? 'Teaching assistant view' : 'Teacher dashboard'}
-          </p>
-          <h1 className="font-greeting mt-1 text-[34px] leading-tight text-[var(--tone-ink)] sm:text-[40px]">
-            My classes
-          </h1>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="text-[13px] font-medium text-[var(--tone-ink-subtle)]">
+              {isAssistant ? 'Teaching assistant view' : 'Teacher dashboard'}
+            </p>
+            <h1 className="font-greeting mt-1 text-[34px] leading-tight text-[var(--tone-ink)] sm:text-[40px]">
+              My classes
+            </h1>
+          </div>
+          <button
+            type="button"
+            disabled={isRefreshing}
+            onClick={handleManualRefresh}
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-border-strong)] disabled:opacity-60 sm:self-auto"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 text-[var(--tone-accent)] ${isRefreshing ? 'animate-spin' : ''}`}
+              strokeWidth={1.8}
+            />
+            <span>{isRefreshing ? 'Syncing…' : 'Refresh'}</span>
+          </button>
         </div>
         <NoAssignedClassesEmpty isAssistant={isAssistant} onCreateClass={onOpenSetup} />
       </div>
@@ -487,16 +510,30 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
           </h1>
         </div>
 
-        {!isAssistant && (
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
           <button
             type="button"
-            onClick={() => setShowRules((prev) => !prev)}
-            className="inline-flex h-10 shrink-0 items-center gap-2 self-start whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper)] px-4 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-border-strong)] sm:self-auto"
+            disabled={isRefreshing}
+            onClick={handleManualRefresh}
+            className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3.5 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-border-strong)] disabled:opacity-60"
           >
-            <Settings2 className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
-            <span>Class rules</span>
+            <RefreshCw
+              className={`h-4 w-4 text-[var(--tone-accent)] ${isRefreshing ? 'animate-spin' : ''}`}
+              strokeWidth={1.7}
+            />
+            <span>{isRefreshing ? 'Syncing…' : 'Refresh'}</span>
           </button>
-        )}
+          {!isAssistant && (
+            <button
+              type="button"
+              onClick={() => setShowRules((prev) => !prev)}
+              className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper)] px-4 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-border-strong)]"
+            >
+              <Settings2 className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
+              <span>Class rules</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {!isOnline && (

@@ -49,6 +49,7 @@ import {
 } from '../lib/navigation/navConfig';
 import { notifyLocalDeviceRequestChange } from '../lib/device/deviceRequestsRealtime';
 import {
+  broadcastLocalSync,
   subscribeRealtimeTables,
   type RealtimeSyncStatus,
 } from '../lib/realtime/useRealtimeSync';
@@ -1377,6 +1378,9 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         role: session.activeRole,
         table,
       });
+      if (res.errors.length > 0) {
+        console.warn('[workspaceSync] partial errors:', res.errors);
+      }
       if (!res.ok || !res.snapshot) return;
       const snap = res.snapshot;
       setLastSyncedAt(snap.fetchedAt);
@@ -1390,12 +1394,40 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           for (const item of incoming) map.set(item.id, item);
           return Array.from(map.values());
         };
-        let nextProfiles = prev.profiles;
-        if (snap.schoolProfiles && snap.schoolProfiles.length > 0) {
-          nextProfiles = mergeById(nextProfiles, snap.schoolProfiles);
-        }
+        const mergeProfilesById = (existing: Profile[], incoming?: Profile[]): Profile[] => {
+          if (!incoming || incoming.length === 0) return existing;
+          const map = new Map<string, Profile>();
+          for (const item of existing) map.set(item.id, item);
+          for (const item of incoming) {
+            const prevItem = map.get(item.id);
+            if (!prevItem) {
+              map.set(item.id, item);
+              continue;
+            }
+            const combinedRoles = [...(prevItem.roles || []), ...(item.roles || [])];
+            const roleSeen = new Set<string>();
+            const dedupRoles = combinedRoles.filter((r) => {
+              const key = `${r.orgId}:${r.role}`;
+              if (roleSeen.has(key)) return false;
+              roleSeen.add(key);
+              return true;
+            });
+            map.set(item.id, {
+              ...prevItem,
+              ...item,
+              teacherLoginCode: item.teacherLoginCode ?? prevItem.teacherLoginCode,
+              teacherSubject: item.teacherSubject ?? prevItem.teacherSubject,
+              createdByAdminId: item.createdByAdminId ?? prevItem.createdByAdminId,
+              studentInviteCode: item.studentInviteCode ?? prevItem.studentInviteCode,
+              classLevel: item.classLevel ?? prevItem.classLevel,
+              roles: dedupRoles,
+            });
+          }
+          return Array.from(map.values());
+        };
+        let nextProfiles = mergeProfilesById(prev.profiles, snap.schoolProfiles);
         if (snap.linkedChildProfiles || snap.linkedChildIds) {
-          const mergedProfiles = mergeById(nextProfiles, snap.linkedChildProfiles);
+          const mergedProfiles = mergeProfilesById(nextProfiles, snap.linkedChildProfiles);
           const incomingIds = snap.linkedChildIds || [];
           nextProfiles = mergedProfiles.map((p) => {
             if (p.id !== session.userId) return p;
@@ -1478,6 +1510,14 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           filter: orgFilter,
         },
         {
+          table: 'class_staff',
+          filter: orgFilter,
+        },
+        {
+          table: 'memberships',
+          filter: session.activeRole === 'system_admin' ? undefined : orgFilter,
+        },
+        {
           table: 'sessions',
           filter: orgFilter,
         },
@@ -1527,6 +1567,15 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (signal.table === '*' || signal.eventType === 'RECONNECT' || signal.eventType === 'FOCUS' || signal.eventType === 'ONLINE') {
           void refreshAccountContext();
           void refreshWorkspaceData('*');
+          return;
+        }
+        if (signal.table === 'class_staff') {
+          void refreshWorkspaceData('classes');
+          return;
+        }
+        if (signal.table === 'memberships') {
+          void refreshAccountContext();
+          void refreshWorkspaceData('memberships');
           return;
         }
         if (signal.table !== 'device_change_requests') {
@@ -2845,81 +2894,90 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               'Content-Type': 'application/json',
               Authorization: `Bearer ${accessToken}`,
             },
-            body: JSON.stringify(parsed.data),
+            body: JSON.stringify({ ...parsed.data, orgId: org.id }),
           });
           const isJson = (resp.headers.get('content-type') || '').includes('application/json');
           if (!isJson && (resp.status === 404 || resp.status === 405)) {
-            // Static host without API route — fall through to local preview fallback
-          } else {
-            const payload = (await resp.json().catch(() => ({}))) as {
-              ok?: boolean;
-              message?: string;
-              code?: string;
-              teacher?: {
-                id: string;
-                orgId: string;
-                fullName: string;
-                email: string;
-                phone: string;
-                subject: string;
-                teacherLoginCode: string;
-                passcode: string;
-              };
+            return {
+              ok: false,
+              message:
+                'Teacher registration API route (/api/admin/create-teacher) is unavailable on this host. Deploy the serverless API routes with SUPABASE_SERVICE_ROLE_KEY configured.',
             };
-            if (!resp.ok || !payload.ok || !payload.teacher) {
-              if (payload.code !== 'service_role_missing') {
-                return {
-                  ok: false,
-                  message:
-                    payload.message ||
-                    `Unable to create teacher account (HTTP ${resp.status}).`,
-                };
-              }
-            } else {
-              const t = payload.teacher;
-              const initials = t.fullName
-                .trim()
-                .split(/\s+/)
-                .filter(Boolean)
-                .slice(0, 2)
-                .map((p) => p[0]?.toUpperCase() || '')
-                .join('');
-              setState((prev) => ({
-                ...prev,
-                profiles: [
-                  ...prev.profiles.filter((p) => p.id !== t.id),
-                  {
-                    id: t.id,
-                    fullName: t.fullName,
-                    email: t.email,
-                    phone: t.phone,
-                    teacherLoginCode: t.teacherLoginCode,
-                    teacherSubject: t.subject || undefined,
-                    createdByAdminId: currentUser.id,
-                    roles: [{ orgId: t.orgId, role: 'teacher' }],
-                    avatarInitials: initials || 'TR',
-                    approved: true,
-                    notificationsEnabled: { push: true, email: true, sms: true, whatsapp: false },
-                  },
-                ],
-                auditLog: appendAudit(prev, {
-                  orgId: t.orgId,
-                  actorName: currentUser.fullName,
-                  actorRole: session.activeRole,
-                  action: 'teacher.created',
-                  target: `${t.fullName} (${t.teacherLoginCode})`,
-                  newValue: t.subject || 'teacher',
-                }),
-                lastUpdatedAt: new Date().toISOString(),
-              }));
+          }
+          const payload = (await resp.json().catch(() => ({}))) as {
+            ok?: boolean;
+            message?: string;
+            code?: string;
+            teacher?: {
+              id: string;
+              orgId: string;
+              fullName: string;
+              email: string;
+              phone: string;
+              subject: string;
+              teacherLoginCode: string;
+              passcode: string;
+            };
+          };
+          if (!resp.ok || !payload.ok || !payload.teacher) {
+            if (payload.code === 'service_role_missing') {
               return {
-                ok: true,
-                mode: 'live',
-                teacher: t,
-                message: payload.message || `Teacher created with code ${t.teacherLoginCode}.`,
+                ok: false,
+                message:
+                  'Teacher registration requires SUPABASE_SERVICE_ROLE_KEY to be set in your server / Vercel environment variables so accounts can be saved to Supabase.',
               };
             }
+            return {
+              ok: false,
+              message:
+                payload.message ||
+                `Unable to create teacher account (HTTP ${resp.status}).`,
+            };
           }
+          const t = payload.teacher;
+          const initials = t.fullName
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .map((p) => p[0]?.toUpperCase() || '')
+            .join('');
+          setState((prev) => ({
+            ...prev,
+            profiles: [
+              ...prev.profiles.filter((p) => p.id !== t.id),
+              {
+                id: t.id,
+                fullName: t.fullName,
+                email: t.email,
+                phone: t.phone,
+                teacherLoginCode: t.teacherLoginCode,
+                teacherSubject: t.subject || undefined,
+                createdByAdminId: currentUser.id,
+                roles: [{ orgId: t.orgId, role: 'teacher' }],
+                avatarInitials: initials || 'TR',
+                approved: true,
+                notificationsEnabled: { push: true, email: true, sms: true, whatsapp: false },
+              },
+            ],
+            auditLog: appendAudit(prev, {
+              orgId: t.orgId,
+              actorName: currentUser.fullName,
+              actorRole: session.activeRole,
+              action: 'teacher.created',
+              target: `${t.fullName} (${t.teacherLoginCode})`,
+              newValue: t.subject || 'teacher',
+            }),
+            lastUpdatedAt: new Date().toISOString(),
+          }));
+          broadcastLocalSync(`eduquench-workspace:${t.orgId}`, 'memberships');
+          void refreshWorkspaceData('memberships');
+          return {
+            ok: true,
+            mode: 'live',
+            teacher: t,
+            message: payload.message || `Teacher created with code ${t.teacherLoginCode}.`,
+          };
         } catch (err) {
           return {
             ok: false,
@@ -6182,41 +6240,87 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       let newId = `cls-${Date.now()}`;
 
+      const isUuid = (val?: string | null) =>
+        Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
+
       if (supabase && isSupabaseConfigured()) {
-        const { data, error } = await supabase
+        if (!isUuid(org.id)) {
+          return {
+            ok: false,
+            message: 'School organization ID is not synced to Supabase yet. Refresh and try again.',
+          };
+        }
+
+        const primaryTeacherId = isUuid(input.teacherIds[0]) ? input.teacherIds[0] : null;
+        const baseInsert = {
+          org_id: org.id,
+          period_name: input.periodName.trim(),
+          program_name: input.programName?.trim() || null,
+          title: fullTitle,
+          cohort: `${input.academicLevel.trim()} · ${input.subject.trim()}`,
+          type: input.type,
+          teacher_id: primaryTeacherId,
+          schedule_summary: input.scheduleSummary?.trim() || 'Schedule sessions in EAT',
+          fee_full_kes: input.feeFullKES,
+          fee_per_session_kes: Math.round(input.feeFullKES / 10),
+          fee_monthly_kes: Math.round(input.feeFullKES / 3),
+          fee_installment_kes: Math.round(input.feeFullKES / 2),
+          invite_code: inviteCode,
+          meeting_platform: input.meetingPlatform,
+          meeting_url: input.meetingUrl?.trim() || null,
+        };
+
+        let insertRes = await supabase
           .from('classes')
           .insert({
-            org_id: org.id,
-            period_name: input.periodName.trim(),
-            program_name: input.programName?.trim() || null,
-            title: fullTitle,
+            ...baseInsert,
             subject: input.subject.trim(),
             academic_level: input.academicLevel.trim(),
-            cohort: `${input.academicLevel.trim()} · ${input.subject.trim()}`,
-            type: input.type,
-            teacher_id: input.teacherIds[0] || null,
-            schedule_summary: input.scheduleSummary?.trim() || 'Schedule sessions in EAT',
-            fee_full_kes: input.feeFullKES,
-            fee_per_session_kes: Math.round(input.feeFullKES / 10),
-            fee_monthly_kes: Math.round(input.feeFullKES / 3),
-            fee_installment_kes: Math.round(input.feeFullKES / 2),
-            invite_code: inviteCode,
-            meeting_platform: input.meetingPlatform,
-            meeting_url: input.meetingUrl?.trim() || null,
           })
           .select('id')
           .single();
-        if (!error && data?.id) {
-          newId = data.id;
-          const staffRows = input.teacherIds.map((uid) => ({
+
+        // Fallback cleanly if optional subject/academic_level columns are not migrated yet
+        if (
+          insertRes.error &&
+          (insertRes.error.code === '42703' ||
+            /subject|academic_level|stream_label/i.test(insertRes.error.message || ''))
+        ) {
+          insertRes = await supabase
+            .from('classes')
+            .insert(baseInsert)
+            .select('id')
+            .single();
+        }
+
+        if (insertRes.error || !insertRes.data?.id) {
+          const msg = insertRes.error?.message || 'Unable to save class to Supabase.';
+          const hint = /row-level security|permission denied/i.test(msg)
+            ? ' Run supabase/migrations/20261231_fix_classes_and_teachers.sql in Supabase SQL Editor and verify your School Admin account is approved.'
+            : '';
+          return { ok: false, message: `Class not saved: ${msg}${hint}` };
+        }
+
+        newId = insertRes.data.id;
+        const staffRows = [...new Set(input.teacherIds)]
+          .filter((uid) => isUuid(uid))
+          .map((uid) => ({
             org_id: org.id,
             class_id: newId,
             user_id: uid,
             staff_role: 'teacher',
           }));
-          await supabase.from('class_staff').upsert(staffRows, {
+        if (staffRows.length > 0) {
+          const { error: staffErr } = await supabase.from('class_staff').upsert(staffRows, {
             onConflict: 'class_id,user_id',
           });
+          if (
+            staffErr &&
+            staffErr.code !== 'PGRST205' &&
+            !/class_staff|does not exist/i.test(staffErr.message || '')
+          ) {
+            console.warn('[createClass] class_staff upsert warning:', staffErr.message);
+          }
         }
       }
 
@@ -6266,10 +6370,14 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }),
         lastUpdatedAt: new Date().toISOString(),
       }));
+      if (supabase && isSupabaseConfigured() && isUuid(org.id)) {
+        broadcastLocalSync(`eduquench-workspace:${org.id}`, 'classes');
+        void refreshWorkspaceData('classes');
+      }
 
       return { ok: true, message: `Class “${newClass.title}” created.`, code: inviteCode };
     },
-    [currentUser, session, state.organizations]
+    [currentUser, refreshWorkspaceData, session, state.organizations]
   );
 
   const updateClass = useCallback(
@@ -6292,24 +6400,45 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const fullTitle = input.title.trim();
       const uniqueTeachers = [...new Set(input.teacherIds)];
 
-      if (supabase && isSupabaseConfigured()) {
-        await supabase
+      if (supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(classId)) {
+        const candidateTeacherId = uniqueTeachers[0] || existing.teacherId;
+        const baseUpdate = {
+          period_name: input.periodName.trim(),
+          program_name: input.programName?.trim() || null,
+          title: fullTitle,
+          cohort: `${input.academicLevel.trim()} · ${input.subject.trim()}`,
+          type: input.type,
+          teacher_id:
+            candidateTeacherId && /^[0-9a-f-]{36}$/i.test(candidateTeacherId)
+              ? candidateTeacherId
+              : null,
+          schedule_summary: input.scheduleSummary?.trim() || existing.scheduleSummary,
+          fee_full_kes: input.feeFullKES,
+          meeting_platform: input.meetingPlatform,
+          meeting_url: input.meetingUrl?.trim() || null,
+        };
+        let { error: updErr } = await supabase
           .from('classes')
           .update({
-            period_name: input.periodName.trim(),
-            program_name: input.programName?.trim() || null,
-            title: fullTitle,
+            ...baseUpdate,
             subject: input.subject.trim(),
             academic_level: input.academicLevel.trim(),
-            cohort: `${input.academicLevel.trim()} · ${input.subject.trim()}`,
-            type: input.type,
-            teacher_id: uniqueTeachers[0] || existing.teacherId,
-            schedule_summary: input.scheduleSummary?.trim() || existing.scheduleSummary,
-            fee_full_kes: input.feeFullKES,
-            meeting_platform: input.meetingPlatform,
-            meeting_url: input.meetingUrl?.trim() || null,
           })
           .eq('id', classId);
+        if (
+          updErr &&
+          (updErr.code === '42703' ||
+            /subject|academic_level/i.test(updErr.message || ''))
+        ) {
+          const fallback = await supabase
+            .from('classes')
+            .update(baseUpdate)
+            .eq('id', classId);
+          updErr = fallback.error;
+        }
+        if (updErr) {
+          return { ok: false, message: `Could not update class: ${updErr.message}` };
+        }
       }
 
       setState((prev) => ({
@@ -6345,6 +6474,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }),
         lastUpdatedAt: new Date().toISOString(),
       }));
+      broadcastLocalSync(`eduquench-workspace:${existing.orgId}`, 'classes');
 
       return { ok: true, message: `Saved changes to “${fullTitle}”.` };
     },
@@ -6396,16 +6526,29 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       if (supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(classId)) {
-        const { error: clsErr } = await supabase
+        const baseLessonUpdate = {
+          title: cleanTitle,
+          schedule_summary: cleanSchedule || existing.scheduleSummary,
+          meeting_platform: patch.meetingPlatform,
+          meeting_url: cleanUrl || null,
+        };
+        let { error: clsErr } = await supabase
           .from('classes')
           .update({
-            title: cleanTitle,
+            ...baseLessonUpdate,
             subject: cleanSubject || existing.subject,
-            schedule_summary: cleanSchedule || existing.scheduleSummary,
-            meeting_platform: patch.meetingPlatform,
-            meeting_url: cleanUrl || null,
           })
           .eq('id', classId);
+        if (
+          clsErr &&
+          (clsErr.code === '42703' || /subject/i.test(clsErr.message || ''))
+        ) {
+          const fallback = await supabase
+            .from('classes')
+            .update(baseLessonUpdate)
+            .eq('id', classId);
+          clsErr = fallback.error;
+        }
         if (clsErr) {
           return { ok: false, message: clsErr.message };
         }
