@@ -90,7 +90,8 @@ export interface OnboardingResult {
  */
 export async function completeRoleOnboarding(
   userId: string,
-  payload: PendingSignUpPayload
+  payload: PendingSignUpPayload,
+  userEmail?: string
 ): Promise<OnboardingResult> {
   if (!supabase || !isSupabaseConfigured()) {
     return { ok: false, error: 'Supabase is not configured in this environment.' };
@@ -129,7 +130,12 @@ export async function completeRoleOnboarding(
     }
 
     const pMsg = (parentRpc.error?.message || '').toLowerCase();
-    const pMissing = pMsg.includes('could not find the function') || pMsg.includes('does not exist');
+    const pCode = parentRpc.error?.code || '';
+    const pMissing =
+      pCode === 'PGRST202' ||
+      pCode === '42883' ||
+      pMsg.includes('could not find the function') ||
+      (pMsg.includes('function') && pMsg.includes('complete_parent_signup') && pMsg.includes('does not exist'));
     if (!pMissing) {
       return { ok: false, error: parentRpc.error?.message || 'Unable to finish parent setup.' };
     }
@@ -160,15 +166,32 @@ export async function completeRoleOnboarding(
   }
 
   const rpcErrMsg = rpcRes.error?.message || 'Unable to finish account setup.';
+  const rpcErrCode = rpcRes.error?.code || '';
+  const rpcErrLower = rpcErrMsg.toLowerCase();
 
-  // If the RPC itself exists and explicitly rejected the input (e.g., no school org found
-  // or forbidden role), surface that real error instead of masking it.
+  // Only fall back if the RPC function itself has not been deployed yet.
+  // Never mask internal SQL errors (e.g., missing columns inside the RPC).
   const rpcMissing =
-    rpcErrMsg.toLowerCase().includes('could not find the function') ||
-    rpcErrMsg.toLowerCase().includes('does not exist');
+    rpcErrCode === 'PGRST202' ||
+    rpcErrCode === '42883' ||
+    rpcErrLower.includes('could not find the function') ||
+    (rpcErrLower.includes('function') &&
+      rpcErrLower.includes('complete_role_signup') &&
+      rpcErrLower.includes('does not exist'));
 
   if (!rpcMissing) {
     return { ok: false, error: rpcErrMsg };
+  }
+
+  // Resolve email so the NOT NULL constraint on `public.profiles.email` is always satisfied.
+  let resolvedEmail = (userEmail || '').trim().toLowerCase();
+  if (!resolvedEmail) {
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      resolvedEmail = (authData.user?.email || '').trim().toLowerCase();
+    } catch {
+      resolvedEmail = '';
+    }
   }
 
   // Minimal fallback when the migration hasn't been deployed yet:
@@ -177,6 +200,7 @@ export async function completeRoleOnboarding(
     {
       id: userId,
       full_name: clean.full_name,
+      email: resolvedEmail,
       phone: clean.phone,
       admission_no: clean.admission_no || null,
       is_minor: clean.is_minor ?? false,
@@ -207,6 +231,7 @@ export async function completeRoleOnboarding(
  */
 export async function finalizePendingSignUpIfNeeded(user: {
   id: string;
+  email?: string;
   user_metadata?: Record<string, unknown>;
 }): Promise<OnboardingResult | null> {
   if (!supabase || !isSupabaseConfigured()) return null;
@@ -217,7 +242,7 @@ export async function finalizePendingSignUpIfNeeded(user: {
   const parsed = pendingSignUpSchema.safeParse(rawPending);
   if (!parsed.success) return null;
 
-  const result = await completeRoleOnboarding(user.id, parsed.data);
+  const result = await completeRoleOnboarding(user.id, parsed.data, user.email);
   if (result.ok) {
     // Clear transient onboarding metadata so this only executes once
     try {

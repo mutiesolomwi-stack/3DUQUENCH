@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { INITIAL_STATE } from '../data/seed';
 import {
   computeAttendanceStatus,
@@ -38,6 +38,7 @@ import {
   fetchAuthoritativeAccountContext,
   saveAccountPreferences,
   subscribeToAccountContext,
+  withTimeout,
   type AccountContextSource,
   type SyncHealthStatus,
 } from '../lib/auth/accountContextSync';
@@ -623,151 +624,254 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [accountContextSource, setAccountContextSource] = useState<AccountContextSource>('local');
   const [accountContextError, setAccountContextError] = useState<string | null>(null);
 
+  const hydrateInFlightRef = useRef<{
+    userId: string;
+    promise: Promise<
+      | {
+          ok: true;
+          orgId: string;
+          role: UserRole;
+          availableRoles: UserRole[];
+          memberships: Array<{ orgId: string; role: UserRole }>;
+        }
+      | { ok: false; error: string }
+    >;
+  } | null>(null);
+  const hydratedUserIdRef = useRef<string | null>(null);
+
   const hydrateFromSupabaseUser = useCallback(
     async (
       user: { id: string; email?: string; user_metadata?: Record<string, unknown> },
       expectedRole?: UserRole
     ): Promise<
-      | { orgId: string; role: UserRole; availableRoles: UserRole[]; roleMismatch?: boolean }
+      | {
+          orgId: string;
+          role: UserRole;
+          availableRoles: UserRole[];
+          roleMismatch?: boolean;
+          error?: string;
+        }
       | undefined
     > => {
-      setSyncStatus(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'syncing');
-      let result = await fetchAuthoritativeAccountContext(user);
-
-      if (!result.ok || !result.context) {
-        setAccountContextError(result.error || 'Unable to verify account memberships.');
-        setSyncStatus(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error');
-        return;
-      }
-
-      // If the user confirmed their email after signing up, finish creating their
-      // authoritative `profiles` + `memberships` rows on first login.
-      if (result.context.memberships.length === 0) {
-        const pendingResult = await finalizePendingSignUpIfNeeded(user);
-        if (pendingResult?.ok) {
-          const refreshed = await fetchAuthoritativeAccountContext(user);
-          if (refreshed.ok && refreshed.context) {
-            result = refreshed;
-          }
-        } else if (pendingResult && !pendingResult.ok) {
-          setAccountContextError(pendingResult.error || 'Account setup is incomplete.');
-        }
-      }
-
-      const ctx = result.context;
-      if (!ctx) return;
-      const availableRoles = Array.from(new Set(ctx.memberships.map((m) => m.role)));
-      const isSysAdmin = ctx.memberships.some((m) => m.role === 'system_admin');
-      const preferredRole = ctx.preferences?.activeRole || null;
-      const preferredOrg = ctx.preferences?.activeOrgId || null;
-
-      let chosen = pickPrimaryRole(ctx.memberships);
-
-      if (expectedRole && ctx.memberships.length > 0) {
-        const matchingExpected = ctx.memberships.find((m) => m.role === expectedRole);
-        if (matchingExpected) {
-          chosen = { role: matchingExpected.role, orgId: matchingExpected.orgId };
-        } else if (isSysAdmin) {
-          chosen = { role: 'system_admin', orgId: chosen.orgId };
-        } else {
-          return {
-            ...chosen,
-            availableRoles,
-            roleMismatch: true,
-          };
-        }
-      } else if (preferredRole) {
-        const holdsPreferred =
-          isSysAdmin ||
-          ctx.memberships.some(
-            (m) => m.role === preferredRole && (!preferredOrg || m.orgId === preferredOrg)
+      let inFlight = hydrateInFlightRef.current;
+      if (!inFlight || inFlight.userId !== user.id) {
+        const promise = (async (): Promise<
+          | {
+              ok: true;
+              orgId: string;
+              role: UserRole;
+              availableRoles: UserRole[];
+              memberships: Array<{ orgId: string; role: UserRole }>;
+            }
+          | { ok: false; error: string }
+        > => {
+          setSyncStatus(
+            typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'syncing'
           );
-        if (holdsPreferred) {
-          chosen = {
-            role: preferredRole,
-            orgId:
-              preferredOrg ||
-              ctx.memberships.find((m) => m.role === preferredRole)?.orgId ||
-              chosen.orgId,
+          let result = await fetchAuthoritativeAccountContext(user);
+
+          if (!result.ok || !result.context) {
+            const errMsg = result.error || 'Unable to verify account memberships.';
+            setAccountContextError(errMsg);
+            setSyncStatus(
+              typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error'
+            );
+            return { ok: false, error: errMsg };
+          }
+
+          // If the user confirmed their email after signing up, finish creating their
+          // authoritative `profiles` + `memberships` rows on first login.
+          if (result.context.memberships.length === 0) {
+            const pendingResult = await finalizePendingSignUpIfNeeded(user);
+            if (pendingResult?.ok) {
+              const refreshed = await fetchAuthoritativeAccountContext(user);
+              if (refreshed.ok && refreshed.context) {
+                result = refreshed;
+              }
+            } else if (pendingResult && !pendingResult.ok) {
+              setAccountContextError(pendingResult.error || 'Account setup is incomplete.');
+            }
+          }
+
+          const ctx = result.context;
+          if (!ctx) {
+            return { ok: false, error: 'Unable to load account context.' };
+          }
+          const availableRoles = Array.from(new Set(ctx.memberships.map((m) => m.role)));
+          const isSysAdmin = ctx.memberships.some((m) => m.role === 'system_admin');
+          const preferredRole = ctx.preferences?.activeRole || null;
+          const preferredOrg = ctx.preferences?.activeOrgId || null;
+
+          let chosen = pickPrimaryRole(ctx.memberships);
+
+          if (preferredRole) {
+            const holdsPreferred =
+              isSysAdmin ||
+              ctx.memberships.some(
+                (m) => m.role === preferredRole && (!preferredOrg || m.orgId === preferredOrg)
+              );
+            if (holdsPreferred) {
+              chosen = {
+                role: preferredRole,
+                orgId:
+                  preferredOrg ||
+                  ctx.memberships.find((m) => m.role === preferredRole)?.orgId ||
+                  chosen.orgId,
+              };
+            }
+          } else if (
+            preferredOrg &&
+            (isSysAdmin || ctx.memberships.some((m) => m.orgId === preferredOrg))
+          ) {
+            chosen = { ...chosen, orgId: preferredOrg };
+          }
+
+          hydratedUserIdRef.current = ctx.userId;
+          setIsLiveAuth(true);
+          setAccountContextSource(ctx.source);
+          if (ctx.memberships.length > 0) {
+            setAccountContextError(null);
+          }
+          setLastSyncedAt(ctx.syncedAt);
+          setSyncStatus('synced');
+
+          // Merge authoritative backend organizations & profile without creating duplicates
+          setState((prev) => {
+            const nextOrgs = [...prev.organizations];
+            for (const org of ctx.organizations) {
+              const idx = nextOrgs.findIndex((o) => o.id === org.id);
+              if (idx >= 0) nextOrgs[idx] = org;
+              else nextOrgs.unshift(org);
+            }
+
+            const nextProfiles = [...prev.profiles];
+            if (ctx.profile) {
+              const pIdx = nextProfiles.findIndex((p) => p.id === ctx.profile!.id);
+              if (pIdx >= 0) {
+                nextProfiles[pIdx] = {
+                  ...nextProfiles[pIdx],
+                  ...ctx.profile,
+                  roles: ctx.memberships.length > 0 ? ctx.memberships : nextProfiles[pIdx].roles,
+                };
+              } else {
+                nextProfiles.unshift(ctx.profile);
+              }
+            }
+
+            return {
+              ...prev,
+              organizations: nextOrgs,
+              profiles: nextProfiles,
+              lastUpdatedAt: ctx.syncedAt,
+            };
+          });
+
+          setSession({
+            userId: ctx.userId,
+            activeRole: chosen.role,
+            activeOrgId: chosen.orgId,
+          });
+
+          // Apply account-level reading & theme preferences across devices
+          if (ctx.preferences) {
+            try {
+              if (ctx.preferences.theme) {
+                localStorage.setItem('eduquench-theme', ctx.preferences.theme);
+                document.documentElement.classList.toggle('dark', ctx.preferences.theme === 'dark');
+              }
+              if (ctx.preferences.fontPref) {
+                localStorage.setItem('eduquench-font', ctx.preferences.fontPref);
+                if (ctx.preferences.fontPref === 'system') {
+                  document.documentElement.setAttribute('data-font', 'system');
+                } else {
+                  document.documentElement.removeAttribute('data-font');
+                }
+              }
+              if (ctx.preferences.fontScale) {
+                localStorage.setItem('eduquench-font-scale', ctx.preferences.fontScale);
+                if (ctx.preferences.fontScale === 'default') {
+                  document.documentElement.removeAttribute('data-font-scale');
+                } else {
+                  document.documentElement.setAttribute(
+                    'data-font-scale',
+                    ctx.preferences.fontScale
+                  );
+                }
+              }
+            } catch {
+              // Ignore storage restrictions
+            }
+          }
+          return {
+            ok: true,
+            orgId: chosen.orgId,
+            role: chosen.role,
+            availableRoles,
+            memberships: ctx.memberships,
+          };
+        })().finally(() => {
+          if (hydrateInFlightRef.current?.userId === user.id) {
+            hydrateInFlightRef.current = null;
+          }
+        });
+        inFlight = { userId: user.id, promise };
+        hydrateInFlightRef.current = inFlight;
+      }
+
+      const raw = await inFlight.promise;
+      if (!raw.ok) {
+        return {
+          orgId: '',
+          role: 'student',
+          availableRoles: [],
+          error: raw.error,
+        };
+      }
+
+      const isSysAdmin = raw.memberships.some((m) => m.role === 'system_admin');
+      if (expectedRole && raw.memberships.length > 0) {
+        const matchingExpected = raw.memberships.find((m) => m.role === expectedRole);
+        if (matchingExpected) {
+          if (matchingExpected.role !== raw.role || matchingExpected.orgId !== raw.orgId) {
+            setSession({
+              userId: user.id,
+              activeRole: matchingExpected.role,
+              activeOrgId: matchingExpected.orgId,
+            });
+          }
+          return {
+            orgId: matchingExpected.orgId,
+            role: matchingExpected.role,
+            availableRoles: raw.availableRoles,
           };
         }
-      } else if (preferredOrg && (isSysAdmin || ctx.memberships.some((m) => m.orgId === preferredOrg))) {
-        chosen = { ...chosen, orgId: preferredOrg };
-      }
-
-      setIsLiveAuth(true);
-      setAccountContextSource(ctx.source);
-      if (ctx.memberships.length > 0) {
-        setAccountContextError(null);
-      }
-      setLastSyncedAt(ctx.syncedAt);
-      setSyncStatus('synced');
-
-      // Merge authoritative backend organizations & profile without creating duplicates
-      setState((prev) => {
-        const nextOrgs = [...prev.organizations];
-        for (const org of ctx.organizations) {
-          const idx = nextOrgs.findIndex((o) => o.id === org.id);
-          if (idx >= 0) nextOrgs[idx] = org;
-          else nextOrgs.unshift(org);
-        }
-
-        const nextProfiles = [...prev.profiles];
-        if (ctx.profile) {
-          const pIdx = nextProfiles.findIndex((p) => p.id === ctx.profile!.id);
-          if (pIdx >= 0) {
-            nextProfiles[pIdx] = {
-              ...nextProfiles[pIdx],
-              ...ctx.profile,
-              roles: ctx.memberships.length > 0 ? ctx.memberships : nextProfiles[pIdx].roles,
-            };
-          } else {
-            nextProfiles.unshift(ctx.profile);
+        if (isSysAdmin) {
+          if (raw.role !== 'system_admin') {
+            setSession({
+              userId: user.id,
+              activeRole: 'system_admin',
+              activeOrgId: raw.orgId,
+            });
           }
+          return {
+            orgId: raw.orgId,
+            role: 'system_admin',
+            availableRoles: raw.availableRoles,
+          };
         }
-
         return {
-          ...prev,
-          organizations: nextOrgs,
-          profiles: nextProfiles,
-          lastUpdatedAt: ctx.syncedAt,
+          orgId: raw.orgId,
+          role: raw.role,
+          availableRoles: raw.availableRoles,
+          roleMismatch: true,
         };
-      });
-
-      setSession({
-        userId: ctx.userId,
-        activeRole: chosen.role,
-        activeOrgId: chosen.orgId,
-      });
-
-      // Apply account-level reading & theme preferences across devices
-      if (ctx.preferences) {
-        try {
-          if (ctx.preferences.theme) {
-            localStorage.setItem('eduquench-theme', ctx.preferences.theme);
-            document.documentElement.classList.toggle('dark', ctx.preferences.theme === 'dark');
-          }
-          if (ctx.preferences.fontPref) {
-            localStorage.setItem('eduquench-font', ctx.preferences.fontPref);
-            if (ctx.preferences.fontPref === 'system') {
-              document.documentElement.setAttribute('data-font', 'system');
-            } else {
-              document.documentElement.removeAttribute('data-font');
-            }
-          }
-          if (ctx.preferences.fontScale) {
-            localStorage.setItem('eduquench-font-scale', ctx.preferences.fontScale);
-            if (ctx.preferences.fontScale === 'default') {
-              document.documentElement.removeAttribute('data-font-scale');
-            } else {
-              document.documentElement.setAttribute('data-font-scale', ctx.preferences.fontScale);
-            }
-          }
-        } catch {
-          // Ignore storage restrictions
-        }
       }
-      return { ...chosen, availableRoles };
+
+      return {
+        orgId: raw.orgId,
+        role: raw.role,
+        availableRoles: raw.availableRoles,
+      };
     },
     []
   );
@@ -791,14 +895,32 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
 
     let unsubscribeAccount: (() => void) | null = null;
+    let subscribedUserId: string | null = null;
+    let deferredTimer: number | null = null;
 
-    const attachUser = (user: {
-      id: string;
-      email?: string;
-      user_metadata?: Record<string, unknown>;
-    }) => {
-      void hydrateFromSupabaseUser(user);
+    const clearDeferred = () => {
+      if (deferredTimer !== null) {
+        window.clearTimeout(deferredTimer);
+        deferredTimer = null;
+      }
+    };
+
+    const attachUser = (
+      user: {
+        id: string;
+        email?: string;
+        user_metadata?: Record<string, unknown>;
+      },
+      options?: { forceHydrate?: boolean }
+    ) => {
+      if (options?.forceHydrate || hydratedUserIdRef.current !== user.id) {
+        void hydrateFromSupabaseUser(user);
+      }
+      if (subscribedUserId === user.id && unsubscribeAccount) {
+        return;
+      }
       if (unsubscribeAccount) unsubscribeAccount();
+      subscribedUserId = user.id;
       unsubscribeAccount = subscribeToAccountContext(user.id, () => {
         void hydrateFromSupabaseUser(user);
       });
@@ -815,6 +937,10 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (event === 'SIGNED_OUT') {
+        clearDeferred();
+        subscribedUserId = null;
+        hydratedUserIdRef.current = null;
+        hydrateInFlightRef.current = null;
         if (unsubscribeAccount) {
           unsubscribeAccount();
           unsubscribeAccount = null;
@@ -828,9 +954,20 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         clearUserSessionCaches({ storageKey: STORAGE_KEY, sessionKey: SESSION_KEY });
         return;
       }
-      if (nextSession?.user) {
-        attachUser(nextSession.user);
+
+      const nextUser = nextSession?.user;
+      if (!nextUser) return;
+
+      // Avoid deadlocking Supabase's internal navigator.locks auth lock by never
+      // invoking RPC/table/Realtime calls synchronously inside onAuthStateChange.
+      if (event === 'TOKEN_REFRESHED' && subscribedUserId === nextUser.id) {
+        return;
       }
+      clearDeferred();
+      deferredTimer = window.setTimeout(() => {
+        deferredTimer = null;
+        attachUser(nextUser, { forceHydrate: event === 'USER_UPDATED' });
+      }, 0);
     });
 
     const onOnline = () => {
@@ -843,6 +980,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     window.addEventListener('offline', onOffline);
 
     return () => {
+      clearDeferred();
       if (unsubscribeAccount) unsubscribeAccount();
       listener.subscription.unsubscribe();
       window.removeEventListener('online', onOnline);
@@ -2111,15 +2249,30 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const normalizedEmail = isPhone ? '' : rawId.toLowerCase();
 
       if (supabase && isSupabaseConfigured()) {
-        const res = isPhone
-          ? await supabase.auth.signInWithPassword({
-              phone: normalizedPhone,
-              password: parsed.data.password,
-            })
-          : await supabase.auth.signInWithPassword({
-              email: normalizedEmail,
-              password: parsed.data.password,
-            });
+        let res;
+        try {
+          res = await withTimeout(
+            isPhone
+              ? supabase.auth.signInWithPassword({
+                  phone: normalizedPhone,
+                  password: parsed.data.password,
+                })
+              : supabase.auth.signInWithPassword({
+                  email: normalizedEmail,
+                  password: parsed.data.password,
+                }),
+            15000,
+            'Sign-in request timed out. Please check your internet connection and try again.'
+          );
+        } catch (err) {
+          return {
+            ok: false,
+            message:
+              err instanceof Error
+                ? err.message
+                : 'Sign-in request timed out. Please try again.',
+          };
+        }
         if (res.error) {
           const needsConfirm = !isPhone && isEmailNotConfirmedError(res.error.message);
           return {
@@ -2136,7 +2289,15 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
 
         const ctx = await hydrateFromSupabaseUser(res.data.user, expectedRole);
-        if (ctx?.roleMismatch && expectedRole) {
+        if (!ctx || ctx.error) {
+          return {
+            ok: false,
+            message:
+              ctx?.error ||
+              'Signed in, but could not load your account role from the database. Please try again.',
+          };
+        }
+        if (ctx.roleMismatch && expectedRole) {
           await supabase.auth.signOut().catch(() => {});
           setSession(null);
           const actual = ctx.availableRoles.map(formatRoleDisplay).join(', ') || 'another role';
@@ -2146,12 +2307,12 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             message: `This account is registered as ${actual}, not ${formatRoleDisplay(expectedRole)}. Select ${formatRoleDisplay(ctx.availableRoles[0] || ctx.role)} above to sign in.`,
           };
         }
-        const role = ctx?.role || expectedRole || 'student';
+        const role = ctx.role || expectedRole || 'student';
         return {
           ok: true,
           role,
           dashboardRoute: getDashboardRouteForRole(role),
-          availableRoles: ctx?.availableRoles,
+          availableRoles: ctx.availableRoles,
           message: `Signed in as ${res.data.user.email || normalizedPhone}.`,
         };
       }
@@ -2436,7 +2597,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
 
         // Step 2 & 3: Auth succeeded WITH a live session -> create profiles & memberships atomically
-        const onboarding = await completeRoleOnboarding(userId, pendingPayload);
+        const onboarding = await completeRoleOnboarding(userId, pendingPayload, data.email);
         if (!onboarding.ok) {
           return {
             ok: false,

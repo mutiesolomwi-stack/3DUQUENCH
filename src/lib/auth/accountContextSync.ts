@@ -14,6 +14,24 @@ import type { FontPreference, FontScale, ThemeMode } from '../theme';
  * Never falls back to fake `'student'` / `'org-1'` when Supabase returns real data.
  */
 
+export function withTimeout<T>(promise: PromiseLike<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = globalThis.setTimeout(() => {
+      reject(new Error(message));
+    }, ms);
+    Promise.resolve(promise).then(
+      (value) => {
+        globalThis.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        globalThis.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export interface SyncedUserPreferences {
   activeOrgId: string | null;
   activeRole: UserRole | null;
@@ -228,8 +246,21 @@ export async function fetchAuthoritativeAccountContext(user: {
   const email = user.email || '';
   const nowIso = new Date().toISOString();
 
-  // Preferred single round-trip authoritative RPC
-  const { data: rpcData, error: rpcError } = await supabase.rpc('get_my_account_context');
+  // Preferred single round-trip authoritative RPC (bounded so login never hangs)
+  let rpcData: unknown = null;
+  let rpcError: { message: string } | null = null;
+  try {
+    const rpcRes = await withTimeout(
+      supabase.rpc('get_my_account_context'),
+      8000,
+      'Account context lookup timed out.'
+    );
+    rpcData = rpcRes.data;
+    rpcError = rpcRes.error;
+  } catch (err) {
+    rpcError = { message: err instanceof Error ? err.message : 'Account context lookup failed.' };
+  }
+
   if (!rpcError && rpcData && typeof rpcData === 'object') {
     const payload = rpcData as {
       ok?: boolean;
@@ -272,32 +303,36 @@ export async function fetchAuthoritativeAccountContext(user: {
 
   // Fallback: direct RLS-protected reads from profiles, memberships, organizations, user_preferences
   try {
-    const [profileRes, membershipRes, prefsRes] = await Promise.all([
-      supabase
-        .from('profiles')
-        .select('id, full_name, email, phone, admission_no, student_invite_code, class_level, created_by_parent_id, is_minor, guardian_name, guardian_phone, guardian_consent_at, approved')
-        .eq('id', user.id)
-        .maybeSingle()
-        .then(async (res) => {
-          if (res.error && /student_invite_code|class_level|created_by_parent_id|guardian_consent_at/i.test(res.error.message)) {
-            return supabase!
-              .from('profiles')
-              .select('id, full_name, email, phone, admission_no, is_minor, guardian_name, guardian_phone, approved')
-              .eq('id', user.id)
-              .maybeSingle();
-          }
-          return res;
-        }),
-      supabase
-        .from('memberships')
-        .select('org_id, role')
-        .eq('user_id', user.id),
-      supabase
-        .from('user_preferences')
-        .select('active_org_id, active_role, theme, font_pref, font_scale, preferred_language, notifications_enabled, updated_at')
-        .eq('user_id', user.id)
-        .maybeSingle(),
-    ]);
+    const [profileRes, membershipRes, prefsRes] = await withTimeout(
+      Promise.all([
+        supabase
+          .from('profiles')
+          .select('id, full_name, email, phone, admission_no, student_invite_code, class_level, created_by_parent_id, is_minor, guardian_name, guardian_phone, guardian_consent_at, approved')
+          .eq('id', user.id)
+          .maybeSingle()
+          .then(async (res) => {
+            if (res.error && /student_invite_code|class_level|created_by_parent_id|guardian_consent_at/i.test(res.error.message)) {
+              return supabase!
+                .from('profiles')
+                .select('id, full_name, email, phone, admission_no, is_minor, guardian_name, guardian_phone, approved')
+                .eq('id', user.id)
+                .maybeSingle();
+            }
+            return res;
+          }),
+        supabase
+          .from('memberships')
+          .select('org_id, role')
+          .eq('user_id', user.id),
+        supabase
+          .from('user_preferences')
+          .select('active_org_id, active_role, theme, font_pref, font_scale, preferred_language, notifications_enabled, updated_at')
+          .eq('user_id', user.id)
+          .maybeSingle(),
+      ]),
+      8000,
+      'Loading your account details timed out. Please check your connection and try again.'
+    );
 
     // Never silently return empty memberships on a DB/RLS error (would wrongly downgrade staff to student)
     if (membershipRes.error) {
@@ -316,10 +351,14 @@ export async function fetchAuthoritativeAccountContext(user: {
     const orgIds = Array.from(new Set(memberships.map((m) => m.orgId)));
     let organizations: Organization[] = [];
     if (orgIds.length > 0) {
-      const orgRes = await supabase
-        .from('organizations')
-        .select('*')
-        .in('id', orgIds);
+      const orgRes = await withTimeout(
+        supabase
+          .from('organizations')
+          .select('*')
+          .in('id', orgIds),
+        8000,
+        'Loading your institutions timed out. Please try again.'
+      );
       if (orgRes.error) {
         return {
           ok: false,

@@ -267,6 +267,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       }
       redirectToRoleRoute(result.dashboardRoute);
       onSuccess();
+    } catch (err) {
+      setBanner({
+        kind: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Unable to complete sign-in. Please check your connection and try again.',
+      });
     } finally {
       setSubmitting(false);
     }

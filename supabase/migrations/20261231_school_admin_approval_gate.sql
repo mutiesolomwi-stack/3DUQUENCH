@@ -103,7 +103,7 @@ begin
     ) targets
   loop
     insert into public.notifications (
-      org_id, user_id, title, body, channel, category, critical, read
+      org_id, user_id, title, body, channel, category, event_type, critical, is_read
     ) values (
       p_org_id,
       v_target_user,
@@ -117,6 +117,7 @@ begin
       end,
       'in_app',
       'security',
+      case when v_decision = 'approved' then 'security.school_approved' else 'security.school_declined' end,
       true,
       false
     );
@@ -211,7 +212,7 @@ begin
       select distinct user_id from public.memberships where role = 'system_admin'
     loop
       insert into public.notifications (
-        org_id, user_id, title, body, channel, category, critical, read
+        org_id, user_id, title, body, channel, category, event_type, critical, is_read
       ) values (
         v_org_id,
         v_sys_admin_id,
@@ -220,6 +221,7 @@ begin
           v_name, v_email, btrim(p_school_name), coalesce(nullif(btrim(p_county), ''), 'Nairobi')),
         'in_app',
         'security',
+        'security.school_application',
         true,
         false
       );
