@@ -187,6 +187,11 @@ begin
     returning id into v_org_id;
   end if;
 
+  -- Keep the password created in Supabase Auth untouched; confirm email only if pending
+  update auth.users
+  set email_confirmed_at = coalesce(email_confirmed_at, now())
+  where id = v_user_id;
+
   -- Upsert approved profile
   insert into public.profiles (id, full_name, email, approved)
   values (v_user_id, v_full_name, lower(btrim(v_admin_email)), true)
@@ -195,9 +200,16 @@ begin
     approved = true;
 
   -- Assign authoritative system_admin role in public.memberships
-  insert into public.memberships (org_id, user_id, role)
-  values (v_org_id, v_user_id, 'system_admin')
-  on conflict (org_id, user_id, role) do nothing;
+  if not exists (
+    select 1
+    from public.memberships
+    where org_id = v_org_id
+      and user_id = v_user_id
+      and role = 'system_admin'
+  ) then
+    insert into public.memberships (org_id, user_id, role)
+    values (v_org_id, v_user_id, 'system_admin');
+  end if;
 
   -- Set default active role & organization so login opens System Admin dashboard directly
   insert into public.user_preferences (user_id, active_org_id, active_role, updated_at)
