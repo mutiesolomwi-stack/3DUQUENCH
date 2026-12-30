@@ -6,18 +6,25 @@ import {
   Copy,
   KeyRound,
   Lock,
+  Percent,
   Plus,
   Radio,
   Receipt,
   ShieldCheck,
   UserPlus,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
 import { EffectiveStatusBadge } from '../StatusBadge';
+import { SummaryStatCard } from '../dashboard/SummaryStatCard';
+import { DataTable, type DataTableColumn } from '../ui/DataTable';
+import { DrawerField, DrawerSection, RecordDrawer } from '../ui/RecordDrawer';
+import { StatusText } from '../ui/StatusText';
 import { formatDateShort, formatEAT, formatKES } from '../../lib/verification';
 import {
+  formatStatusLabel,
   getAttendanceStatusDetails,
   getEffectiveAttendanceStatus,
   isCountedAsPresent,
@@ -29,7 +36,13 @@ import {
   KENYAN_CLASS_LEVELS,
 } from '../../lib/schemas/parentEnrollment';
 import { iosSpringSheet, playSoftChime } from '../../lib/motion';
-import type { FeePlanType, Profile } from '../../types/eduquench';
+import type {
+  AttendanceRecord,
+  ClassCourse,
+  FeePlanType,
+  PaymentRecord,
+  Profile,
+} from '../../types/eduquench';
 
 type WizardStep = 'enroll' | 'courses' | 'done';
 
@@ -118,6 +131,17 @@ export const ParentView: React.FC = () => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [showAllSchoolClassesInWizard, setShowAllSchoolClassesInWizard] = useState(false);
+
+  // Slide-over inspection drawers (keep underlying table page/search intact)
+  const [drawerAttendance, setDrawerAttendance] = useState<{
+    record: AttendanceRecord;
+    childName: string;
+  } | null>(null);
+  const [drawerReceipt, setDrawerReceipt] = useState<{
+    payment: PaymentRecord;
+    childName: string;
+  } | null>(null);
+  const [drawerClassId, setDrawerClassId] = useState<string | null>(null);
 
   const openEnrollModal = (defaultClassLevel?: string) => {
     setWizardStep('enroll');
@@ -284,48 +308,52 @@ export const ParentView: React.FC = () => {
           <p className="text-[13px] font-medium text-[var(--tone-ink-subtle)]">
             {activeOrg?.name || 'Registered School'} · Parent Portal
           </p>
-          <h1 className="font-greeting mt-1 text-[34px] leading-tight text-[var(--tone-ink)] sm:text-[42px]">
+          <h1 className="font-greeting mt-1 text-[34px] leading-tight text-[var(--tone-ink)] sm:text-[40px]">
             Children, lessons &amp; M-Pesa fees
           </h1>
         </div>
         <button
           type="button"
           onClick={() => openEnrollModal()}
-          className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 rounded-full bg-[var(--tone-accent)] px-6 text-[14px] font-medium text-[var(--tone-ink-on-accent)] transition-transform hover:bg-[var(--tone-accent-hover)] active:scale-[0.98]"
+          className="inline-flex h-10 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[var(--tone-accent)] px-4 text-[13.5px] font-medium text-[var(--tone-ink-on-accent)] transition-colors hover:bg-[var(--tone-accent-hover)]"
         >
           <UserPlus className="h-4 w-4" strokeWidth={1.85} />
-          <span className="whitespace-nowrap">Enroll student</span>
+          <span>Enroll student</span>
         </button>
       </div>
 
       {/* Registered Learners Overview + Switcher */}
       {linkedChildren.length > 0 && (
         <section className="space-y-4">
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <div className="tone-paper px-4 py-3.5">
-              <p className="text-[12px] text-[var(--tone-ink-subtle)]">Registered learners</p>
-              <p className="tabular-nums mt-1 text-[26px] font-semibold leading-none text-[var(--tone-ink)]">
-                {familyStats.learnerCount}
-              </p>
-            </div>
-            <div className="tone-paper px-4 py-3.5">
-              <p className="text-[12px] text-[var(--tone-ink-subtle)]">Overall attendance</p>
-              <p className="tabular-nums mt-1 text-[26px] font-semibold leading-none text-[var(--tone-ink)]">
-                {familyStats.overallPct}%
-              </p>
-            </div>
-            <div className="tone-paper px-4 py-3.5">
-              <p className="text-[12px] text-[var(--tone-ink-subtle)]">Paid lessons</p>
-              <p className="tabular-nums mt-1 text-[26px] font-semibold leading-none text-[var(--tone-ink)]">
-                {familyStats.paidLessons}
-              </p>
-            </div>
-            <div className="tone-paper px-4 py-3.5">
-              <p className="text-[12px] text-[var(--tone-ink-subtle)]">Tracked sessions</p>
-              <p className="tabular-nums mt-1 text-[26px] font-semibold leading-none text-[var(--tone-ink)]">
-                {familyStats.totalSessions}
-              </p>
-            </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <SummaryStatCard
+              label="Registered learners"
+              value={familyStats.learnerCount}
+              hint="Linked under your account"
+              icon={Users}
+              tone="accent"
+            />
+            <SummaryStatCard
+              label="Overall attendance"
+              value={`${familyStats.overallPct}%`}
+              hint="Verified sessions across family"
+              icon={Percent}
+              tone={familyStats.overallPct >= 75 ? 'success' : 'warning'}
+            />
+            <SummaryStatCard
+              label="Paid lessons"
+              value={familyStats.paidLessons}
+              hint="Unlocked for live classes"
+              icon={CheckCircle2}
+              tone="success"
+            />
+            <SummaryStatCard
+              label="Tracked sessions"
+              value={familyStats.totalSessions}
+              hint="Recorded attendance logs"
+              icon={Receipt}
+              tone="default"
+            />
           </div>
 
           {linkedChildren.length > 1 && (
@@ -698,84 +726,164 @@ export const ParentView: React.FC = () => {
                 </div>
 
                 <div className="space-y-5 lg:col-span-5">
-                  <div className="tone-paper overflow-hidden">
-                    <div className="flex items-center justify-between border-b border-[var(--tone-border)] px-5 py-4">
-                      <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
-                        Lesson attendance log
-                      </h3>
-                      <span className="tabular-nums text-[12px] text-[var(--tone-ink-subtle)]">
-                        {records.length} record{records.length === 1 ? '' : 's'}
-                      </span>
-                    </div>
-                    <div className="max-h-[360px] divide-y divide-[var(--tone-border)] overflow-y-auto">
-                      {records.length === 0 ? (
-                        <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)]">
-                          Attendance records appear here automatically once {child.fullName} joins a live lesson.
-                        </p>
-                      ) : (
-                        records.slice(0, 15).map((rec) => {
+                  {(() => {
+                    const attendanceColumns: DataTableColumn<AttendanceRecord>[] = [
+                      {
+                        id: 'session',
+                        header: 'Session',
+                        cell: (rec) => {
                           const ses = state.sessions.find((s) => s.id === rec.sessionId);
                           const cls = state.classes.find((c) => c.id === rec.classId);
-                          const details = getAttendanceStatusDetails(rec, state.overrides);
                           return (
-                            <div
-                              key={rec.id}
-                              className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-[13px]"
-                            >
-                              <div className="min-w-0">
-                                <p className="truncate font-medium text-[var(--tone-ink)]">
-                                  {ses?.title || cls?.title || 'Lesson session'}
-                                </p>
-                                <p className="tabular-nums text-[12px] text-[var(--tone-ink-subtle)]">
-                                  {cls?.title ? `${cls.title} · ` : ''}
-                                  {rec.minutesPresent} min · Checks {rec.checksPassed}/{rec.checksSent} ·{' '}
-                                  {rec.joinedAt ? formatEAT(rec.joinedAt, true) : 'Not joined'}
-                                </p>
-                              </div>
-                              <EffectiveStatusBadge
-                                effectiveStatus={details.effectiveStatus}
-                                originalStatus={details.originalStatus}
-                                isOverridden={details.isOverridden}
-                                overrideReason={details.latestReason}
-                                compact
-                              />
+                            <div className="min-w-0">
+                              <p className="truncate font-medium text-[var(--tone-ink)]">
+                                {ses?.title || cls?.title || 'Lesson session'}
+                              </p>
+                              <p className="tabular-nums truncate text-[12px] text-[var(--tone-ink-subtle)]">
+                                {rec.joinedAt ? formatEAT(rec.joinedAt, true) : 'Not joined'}
+                              </p>
                             </div>
                           );
-                        })
-                      )}
-                    </div>
-                  </div>
+                        },
+                      },
+                      {
+                        id: 'status',
+                        header: 'Status',
+                        align: 'right',
+                        cell: (rec) => {
+                          const details = getAttendanceStatusDetails(rec, state.overrides);
+                          return (
+                            <EffectiveStatusBadge
+                              effectiveStatus={details.effectiveStatus}
+                              originalStatus={details.originalStatus}
+                              isOverridden={details.isOverridden}
+                              overrideReason={details.latestReason}
+                              compact
+                            />
+                          );
+                        },
+                      },
+                    ];
 
-                  <div className="tone-paper overflow-hidden">
-                    <div className="border-b border-[var(--tone-border)] px-5 py-4">
-                      <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
-                        M-Pesa receipts
-                      </h3>
-                    </div>
-                    <div className="divide-y divide-[var(--tone-border)]">
-                      {payments.length === 0 ? (
-                        <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)]">
-                          No M-Pesa payments recorded for {child.fullName} yet.
-                        </p>
-                      ) : (
-                        payments.map((pay) => (
-                          <div key={pay.id} className="px-5 py-3.5 text-[13.5px]">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="tabular-nums font-medium text-[var(--tone-ink)]">
-                                {formatKES(pay.amountKES)}
-                              </span>
-                              <span className="font-mono-code text-[12px] text-[var(--tone-accent)]">
-                                {pay.mpesaReceipt}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
-                              {pay.classTitle} · {formatDateShort(pay.createdAt)}
+                    const receiptColumns: DataTableColumn<PaymentRecord>[] = [
+                      {
+                        id: 'receipt',
+                        header: 'Lesson & receipt',
+                        cell: (pay) => (
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-[var(--tone-ink)]">
+                              {pay.classTitle}
+                            </p>
+                            <p className="font-mono-code truncate text-[11.5px] text-[var(--tone-accent)]">
+                              {pay.mpesaReceipt}
                             </p>
                           </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
+                        ),
+                      },
+                      {
+                        id: 'amount',
+                        header: 'Amount',
+                        align: 'right',
+                        cell: (pay) => (
+                          <div className="text-right">
+                            <p className="tabular-nums font-semibold text-[var(--tone-ink)]">
+                              {formatKES(pay.amountKES)}
+                            </p>
+                            <p className="text-[11.5px] text-[var(--tone-ink-subtle)]">
+                              {formatDateShort(pay.createdAt)}
+                            </p>
+                          </div>
+                        ),
+                      },
+                    ];
+
+                    return (
+                      <>
+                        <DataTable
+                          title="Lesson attendance log"
+                          subtitle={`${records.length} record${records.length === 1 ? '' : 's'} · Click row for verification details`}
+                          data={records}
+                          columns={attendanceColumns}
+                          getRowId={(r) => r.id}
+                          activeRowId={drawerAttendance?.record.id ?? null}
+                          onRowClick={(record) =>
+                            setDrawerAttendance({ record, childName: child.fullName })
+                          }
+                          defaultPageSize={5}
+                          pageSizeOptions={[5, 10, 20]}
+                          itemLabel="records"
+                          searchPlaceholder="Search lesson…"
+                          searchFilter={(rec, q) => {
+                            const ses = state.sessions.find((s) => s.id === rec.sessionId);
+                            const cls = state.classes.find((c) => c.id === rec.classId);
+                            const st = formatStatusLabel(
+                              getEffectiveAttendanceStatus(rec, state.overrides)
+                            );
+                            return (
+                              (ses?.title || '').toLowerCase().includes(q) ||
+                              (cls?.title || '').toLowerCase().includes(q) ||
+                              st.toLowerCase().includes(q)
+                            );
+                          }}
+                          exportCsv={{
+                            filename: `${child.fullName.toLowerCase().replace(/\s+/g, '-')}-attendance.csv`,
+                            headers: ['Session', 'Class', 'Minutes', 'Checks', 'Status', 'Joined'],
+                            buildRows: (rows) =>
+                              rows.map((rec) => {
+                                const ses = state.sessions.find((s) => s.id === rec.sessionId);
+                                const cls = state.classes.find((c) => c.id === rec.classId);
+                                return [
+                                  ses?.title || rec.sessionId,
+                                  cls?.title || rec.classId,
+                                  String(rec.minutesPresent),
+                                  `${rec.checksPassed}/${rec.checksSent}`,
+                                  formatStatusLabel(
+                                    getEffectiveAttendanceStatus(rec, state.overrides)
+                                  ),
+                                  rec.joinedAt ? formatEAT(rec.joinedAt, true) : 'Not joined',
+                                ];
+                              }),
+                          }}
+                          emptyTitle="No attendance records yet"
+                          emptyDescription={`Attendance records appear here automatically once ${child.fullName} joins a live lesson.`}
+                        />
+
+                        <DataTable
+                          title="M-Pesa receipts"
+                          subtitle="Click any receipt to copy code or inspect details"
+                          data={payments}
+                          columns={receiptColumns}
+                          getRowId={(p) => p.id}
+                          activeRowId={drawerReceipt?.payment.id ?? null}
+                          onRowClick={(payment) =>
+                            setDrawerReceipt({ payment, childName: child.fullName })
+                          }
+                          defaultPageSize={5}
+                          pageSizeOptions={[5, 10, 20]}
+                          itemLabel="receipts"
+                          searchPlaceholder="Search receipt or lesson…"
+                          searchFilter={(p, q) =>
+                            p.classTitle.toLowerCase().includes(q) ||
+                            p.mpesaReceipt.toLowerCase().includes(q)
+                          }
+                          exportCsv={{
+                            filename: `${child.fullName.toLowerCase().replace(/\s+/g, '-')}-receipts.csv`,
+                            headers: ['Receipt', 'Lesson', 'Amount (KES)', 'Status', 'Date'],
+                            buildRows: (rows) =>
+                              rows.map((p) => [
+                                p.mpesaReceipt,
+                                p.classTitle,
+                                String(p.amountKES),
+                                p.status,
+                                formatDateShort(p.createdAt),
+                              ]),
+                          }}
+                          emptyTitle="No M-Pesa payments yet"
+                          emptyDescription={`No M-Pesa payments recorded for ${child.fullName} yet.`}
+                        />
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             </section>
@@ -783,108 +891,162 @@ export const ParentView: React.FC = () => {
         })
       )}
 
-      {/* School Classes Catalog — All classes created for the parent's registered school */}
-      <section className="tone-paper overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--tone-border)] px-5 py-4 sm:px-6">
-          <div>
-            <h2 className="text-[18px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-              Classes offered by {activeOrg?.name || 'your school'}
-            </h2>
-            <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
-              Select any class below to enroll your child or pay lesson fees via M-Pesa
-            </p>
-          </div>
-          <span className="tabular-nums text-[12.5px] text-[var(--tone-ink-subtle)]">
-            {schoolClasses.length} active class{schoolClasses.length === 1 ? '' : 'es'}
-          </span>
-        </div>
+      {/* School Classes Catalog — Searchable Paginated DataTable */}
+      {(() => {
+        const resolveClassTarget = (cls: ClassCourse) => {
+          const primaryChild = linkedChildren[0] || null;
+          const childMatches = linkedChildren.filter((ch) =>
+            ch.classLevel ? doesClassMatchLevel(cls, ch.classLevel) : false
+          );
+          const targetChild = childMatches[0] || primaryChild;
+          const targetEnrollment = targetChild
+            ? state.enrollments.find(
+                (e) => e.studentId === targetChild.id && e.classId === cls.id
+              )
+            : undefined;
+          const isPaidForTarget = Boolean(
+            targetEnrollment &&
+              ['paid', 'partial', 'exempt'].includes(targetEnrollment.entitlementStatus)
+          );
+          return { targetChild, isPaidForTarget };
+        };
 
-        {schoolClasses.length === 0 ? (
-          <div className="p-6 text-[13.5px] text-[var(--tone-ink-muted)]">
-            No classes have been published by {activeOrg?.name || 'your school'} yet. Once your
-            School Admin creates classes in Setup, they will appear here automatically.
-          </div>
-        ) : (
-          <div className="divide-y divide-[var(--tone-border)]">
-            {schoolClasses.map((cls) => {
+        const catalogColumns: DataTableColumn<ClassCourse>[] = [
+          {
+            id: 'class',
+            header: 'Class & level',
+            cell: (cls) => (
+              <div className="min-w-0">
+                <p className="truncate font-semibold text-[var(--tone-ink)]">{cls.title}</p>
+                <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">
+                  {cls.academicLevel || cls.cohort || cls.programName} · {cls.periodName}
+                </p>
+              </div>
+            ),
+          },
+          {
+            id: 'teacher',
+            header: 'Teacher',
+            cell: (cls) => {
               const teacher = state.profiles.find((p) => p.id === cls.teacherId);
-              const primaryChild = linkedChildren[0] || null;
-              const childMatches = linkedChildren.filter((ch) =>
-                ch.classLevel ? doesClassMatchLevel(cls, ch.classLevel) : false
-              );
-              const targetChild = childMatches[0] || primaryChild;
-              const targetEnrollment = targetChild
-                ? state.enrollments.find(
-                    (e) => e.studentId === targetChild.id && e.classId === cls.id
-                  )
-                : undefined;
-              const isPaidForTarget = Boolean(
-                targetEnrollment &&
-                  ['paid', 'partial', 'exempt'].includes(targetEnrollment.entitlementStatus)
-              );
               return (
-                <div
-                  key={cls.id}
-                  className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6"
-                >
-                  <div className="min-w-0">
-                    <p className="text-[12px] font-medium text-[var(--tone-ink-subtle)]">
-                      {cls.academicLevel || cls.cohort || cls.programName} · {cls.periodName}
-                    </p>
-                    <h3 className="mt-0.5 text-[15.5px] font-semibold text-[var(--tone-ink)]">
-                      {cls.title}
-                    </h3>
-                    <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-muted)]">
-                      {cls.scheduleSummary}
-                      {teacher ? ` · ${teacher.fullName}` : ''}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3 sm:shrink-0">
-                    <div className="text-left sm:text-right">
-                      <p className="tabular-nums text-[15px] font-semibold text-[var(--tone-ink)]">
-                        {formatKES(cls.feeFullKES)}
-                      </p>
-                      <p className="tabular-nums text-[11.5px] text-[var(--tone-ink-subtle)]">
-                        Per lesson {formatKES(cls.feePerSessionKES)}
-                      </p>
-                    </div>
-                    {linkedChildren.length === 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => openEnrollModal(cls.academicLevel || cls.title)}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
-                      >
-                        <UserPlus className="h-3.5 w-3.5" strokeWidth={1.8} />
-                        <span>Enroll child</span>
-                      </button>
-                    ) : isPaidForTarget && targetChild ? (
-                      <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--tone-success)]">
-                        <CheckCircle2 className="h-4 w-4" strokeWidth={1.85} />
-                        <span>Paid for {targetChild.fullName.split(' ')[0]}</span>
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => openPayModalForChild(targetChild!, cls.id)}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
-                      >
-                        <Wallet className="h-3.5 w-3.5" strokeWidth={1.8} />
-                        <span>
-                          Select &amp; pay
-                          {linkedChildren.length > 1 && targetChild
-                            ? ` (${targetChild.fullName.split(' ')[0]})`
-                            : ''}
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                </div>
+                <span className="text-[12.5px] text-[var(--tone-ink-muted)]">
+                  {teacher?.fullName || 'Assigned teacher'}
+                </span>
               );
-            })}
-          </div>
-        )}
-      </section>
+            },
+          },
+          {
+            id: 'schedule',
+            header: 'Schedule',
+            cell: (cls) => (
+              <span className="text-[12.5px] text-[var(--tone-ink-muted)]">
+                {cls.scheduleSummary || 'Scheduled'}
+              </span>
+            ),
+          },
+          {
+            id: 'fee',
+            header: 'Full term fee',
+            align: 'right',
+            cell: (cls) => (
+              <div className="text-right">
+                <p className="tabular-nums font-semibold text-[var(--tone-ink)]">
+                  {formatKES(cls.feeFullKES)}
+                </p>
+                <p className="tabular-nums text-[11.5px] text-[var(--tone-ink-subtle)]">
+                  {formatKES(cls.feePerSessionKES)} / lesson
+                </p>
+              </div>
+            ),
+          },
+          {
+            id: 'status',
+            header: 'Access',
+            cell: (cls) => {
+              const { targetChild, isPaidForTarget } = resolveClassTarget(cls);
+              if (linkedChildren.length === 0) {
+                return <StatusText tone="neutral" label="Enroll child" compact />;
+              }
+              if (isPaidForTarget && targetChild) {
+                return (
+                  <StatusText
+                    tone="success"
+                    label={`Paid · ${targetChild.fullName.split(' ')[0]}`}
+                    compact
+                  />
+                );
+              }
+              return <StatusText tone="warning" label="Unpaid" compact />;
+            },
+          },
+          {
+            id: 'action',
+            header: 'Action',
+            align: 'right',
+            cell: (cls) => {
+              const { targetChild, isPaidForTarget } = resolveClassTarget(cls);
+              if (linkedChildren.length === 0) {
+                return (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openEnrollModal(cls.academicLevel || cls.title);
+                    }}
+                    className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--tone-accent)] px-3 text-[12px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" strokeWidth={1.8} />
+                    <span>Enroll</span>
+                  </button>
+                );
+              }
+              if (isPaidForTarget) {
+                return (
+                  <span className="whitespace-nowrap text-[12px] font-medium text-[var(--tone-ink-subtle)]">
+                    Details
+                  </span>
+                );
+              }
+              return (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openPayModalForChild(targetChild!, cls.id);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--tone-accent)] px-3 text-[12px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+                >
+                  <Wallet className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <span>Select &amp; pay</span>
+                </button>
+              );
+            },
+          },
+        ];
+
+        return (
+          <DataTable
+            title={`Classes offered by ${activeOrg?.name || 'your school'}`}
+            subtitle="Select any class row to inspect full fee options, schedule, or pay via M-Pesa"
+            data={schoolClasses}
+            columns={catalogColumns}
+            getRowId={(cls) => cls.id}
+            activeRowId={drawerClassId}
+            onRowClick={(cls) => setDrawerClassId(cls.id)}
+            searchPlaceholder="Search classes, subjects, levels…"
+            searchFilter={(cls, q) =>
+              cls.title.toLowerCase().includes(q) ||
+              cls.subject.toLowerCase().includes(q) ||
+              (cls.academicLevel || '').toLowerCase().includes(q) ||
+              (cls.scheduleSummary || '').toLowerCase().includes(q)
+            }
+            itemLabel="classes"
+            emptyTitle="No classes published yet"
+            emptyDescription={`Once ${activeOrg?.name || 'your school'} creates classes in Setup, they will appear here automatically.`}
+          />
+        );
+      })()}
 
       {/* Enroll Student -> Select Courses -> M-Pesa Payment Modal */}
       <AnimatePresence>
@@ -1242,6 +1404,278 @@ export const ParentView: React.FC = () => {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Slide-over Attendance Verification Drawer */}
+      <RecordDrawer
+        open={Boolean(drawerAttendance)}
+        onClose={() => setDrawerAttendance(null)}
+        title={
+          drawerAttendance
+            ? state.sessions.find((s) => s.id === drawerAttendance.record.sessionId)?.title ||
+              'Lesson session'
+            : 'Attendance record'
+        }
+        subtitle={
+          drawerAttendance
+            ? `${drawerAttendance.childName} · ${
+                state.classes.find((c) => c.id === drawerAttendance.record.classId)?.title || 'Lesson'
+              }`
+            : undefined
+        }
+        status={
+          drawerAttendance
+            ? (() => {
+                const details = getAttendanceStatusDetails(
+                  drawerAttendance.record,
+                  state.overrides
+                );
+                return (
+                  <EffectiveStatusBadge
+                    effectiveStatus={details.effectiveStatus}
+                    originalStatus={details.originalStatus}
+                    isOverridden={details.isOverridden}
+                    overrideReason={details.latestReason}
+                    compact
+                  />
+                );
+              })()
+            : undefined
+        }
+        footerRight={
+          <button
+            type="button"
+            onClick={() => setDrawerAttendance(null)}
+            className="h-9 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-4 text-[12.5px] font-medium text-[var(--tone-ink)]"
+          >
+            Close
+          </button>
+        }
+      >
+        {drawerAttendance &&
+          (() => {
+            const rec = drawerAttendance.record;
+            const details = getAttendanceStatusDetails(rec, state.overrides);
+            return (
+              <>
+                <DrawerSection title="Attendance verification">
+                  <DrawerField label="Learner" value={drawerAttendance.childName} />
+                  <DrawerField
+                    label="Status"
+                    value={formatStatusLabel(details.effectiveStatus)}
+                    highlight={isCountedAsPresent(details.effectiveStatus) ? 'success' : 'warning'}
+                  />
+                  <DrawerField
+                    label="Joined at"
+                    value={rec.joinedAt ? formatEAT(rec.joinedAt, true) : 'Not joined'}
+                    mono={Boolean(rec.joinedAt)}
+                  />
+                  <DrawerField label="Time present" value={`${rec.minutesPresent} min`} />
+                  <DrawerField
+                    label="Random checks"
+                    value={`${rec.checksPassed} / ${rec.checksSent}`}
+                  />
+                </DrawerSection>
+                {details.isOverridden && (
+                  <DrawerSection title="Teacher adjustment">
+                    <DrawerField
+                      label="Original status"
+                      value={formatStatusLabel(details.originalStatus)}
+                    />
+                    <DrawerField
+                      label="Reason"
+                      value={details.latestReason || 'Updated by teacher'}
+                    />
+                  </DrawerSection>
+                )}
+              </>
+            );
+          })()}
+      </RecordDrawer>
+
+      {/* Slide-over M-Pesa Receipt Drawer */}
+      <RecordDrawer
+        open={Boolean(drawerReceipt)}
+        onClose={() => setDrawerReceipt(null)}
+        title={drawerReceipt?.payment.mpesaReceipt || 'M-Pesa receipt'}
+        subtitle={
+          drawerReceipt
+            ? `${drawerReceipt.childName} · ${drawerReceipt.payment.classTitle}`
+            : undefined
+        }
+        status={
+          drawerReceipt ? (
+            <StatusText
+              tone={
+                drawerReceipt.payment.status === 'confirmed'
+                  ? 'success'
+                  : drawerReceipt.payment.status === 'refunded'
+                    ? 'neutral'
+                    : 'warning'
+              }
+              label={drawerReceipt.payment.status.replace('_', ' ')}
+              compact
+            />
+          ) : undefined
+        }
+        footerRight={
+          <button
+            type="button"
+            onClick={() => setDrawerReceipt(null)}
+            className="h-9 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-4 text-[12.5px] font-medium text-[var(--tone-ink)]"
+          >
+            Close
+          </button>
+        }
+      >
+        {drawerReceipt && (
+          <DrawerSection title="Payment summary">
+            <DrawerField
+              label="M-Pesa receipt"
+              value={drawerReceipt.payment.mpesaReceipt}
+              mono
+              copyValue={drawerReceipt.payment.mpesaReceipt}
+              highlight="accent"
+            />
+            <DrawerField label="Lesson" value={drawerReceipt.payment.classTitle} />
+            <DrawerField label="Learner" value={drawerReceipt.childName} />
+            <DrawerField
+              label="Amount paid"
+              value={formatKES(drawerReceipt.payment.amountKES)}
+              highlight="success"
+            />
+            <DrawerField
+              label="Date"
+              value={formatDateShort(drawerReceipt.payment.createdAt)}
+            />
+            {drawerReceipt.payment.accessCode && (
+              <DrawerField
+                label="Access code"
+                value={drawerReceipt.payment.accessCode}
+                mono
+                copyValue={drawerReceipt.payment.accessCode}
+              />
+            )}
+          </DrawerSection>
+        )}
+      </RecordDrawer>
+
+      {/* Slide-over School Class Detail Drawer */}
+      <RecordDrawer
+        open={Boolean(drawerClassId)}
+        onClose={() => setDrawerClassId(null)}
+        title={schoolClasses.find((c) => c.id === drawerClassId)?.title || 'Class'}
+        subtitle={
+          (() => {
+            const cls = schoolClasses.find((c) => c.id === drawerClassId);
+            return cls ? `${cls.subject} · ${cls.academicLevel || cls.programName}` : undefined;
+          })()
+        }
+        avatarText={
+          (() => {
+            const cls = schoolClasses.find((c) => c.id === drawerClassId);
+            return cls ? cls.subject.slice(0, 2).toUpperCase() : undefined;
+          })()
+        }
+        footerRight={
+          (() => {
+            const cls = schoolClasses.find((c) => c.id === drawerClassId);
+            if (!cls) return undefined;
+            const primaryChild = linkedChildren[0] || null;
+            const childMatches = linkedChildren.filter((ch) =>
+              ch.classLevel ? doesClassMatchLevel(cls, ch.classLevel) : false
+            );
+            const targetChild = childMatches[0] || primaryChild;
+            const targetEnrollment = targetChild
+              ? state.enrollments.find(
+                  (e) => e.studentId === targetChild.id && e.classId === cls.id
+                )
+              : undefined;
+            const isPaid = Boolean(
+              targetEnrollment &&
+                ['paid', 'partial', 'exempt'].includes(targetEnrollment.entitlementStatus)
+            );
+            if (linkedChildren.length === 0) {
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerClassId(null);
+                    openEnrollModal(cls.academicLevel || cls.title);
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <span>Enroll child</span>
+                </button>
+              );
+            }
+            if (!isPaid && targetChild) {
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerClassId(null);
+                    openPayModalForChild(targetChild, cls.id);
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+                >
+                  <Wallet className="h-3.5 w-3.5" />
+                  <span>Select &amp; pay</span>
+                </button>
+              );
+            }
+            return (
+              <button
+                type="button"
+                onClick={() => setDrawerClassId(null)}
+                className="h-9 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-4 text-[12.5px] font-medium text-[var(--tone-ink)]"
+              >
+                Close
+              </button>
+            );
+          })()
+        }
+      >
+        {(() => {
+          const cls = schoolClasses.find((c) => c.id === drawerClassId);
+          if (!cls) return null;
+          const teacher = state.profiles.find((p) => p.id === cls.teacherId);
+          return (
+            <>
+              <DrawerSection title="Class details">
+                <DrawerField label="Subject" value={cls.subject} />
+                <DrawerField
+                  label="Level"
+                  value={cls.academicLevel || cls.cohort || cls.programName}
+                />
+                <DrawerField label="Period" value={cls.periodName} />
+                <DrawerField
+                  label="Teacher"
+                  value={teacher?.fullName || 'Assigned teacher'}
+                />
+                <DrawerField
+                  label="Schedule"
+                  value={cls.scheduleSummary || 'Scheduled'}
+                />
+                {cls.inviteCode && (
+                  <DrawerField
+                    label="Invite code"
+                    value={cls.inviteCode}
+                    mono
+                    copyValue={cls.inviteCode}
+                  />
+                )}
+              </DrawerSection>
+              <DrawerSection title="Fee structure">
+                <DrawerField label="Full term" value={formatKES(cls.feeFullKES)} highlight="accent" />
+                <DrawerField label="Monthly" value={formatKES(cls.feeMonthlyKES)} />
+                <DrawerField label="Instalment" value={formatKES(cls.feeInstallmentKES)} />
+                <DrawerField label="Per lesson" value={formatKES(cls.feePerSessionKES)} />
+              </DrawerSection>
+            </>
+          );
+        })()}
+      </RecordDrawer>
     </div>
   );
 };

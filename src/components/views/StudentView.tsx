@@ -7,8 +7,8 @@ import {
   KeyRound,
   Lock,
   QrCode,
+  Radio,
   Receipt,
-  ShieldCheck,
   Smartphone,
   Wallet,
   WifiOff,
@@ -23,8 +23,11 @@ import { StudentChallengeModal } from '../attendance/StudentChallengeModal';
 import { JoinSuccessModal } from '../attendance/JoinSuccessModal';
 import { StudentDeviceStatusCard } from '../device/StudentDeviceStatusCard';
 import { RequestDeviceChangeModal } from '../device/RequestDeviceChangeModal';
-import { NoAttendanceRecordsEmpty, NoUpcomingClassesEmpty } from '../ui/EmptyState';
+import { NoUpcomingClassesEmpty } from '../ui/EmptyState';
 import { StudentDashboardSkeleton } from '../ui/Skeleton';
+import { DataTable, type DataTableColumn } from '../ui/DataTable';
+import { DrawerField, DrawerSection, RecordDrawer } from '../ui/RecordDrawer';
+import { StatusText } from '../ui/StatusText';
 import { ExportCsvButton } from '../reports/ExportCsvButton';
 import {
   buildAttendanceCsvFilename,
@@ -49,7 +52,12 @@ import { formatDateShort, formatEAT, formatKES } from '../../lib/verification';
 import { doesClassMatchLevel, getBaseClassLevel } from '../../lib/schemas/parentEnrollment';
 import { useOnlineStatus } from '../../lib/pwa';
 import { iosSpringSheet, playSoftChime } from '../../lib/motion';
-import type { ClassCourse, FeePlanType } from '../../types/eduquench';
+import type {
+  AttendanceRecord,
+  ClassCourse,
+  FeePlanType,
+  PaymentRecord,
+} from '../../types/eduquench';
 
 interface StudentViewProps {
   isLoading?: boolean;
@@ -191,6 +199,8 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
 
   const [showDeviceModal, setShowDeviceModal] = useState(false);
   const autoPromptedDeviceKeyRef = useRef<string | null>(null);
+  const [selectedAttendanceId, setSelectedAttendanceId] = useState<string | null>(null);
+  const [selectedPaymentId, setSelectedPaymentId] = useState<string | null>(null);
 
   // Automatically open "Request device change" modal ONLY for students on a new/unregistered device
   useEffect(() => {
@@ -358,7 +368,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
             {currentUser?.admissionNo || 'Student'}
             {currentUser?.studentInviteCode ? ` · ${currentUser.studentInviteCode}` : ''}
           </p>
-          <h1 className="font-greeting mt-1 text-[38px] leading-tight text-[var(--tone-ink)] sm:text-[44px]">
+          <h1 className="font-greeting mt-1 text-[34px] leading-tight text-[var(--tone-ink)] sm:text-[40px]">
             Good afternoon, {currentUser?.fullName.split(' ')[0] || 'Student'}
           </h1>
         </div>
@@ -366,7 +376,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
           <button
             type="button"
             onClick={() => setShowDeviceModal(true)}
-            className="inline-flex h-10 items-center gap-2 self-start rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper)] px-4 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-accent-border)] sm:self-auto"
+            className="inline-flex h-10 shrink-0 items-center gap-2 self-start whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper)] px-4 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-accent-border)] sm:self-auto"
           >
             <Smartphone className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
             <span>Request device change</span>
@@ -749,9 +759,9 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                               {cls.programName} · {cls.periodName}
                             </p>
                             {isPaid && hasLiveNow && (
-                              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--tone-accent)]">
-                                <span className="h-2 w-2 rounded-full bg-[var(--tone-accent)] animate-pulse" />
-                                Live now
+                              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--tone-success)]">
+                                <Radio className="h-3.5 w-3.5" strokeWidth={2} />
+                                <span>Live now</span>
                               </span>
                             )}
                           </div>
@@ -991,127 +1001,217 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
         </div>
       </div>
 
-      {/* Attendance History Table */}
-      <section className="tone-paper overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--tone-border)] px-5 py-4 sm:px-6">
-          <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-            Attendance history
-          </h2>
-          <ExportCsvButton
-            size="sm"
-            serverUrl="/api/exports/student-attendance"
-            buildLocalCsv={() => {
-              const rows = myAttendance.map((rec) => {
-                const cls = state.classes.find((c) => c.id === rec.classId);
-                const ses = state.sessions.find((s) => s.id === rec.sessionId);
-                const effectiveStatus = getEffectiveAttendanceStatus(rec, state.overrides);
-                return {
-                  date: formatEatDateLabel(rec.joinedAt || ses?.startsAt),
-                  classTitle: cls?.title || rec.classId,
-                  sessionTitle: ses?.title || rec.sessionId,
-                  status: formatStatusLabel(effectiveStatus),
-                  timePresent: `${rec.minutesPresent} min`,
-                  checksPassed:
-                    rec.checksSent > 0
-                      ? `${rec.checksPassed} / ${rec.checksSent}`
-                      : `${rec.checksPassed}`,
-                };
-              });
-              const studentLabel = currentUser?.fullName || 'My-Attendance';
-              return {
-                csv: buildStudentAttendanceCsv(rows),
-                filename: buildAttendanceCsvFilename(studentLabel),
-                rowCount: rows.length,
-              };
+      {/* Attendance History — Searchable Paginated DataTable */}
+      {(() => {
+        const attendanceColumns: DataTableColumn<AttendanceRecord>[] = [
+          {
+            id: 'session',
+            header: 'Session',
+            cell: (rec) => {
+              const ses = state.sessions.find((s) => s.id === rec.sessionId);
+              const cls = state.classes.find((c) => c.id === rec.classId);
+              return (
+                <div className="min-w-0">
+                  <p className="truncate font-medium text-[var(--tone-ink)]">
+                    {ses?.title || rec.sessionId}
+                  </p>
+                  <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">
+                    {cls?.title || 'Lesson'}
+                  </p>
+                </div>
+              );
+            },
+          },
+          {
+            id: 'time',
+            header: 'Time present',
+            align: 'right',
+            cell: (rec) => (
+              <span className="text-[12.5px] text-[var(--tone-ink-muted)]">
+                {rec.minutesPresent} min
+              </span>
+            ),
+          },
+          {
+            id: 'checks',
+            header: 'Checks',
+            align: 'right',
+            cell: (rec) => (
+              <span className="text-[12.5px] text-[var(--tone-ink-muted)]">
+                {rec.checksPassed} / {rec.checksSent}
+              </span>
+            ),
+          },
+          {
+            id: 'status',
+            header: 'Status',
+            cell: (rec) => {
+              const details = getAttendanceStatusDetails(rec, state.overrides);
+              return (
+                <EffectiveStatusBadge
+                  effectiveStatus={details.effectiveStatus}
+                  originalStatus={details.originalStatus}
+                  isOverridden={details.isOverridden}
+                  overrideReason={details.latestReason}
+                  compact
+                />
+              );
+            },
+          },
+          {
+            id: 'joined',
+            header: 'Joined',
+            align: 'right',
+            cell: (rec) => (
+              <span className="text-[12.5px] text-[var(--tone-ink-subtle)]">
+                {rec.joinedAt ? formatEAT(rec.joinedAt) : '—'}
+              </span>
+            ),
+          },
+        ];
+
+        return (
+          <DataTable
+            title="Attendance history"
+            subtitle="Click any session row to view full verification checks and teacher notes"
+            data={myAttendance}
+            columns={attendanceColumns}
+            getRowId={(rec) => rec.id}
+            activeRowId={selectedAttendanceId}
+            onRowClick={(rec) => setSelectedAttendanceId(rec.id)}
+            searchPlaceholder="Search session, class, or status…"
+            searchFilter={(rec, q) => {
+              const ses = state.sessions.find((s) => s.id === rec.sessionId);
+              const cls = state.classes.find((c) => c.id === rec.classId);
+              const st = formatStatusLabel(getEffectiveAttendanceStatus(rec, state.overrides));
+              return (
+                (ses?.title || '').toLowerCase().includes(q) ||
+                (cls?.title || '').toLowerCase().includes(q) ||
+                st.toLowerCase().includes(q)
+              );
             }}
+            itemLabel="sessions"
+            emptyTitle="No attendance records yet"
+            emptyDescription="Your verified attendance records appear here automatically after you join a live lesson."
+            headerActions={
+              <ExportCsvButton
+                size="sm"
+                serverUrl="/api/exports/student-attendance"
+                buildLocalCsv={() => {
+                  const rows = myAttendance.map((rec) => {
+                    const cls = state.classes.find((c) => c.id === rec.classId);
+                    const ses = state.sessions.find((s) => s.id === rec.sessionId);
+                    const effectiveStatus = getEffectiveAttendanceStatus(rec, state.overrides);
+                    return {
+                      date: formatEatDateLabel(rec.joinedAt || ses?.startsAt),
+                      classTitle: cls?.title || rec.classId,
+                      sessionTitle: ses?.title || rec.sessionId,
+                      status: formatStatusLabel(effectiveStatus),
+                      timePresent: `${rec.minutesPresent} min`,
+                      checksPassed:
+                        rec.checksSent > 0
+                          ? `${rec.checksPassed} / ${rec.checksSent}`
+                          : `${rec.checksPassed}`,
+                    };
+                  });
+                  const studentLabel = currentUser?.fullName || 'My-Attendance';
+                  return {
+                    csv: buildStudentAttendanceCsv(rows),
+                    filename: buildAttendanceCsvFilename(studentLabel),
+                    rowCount: rows.length,
+                  };
+                }}
+              />
+            }
           />
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[600px] text-left text-[13.5px]">
-            <thead className="border-b border-[var(--tone-border)] text-[12px] font-medium text-[var(--tone-ink-subtle)]">
-              <tr>
-                <th className="px-5 py-3 sm:px-6">Session</th>
-                <th className="px-4 py-3">Time present</th>
-                <th className="px-4 py-3">Checks</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-5 py-3 text-right sm:px-6">Joined</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--tone-border)]">
-              {myAttendance.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="p-0">
-                    <NoAttendanceRecordsEmpty variant="inline" />
-                  </td>
-                </tr>
-              ) : (
-                myAttendance.map((rec) => {
-                  const ses = state.sessions.find((s) => s.id === rec.sessionId);
-                  const details = getAttendanceStatusDetails(rec, state.overrides);
-                  return (
-                    <tr key={rec.id} className="hover:bg-[var(--tone-paper-muted)]/40">
-                      <td className="px-5 py-3.5 font-medium text-[var(--tone-ink)] sm:px-6">
-                        {ses?.title || rec.sessionId}
-                      </td>
-                      <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
-                        {rec.minutesPresent} min
-                      </td>
-                      <td className="tabular-nums px-4 py-3.5 text-[var(--tone-ink-muted)]">
-                        {rec.checksPassed} / {rec.checksSent}
-                      </td>
-                      <td className="px-4 py-3.5">
-                        <EffectiveStatusBadge
-                          effectiveStatus={details.effectiveStatus}
-                          originalStatus={details.originalStatus}
-                          isOverridden={details.isOverridden}
-                          overrideReason={details.latestReason}
-                          compact
-                        />
-                      </td>
-                      <td className="tabular-nums px-5 py-3.5 text-right text-[var(--tone-ink-subtle)] sm:px-6">
-                        {rec.joinedAt ? formatEAT(rec.joinedAt) : '—'}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+        );
+      })()}
 
       {/* Receipts & Notification Preferences */}
       <div className="grid gap-5 lg:grid-cols-12">
-        <section className="tone-paper overflow-hidden lg:col-span-7">
-          <div className="border-b border-[var(--tone-border)] px-5 py-4">
-            <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">Payment receipts</h3>
-          </div>
-          <div className="divide-y divide-[var(--tone-border)]">
-            {myPayments.length === 0 ? (
-              <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)]">
-                No confirmed M-Pesa receipts yet.
-              </p>
-            ) : (
-              myPayments.map((p) => (
-                <div key={p.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-[13.5px]">
-                  <div>
-                    <p className="font-medium text-[var(--tone-ink)]">{p.classTitle}</p>
-                    <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
-                      <span className="font-mono-code">{p.mpesaReceipt}</span> ·{' '}
-                      {formatDateShort(p.createdAt)} · Code{' '}
-                      <span className="font-mono-code text-[var(--tone-accent)]">{p.accessCode}</span>
+        <div className="lg:col-span-7">
+          {(() => {
+            const paymentColumns: DataTableColumn<PaymentRecord>[] = [
+              {
+                id: 'lesson',
+                header: 'Lesson & receipt',
+                cell: (p) => (
+                  <div className="min-w-0">
+                    <p className="truncate font-medium text-[var(--tone-ink)]">{p.classTitle}</p>
+                    <p className="font-mono-code truncate text-[11.5px] text-[var(--tone-ink-subtle)]">
+                      {p.mpesaReceipt}
                     </p>
                   </div>
+                ),
+              },
+              {
+                id: 'access',
+                header: 'Access code',
+                cell: (p) => (
+                  <span className="font-mono-code text-[12px] text-[var(--tone-accent)]">
+                    {p.accessCode || '—'}
+                  </span>
+                ),
+              },
+              {
+                id: 'date',
+                header: 'Date',
+                cell: (p) => (
+                  <span className="text-[12.5px] text-[var(--tone-ink-subtle)]">
+                    {formatDateShort(p.createdAt)}
+                  </span>
+                ),
+              },
+              {
+                id: 'amount',
+                header: 'Amount',
+                align: 'right',
+                cell: (p) => (
                   <span className="tabular-nums font-semibold text-[var(--tone-ink)]">
                     {formatKES(p.amountKES)}
                   </span>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
+                ),
+              },
+            ];
 
-        <section className="tone-paper p-5 lg:col-span-5">
+            return (
+              <DataTable
+                title="Payment receipts"
+                subtitle="Click any receipt to copy codes or view your QR pass"
+                data={myPayments}
+                columns={paymentColumns}
+                getRowId={(p) => p.id}
+                activeRowId={selectedPaymentId}
+                onRowClick={(p) => setSelectedPaymentId(p.id)}
+                defaultPageSize={5}
+                pageSizeOptions={[5, 10, 20]}
+                itemLabel="receipts"
+                searchPlaceholder="Search lesson or M-Pesa receipt…"
+                searchFilter={(p, q) =>
+                  p.classTitle.toLowerCase().includes(q) ||
+                  p.mpesaReceipt.toLowerCase().includes(q) ||
+                  (p.accessCode || '').toLowerCase().includes(q)
+                }
+                exportCsv={{
+                  filename: 'eduquench-my-receipts.csv',
+                  headers: ['Receipt', 'Lesson', 'Access Code', 'Amount (KES)', 'Date'],
+                  buildRows: (rows) =>
+                    rows.map((p) => [
+                      p.mpesaReceipt,
+                      p.classTitle,
+                      p.accessCode || '',
+                      String(p.amountKES),
+                      formatDateShort(p.createdAt),
+                    ]),
+                }}
+                emptyTitle="No confirmed M-Pesa receipts yet"
+                emptyDescription="Receipts will appear here once payments are confirmed."
+              />
+            );
+          })()}
+        </div>
+
+        <section className="rounded-2xl border border-[var(--tone-border)] bg-[var(--tone-paper)] p-5 lg:col-span-5">
           <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
             Reminder channels
           </h3>
@@ -1124,7 +1224,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
               return (
                 <label
                   key={ch}
-                  className="flex items-center justify-between rounded-xl border border-[var(--tone-border)] px-3.5 py-2.5 text-[13.5px]"
+                  className="flex items-center justify-between rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 py-2.5 text-[13.5px]"
                 >
                   <span className="capitalize text-[var(--tone-ink)]">{ch}</span>
                   <input
@@ -1332,6 +1432,182 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
           onCheckStatus={ensureStudentDeviceRegistered}
         />
       )}
+
+      {/* Slide-over Attendance Session Detail Drawer */}
+      <RecordDrawer
+        open={Boolean(selectedAttendanceId)}
+        onClose={() => setSelectedAttendanceId(null)}
+        title={
+          (() => {
+            const rec = myAttendance.find((r) => r.id === selectedAttendanceId);
+            if (!rec) return 'Attendance record';
+            const ses = state.sessions.find((s) => s.id === rec.sessionId);
+            return ses?.title || rec.sessionId;
+          })()
+        }
+        subtitle={
+          (() => {
+            const rec = myAttendance.find((r) => r.id === selectedAttendanceId);
+            if (!rec) return undefined;
+            const cls = state.classes.find((c) => c.id === rec.classId);
+            return cls?.title || 'Lesson';
+          })()
+        }
+        status={
+          (() => {
+            const rec = myAttendance.find((r) => r.id === selectedAttendanceId);
+            if (!rec) return undefined;
+            const details = getAttendanceStatusDetails(rec, state.overrides);
+            return (
+              <EffectiveStatusBadge
+                effectiveStatus={details.effectiveStatus}
+                originalStatus={details.originalStatus}
+                isOverridden={details.isOverridden}
+                overrideReason={details.latestReason}
+                compact
+              />
+            );
+          })()
+        }
+        footerRight={
+          <button
+            type="button"
+            onClick={() => setSelectedAttendanceId(null)}
+            className="h-9 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-4 text-[12.5px] font-medium text-[var(--tone-ink)]"
+          >
+            Close
+          </button>
+        }
+      >
+        {(() => {
+          const rec = myAttendance.find((r) => r.id === selectedAttendanceId);
+          if (!rec) return null;
+          const details = getAttendanceStatusDetails(rec, state.overrides);
+          return (
+            <>
+              <DrawerSection title="Verification summary">
+                <DrawerField
+                  label="Status"
+                  value={formatStatusLabel(details.effectiveStatus)}
+                  highlight={isCountedAsPresent(details.effectiveStatus) ? 'success' : 'warning'}
+                />
+                <DrawerField
+                  label="Joined at"
+                  value={rec.joinedAt ? formatEAT(rec.joinedAt, true) : 'Not joined'}
+                  mono={Boolean(rec.joinedAt)}
+                />
+                <DrawerField label="Time present" value={`${rec.minutesPresent} min`} />
+                <DrawerField
+                  label="Random checks"
+                  value={`${rec.checksPassed} / ${rec.checksSent}`}
+                />
+              </DrawerSection>
+              {details.isOverridden && (
+                <DrawerSection title="Teacher adjustment">
+                  <DrawerField
+                    label="Original status"
+                    value={formatStatusLabel(details.originalStatus)}
+                  />
+                  <DrawerField
+                    label="Reason"
+                    value={details.latestReason || 'Updated by teacher'}
+                  />
+                </DrawerSection>
+              )}
+            </>
+          );
+        })()}
+      </RecordDrawer>
+
+      {/* Slide-over Payment Receipt Drawer */}
+      <RecordDrawer
+        open={Boolean(selectedPaymentId)}
+        onClose={() => setSelectedPaymentId(null)}
+        title={
+          myPayments.find((p) => p.id === selectedPaymentId)?.mpesaReceipt || 'Payment receipt'
+        }
+        subtitle={myPayments.find((p) => p.id === selectedPaymentId)?.classTitle}
+        status={
+          (() => {
+            const p = myPayments.find((pay) => pay.id === selectedPaymentId);
+            if (!p) return undefined;
+            return (
+              <StatusText
+                tone={
+                  p.status === 'confirmed'
+                    ? 'success'
+                    : p.status === 'refunded'
+                      ? 'neutral'
+                      : 'warning'
+                }
+                label={p.status.replace('_', ' ')}
+                compact
+              />
+            );
+          })()
+        }
+        footerRight={
+          (() => {
+            const p = myPayments.find((pay) => pay.id === selectedPaymentId);
+            if (!p) return undefined;
+            return (
+              <div className="flex items-center gap-2">
+                {p.accessCode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPaymentId(null);
+                      setQrModal({
+                        code: p.accessCode!,
+                        link: `https://eduquench.app/join/${p.accessCode}`,
+                        classTitle: p.classTitle,
+                      });
+                    }}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+                  >
+                    <QrCode className="h-3.5 w-3.5" />
+                    <span>Show QR pass</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedPaymentId(null)}
+                  className="h-9 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-4 text-[12.5px] font-medium text-[var(--tone-ink)]"
+                >
+                  Close
+                </button>
+              </div>
+            );
+          })()
+        }
+      >
+        {(() => {
+          const p = myPayments.find((pay) => pay.id === selectedPaymentId);
+          if (!p) return null;
+          return (
+            <DrawerSection title="Receipt details">
+              <DrawerField
+                label="M-Pesa receipt"
+                value={p.mpesaReceipt}
+                mono
+                copyValue={p.mpesaReceipt}
+                highlight="accent"
+              />
+              <DrawerField label="Lesson" value={p.classTitle} />
+              <DrawerField label="Amount paid" value={formatKES(p.amountKES)} highlight="success" />
+              <DrawerField label="Date" value={formatDateShort(p.createdAt)} />
+              {p.accessCode && (
+                <DrawerField
+                  label="Access code"
+                  value={p.accessCode}
+                  mono
+                  copyValue={p.accessCode}
+                />
+              )}
+            </DrawerSection>
+          );
+        })()}
+      </RecordDrawer>
     </div>
   );
 };

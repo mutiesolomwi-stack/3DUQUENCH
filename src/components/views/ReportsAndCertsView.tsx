@@ -311,7 +311,7 @@ export const ReportsAndCertsView: React.FC<ReportsAndCertsViewProps> = ({ onVeri
           <p className="text-[13px] font-medium text-[var(--tone-ink-subtle)]">
             Daraja-verified data · Formula-safe CSV &amp; A4 PDF exports · Logged to audit trail
           </p>
-          <h1 className="font-greeting mt-1 text-[38px] leading-tight text-[var(--tone-ink)] sm:text-[44px]">
+          <h1 className="font-greeting mt-1 text-[34px] leading-tight text-[var(--tone-ink)] sm:text-[40px]">
             Reports &amp; certificates
           </h1>
         </div>

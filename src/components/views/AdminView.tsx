@@ -3,27 +3,46 @@ import {
   BookOpen,
   Check,
   Copy,
+  ExternalLink,
   FileSpreadsheet,
   GraduationCap,
   Layers,
+  Percent,
   Plus,
   UserPlus,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
 import { AuditLogViewer } from '../attendance/AuditLogViewer';
 import { DeviceApprovalQueue } from '../device/DeviceApprovalQueue';
+import { SummaryStatCard } from '../dashboard/SummaryStatCard';
+import { DataTable, type DataTableColumn } from '../ui/DataTable';
+import { DrawerField, DrawerSection, RecordDrawer } from '../ui/RecordDrawer';
+import { StatusText } from '../ui/StatusText';
 import { formatKES } from '../../lib/verification';
 import { ROLE_SHORT_LABELS } from '../../lib/navigation/navConfig';
 import {
   KENYAN_CLASS_STREAMS,
   KENYAN_GRADE_OPTIONS,
 } from '../../lib/schemas/teacherOnboarding';
-import type { MeetingPlatform } from '../../types/eduquench';
+import type { ClassCourse, MeetingPlatform, Profile } from '../../types/eduquench';
 
 interface AdminViewProps {
   onNavigateTab?: (tab: 'dashboard' | 'setup' | 'chat' | 'reports' | 'notifications') => void;
 }
+
+function getInitials(name: string): string {
+  return name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('');
+}
+
+const INPUT_CLASS =
+  'h-10 w-full rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3 text-[13.5px] text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus:border-[var(--tone-accent)] focus:outline-none';
 
 export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   const {
@@ -40,8 +59,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   const activeOrgId = session?.activeOrgId || state.organizations[0]?.id;
   const org = state.organizations.find((o) => o.id === activeOrgId) || state.organizations[0];
   const orgId = org?.id || '';
-  const orgClasses = state.classes.filter((c) => c.orgId === orgId);
-  const orgMembers = state.profiles.filter((p) => p.roles.some((r) => r.orgId === orgId));
+  const orgClasses = useMemo(
+    () => state.classes.filter((c) => c.orgId === orgId),
+    [state.classes, orgId]
+  );
+  const orgMembers = useMemo(
+    () => state.profiles.filter((p) => p.roles.some((r) => r.orgId === orgId)),
+    [state.profiles, orgId]
+  );
   const orgTeachers = useMemo(
     () =>
       orgMembers.filter((p) =>
@@ -55,6 +80,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   const orgAudit = state.auditLog.filter((a) => !a.orgId || a.orgId === orgId);
 
   const [adminTab, setAdminTab] = useState<'teachers' | 'classes' | 'lessons'>('teachers');
+  const [roleFilter, setRoleFilter] = useState<string>('all');
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  const [userDrawerTab, setUserDrawerTab] = useState<string>('overview');
+  const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
 
   // Teacher creation state
   const [tFullName, setTFullName] = useState('');
@@ -106,12 +135,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   }, [org?.id, org?.smsBudgetKES]);
 
   useEffect(() => {
-    if (!cTeacherId && orgTeachers[0]?.id) {
-      setCTeacherId(orgTeachers[0].id);
-    }
-    if (!lTeacherId && orgTeachers[0]?.id) {
-      setLTeacherId(orgTeachers[0].id);
-    }
+    if (!cTeacherId && orgTeachers[0]?.id) setCTeacherId(orgTeachers[0].id);
+    if (!lTeacherId && orgTeachers[0]?.id) setLTeacherId(orgTeachers[0].id);
   }, [orgTeachers, cTeacherId, lTeacherId]);
 
   const classStreamOptions = useMemo(() => {
@@ -126,6 +151,26 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     }
     return Array.from(levels);
   }, [orgClasses]);
+
+  const filteredMembers = useMemo(
+    () =>
+      roleFilter === 'all'
+        ? orgMembers
+        : orgMembers.filter((m) =>
+            m.roles.some((r) => r.orgId === orgId && r.role === roleFilter)
+          ),
+    [orgId, orgMembers, roleFilter]
+  );
+
+  const selectedUser = useMemo(
+    () => orgMembers.find((m) => m.id === selectedUserId) || null,
+    [orgMembers, selectedUserId]
+  );
+
+  const selectedClass = useMemo(
+    () => orgClasses.find((c) => c.id === selectedClassId) || null,
+    [orgClasses, selectedClassId]
+  );
 
   const copyText = (text: string, id: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -270,6 +315,110 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     window.setTimeout(() => setExSaved(false), 3000);
   };
 
+  const userColumns: DataTableColumn<Profile>[] = [
+    {
+      id: 'name',
+      header: 'Member',
+      cell: (m) => (
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-muted)] text-[11.5px] font-semibold text-[var(--tone-accent)]">
+            {getInitials(m.fullName)}
+          </span>
+          <div className="min-w-0">
+            <p className="truncate font-medium text-[var(--tone-ink)]">{m.fullName}</p>
+            <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">
+              {m.email || m.phone}
+            </p>
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'role',
+      header: 'Role',
+      cell: (m) => {
+        const rolesText = m.roles
+          .filter((r) => r.orgId === orgId)
+          .map((r) => ROLE_SHORT_LABELS[r.role])
+          .join(' · ');
+        return <span className="text-[var(--tone-ink-muted)]">{rolesText}</span>;
+      },
+    },
+    {
+      id: 'code',
+      header: 'Login code',
+      cell: (m) => (
+        <span className="font-mono-code text-[12px] text-[var(--tone-accent)]">
+          {m.teacherLoginCode || m.admissionNo || '—'}
+        </span>
+      ),
+    },
+    {
+      id: 'phone',
+      header: 'Phone',
+      align: 'right',
+      cell: (m) => (
+        <span className="whitespace-nowrap text-[12.5px] text-[var(--tone-ink-subtle)]">
+          {m.phone || '—'}
+        </span>
+      ),
+    },
+  ];
+
+  const classColumns: DataTableColumn<ClassCourse>[] = [
+    {
+      id: 'title',
+      header: 'Class / lesson',
+      cell: (cls) => (
+        <div className="min-w-0">
+          <p className="truncate font-medium text-[var(--tone-ink)]">{cls.title}</p>
+          <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">
+            {cls.academicLevel} · {cls.subject}
+          </p>
+        </div>
+      ),
+    },
+    {
+      id: 'teacher',
+      header: 'Teacher',
+      cell: (cls) => {
+        const teacher = orgMembers.find((m) => m.id === cls.teacherId);
+        return (
+          <span className="truncate text-[var(--tone-ink-muted)]">
+            {teacher?.fullName || 'Unassigned'}
+          </span>
+        );
+      },
+    },
+    {
+      id: 'invite',
+      header: 'Invite code',
+      cell: (cls) => (
+        <span className="font-mono-code text-[12px] text-[var(--tone-accent)]">
+          {cls.inviteCode}
+        </span>
+      ),
+    },
+    {
+      id: 'enrolled',
+      header: 'Enrolled',
+      align: 'right',
+      cell: (cls) => (
+        <span className="text-[var(--tone-ink)]">
+          {state.enrollments.filter((e) => e.classId === cls.id && e.status === 'approved').length}
+        </span>
+      ),
+    },
+    {
+      id: 'fee',
+      header: 'Full fee',
+      align: 'right',
+      cell: (cls) => (
+        <span className="font-medium text-[var(--tone-ink)]">{formatKES(cls.feeFullKES)}</span>
+      ),
+    },
+  ];
+
   if (!org) {
     return (
       <div className="tone-paper p-8 text-center">
@@ -281,7 +430,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
           <button
             type="button"
             onClick={() => onNavigateTab('setup')}
-            className="mt-5 inline-flex h-10 items-center gap-2 rounded-full bg-[var(--tone-accent)] px-5 text-[13.5px] font-medium text-white"
+            className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-[var(--tone-accent)] px-5 text-[13.5px] font-medium text-white"
           >
             <BookOpen className="h-4 w-4" />
             <span>Open school setup</span>
@@ -291,15 +440,29 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     );
   }
 
+  const selectedUserClasses = selectedUser
+    ? orgClasses.filter(
+        (c) => c.teacherId === selectedUser.id || c.teacherIds?.includes(selectedUser.id)
+      )
+    : [];
+  const selectedClassTeacher = selectedClass
+    ? orgMembers.find((m) => m.id === selectedClass.teacherId)
+    : null;
+  const selectedClassEnrolled = selectedClass
+    ? state.enrollments.filter(
+        (e) => e.classId === selectedClass.id && e.status === 'approved'
+      ).length
+    : 0;
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-[13px] font-medium text-[var(--tone-ink-subtle)]">
-            School administration · {org.name} ({org.county})
+          <p className="text-[12.5px] font-medium text-[var(--tone-ink-subtle)]">
+            School administration · {org.name} · {org.county} County
           </p>
-          <h1 className="font-greeting mt-1 text-[38px] leading-tight text-[var(--tone-ink)] sm:text-[44px]">
-            Overview, users, classes &amp; reports
+          <h1 className="font-greeting mt-1 text-[34px] leading-tight text-[var(--tone-ink)] sm:text-[40px]">
+            Overview, users &amp; classes
           </h1>
         </div>
         {onNavigateTab && (
@@ -307,17 +470,17 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
             <button
               type="button"
               onClick={() => onNavigateTab('setup')}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-full border border-[var(--tone-border-strong)] bg-[var(--tone-paper)] px-4 text-[13px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)]"
+              className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-border-strong)]"
             >
-              <BookOpen className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
-              <span>Manage classes</span>
+              <BookOpen className="h-3.5 w-3.5 text-[var(--tone-accent)]" strokeWidth={1.8} />
+              <span>Manage setup</span>
             </button>
             <button
               type="button"
               onClick={() => onNavigateTab('reports')}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-full bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+              className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--tone-accent)] px-3.5 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
             >
-              <FileSpreadsheet className="h-4 w-4" strokeWidth={1.7} />
+              <FileSpreadsheet className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>Open reports</span>
             </button>
           </div>
@@ -326,56 +489,48 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
 
       {/* KPI Row */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="tone-paper p-5">
-          <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">School attendance rate</p>
-          <p className="tabular-nums mt-1 text-[28px] font-semibold text-[var(--tone-ink)]">
-            {overallRate}%
-          </p>
-          <p className="mt-1 text-[12px] text-[var(--tone-ink-muted)]">
-            Across {orgSessions.length} sessions
-          </p>
-        </div>
-        <div className="tone-paper p-5">
-          <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">Confirmed M-Pesa total</p>
-          <p className="tabular-nums mt-1 text-[28px] font-semibold text-[var(--tone-ink)]">
-            {formatKES(totalCollected)}
-          </p>
-          <p className="mt-1 text-[12px] text-[var(--tone-ink-muted)]">
-            {org.shortCodeType} {org.shortCode} · Daraja reconciled
-          </p>
-        </div>
-        <div className="tone-paper p-5">
-          <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">School users</p>
-          <p className="tabular-nums mt-1 text-[28px] font-semibold text-[var(--tone-accent)]">
-            {orgMembers.length}
-          </p>
-          <p className="mt-1 text-[12px] text-[var(--tone-ink-muted)]">
-            Staff, students &amp; linked parents
-          </p>
-        </div>
-        <div className="tone-paper p-5">
-          <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">Active classes</p>
-          <p className="tabular-nums mt-1 text-[28px] font-semibold text-[var(--tone-ink)]">
-            {orgClasses.length}
-          </p>
-          <p className="mt-1 text-[12px] text-[var(--tone-ink-muted)]">
-            Status: <span className="capitalize font-medium">{org.status}</span>
-          </p>
-        </div>
+        <SummaryStatCard
+          label="School attendance rate"
+          value={`${overallRate}%`}
+          hint={`Across ${orgSessions.length} sessions`}
+          icon={Percent}
+          tone={overallRate >= 75 ? 'success' : 'default'}
+        />
+        <SummaryStatCard
+          label="Confirmed M-Pesa total"
+          value={formatKES(totalCollected)}
+          hint={`${org.shortCodeType} ${org.shortCode} · Reconciled`}
+          icon={Wallet}
+          tone="default"
+        />
+        <SummaryStatCard
+          label="School users"
+          value={orgMembers.length}
+          hint={`${orgTeachers.length} teacher${orgTeachers.length === 1 ? '' : 's'} · Staff & families`}
+          icon={Users}
+          tone="accent"
+        />
+        <SummaryStatCard
+          label="Active classes"
+          value={orgClasses.length}
+          hint={`Account status: ${org.status}`}
+          icon={BookOpen}
+          tone={org.status === 'approved' ? 'success' : 'warning'}
+        />
       </div>
 
       {/* Quick Create: Teachers, Classes & Streams, and Lessons */}
-      <section className="tone-paper overflow-hidden">
-        <div className="flex flex-col gap-3 border-b border-[var(--tone-border)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+      <section className="overflow-hidden rounded-2xl border border-[var(--tone-border)] bg-[var(--tone-paper)]">
+        <div className="flex flex-col gap-3 border-b border-[var(--tone-border)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <div>
-            <h2 className="text-[17px] font-semibold text-[var(--tone-ink)]">
+            <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
               Create teachers, classes, streams &amp; lessons
             </h2>
             <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
               Teachers receive a unique login code automatically when added here.
             </p>
           </div>
-          <div className="flex flex-wrap gap-1.5 rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/60 p-1">
+          <div className="flex flex-wrap gap-0.5 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/60 p-0.5">
             {(
               [
                 ['teachers', 'Teachers', UserPlus],
@@ -389,9 +544,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                   key={key}
                   type="button"
                   onClick={() => setAdminTab(key)}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+                  className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-[12px] font-medium transition-colors ${
                     active
-                      ? 'bg-[var(--tone-accent)] text-white'
+                      ? 'bg-[var(--tone-paper-solid)] text-[var(--tone-ink)] shadow-sm'
                       : 'text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]'
                   }`}
                 >
@@ -404,9 +559,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
         </div>
 
         <div className="p-5 sm:p-6">
-          {/* TAB 1: TEACHERS */}
           {adminTab === 'teachers' && (
-            <div className="space-y-6">
+            <div className="space-y-5">
               <form onSubmit={handleCreateTeacher} className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
@@ -418,7 +572,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     value={tFullName}
                     onChange={(e) => setTFullName(e.target.value)}
                     placeholder="e.g. Grace Muthoni"
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   />
                 </div>
                 <div>
@@ -431,7 +585,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     value={tPhone}
                     onChange={(e) => setTPhone(e.target.value)}
                     placeholder="+254712345678"
-                    className="tabular-nums h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={`tabular-nums ${INPUT_CLASS}`}
                   />
                 </div>
                 <div>
@@ -443,7 +597,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     value={tEmail}
                     onChange={(e) => setTEmail(e.target.value)}
                     placeholder="grace@school.ac.ke"
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   />
                 </div>
                 <div>
@@ -455,7 +609,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     value={tSubject}
                     onChange={(e) => setTSubject(e.target.value)}
                     placeholder="e.g. Mathematics"
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   />
                 </div>
                 <div>
@@ -467,27 +621,27 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     value={tPasscode}
                     onChange={(e) => setTPasscode(e.target.value)}
                     placeholder="Defaults to last 6 phone digits"
-                    className="font-mono-code h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13px]"
+                    className={`font-mono-code ${INPUT_CLASS}`}
                   />
                 </div>
                 <div className="flex items-end">
                   <button
                     type="submit"
                     disabled={tSubmitting}
-                    className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-5 text-[13.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+                    className="inline-flex h-10 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
                   >
                     <Plus className="h-4 w-4" strokeWidth={2} />
-                    <span>{tSubmitting ? 'Creating…' : 'Create teacher & generate code'}</span>
+                    <span>{tSubmitting ? 'Creating…' : 'Create teacher & code'}</span>
                   </button>
                 </div>
               </form>
 
               {tBanner && (
                 <div
-                  className={`rounded-xl border px-4 py-2.5 text-[13px] ${
+                  className={`rounded-lg border px-3.5 py-2.5 text-[13px] ${
                     tBanner.kind === 'error'
                       ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
-                      : 'border-[var(--tone-success)]/40 bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                      : 'border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
                   }`}
                 >
                   {tBanner.text}
@@ -495,120 +649,54 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
               )}
 
               {createdTeacher && (
-                <div className="rounded-2xl border border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)]/50 p-4">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div>
-                      <p className="text-[12px] font-semibold uppercase tracking-wide text-[var(--tone-accent)]">
-                        Teacher login code created
-                      </p>
-                      <p className="mt-1 text-[15px] font-semibold text-[var(--tone-ink)]">
-                        {createdTeacher.fullName}
-                        {createdTeacher.subject ? ` · ${createdTeacher.subject}` : ''}
-                      </p>
-                      <div className="mt-2 flex flex-wrap items-center gap-4 text-[13px]">
-                        <span>
-                          Unique code:{' '}
-                          <strong className="font-mono-code rounded bg-[var(--tone-paper)] px-2 py-0.5 text-[var(--tone-accent)]">
-                            {createdTeacher.teacherLoginCode}
-                          </strong>
-                        </span>
-                        <span>
-                          Passcode:{' '}
-                          <strong className="font-mono-code rounded bg-[var(--tone-paper)] px-2 py-0.5 text-[var(--tone-ink)]">
-                            {createdTeacher.passcode}
-                          </strong>
-                        </span>
-                      </div>
+                <div className="flex flex-col gap-3 rounded-xl border border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)]/50 p-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="text-[12px] font-semibold text-[var(--tone-accent)]">
+                      Teacher login code generated
+                    </p>
+                    <p className="mt-0.5 text-[15px] font-semibold text-[var(--tone-ink)]">
+                      {createdTeacher.fullName}
+                      {createdTeacher.subject ? ` · ${createdTeacher.subject}` : ''}
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-4 text-[13px] text-[var(--tone-ink-muted)]">
+                      <span>
+                        Code:{' '}
+                        <strong className="font-mono-code text-[var(--tone-accent)]">
+                          {createdTeacher.teacherLoginCode}
+                        </strong>
+                      </span>
+                      <span>
+                        Passcode:{' '}
+                        <strong className="font-mono-code text-[var(--tone-ink)]">
+                          {createdTeacher.passcode}
+                        </strong>
+                      </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        copyText(
-                          `Eduquench Teacher Login\nName: ${createdTeacher.fullName}\nTeacher Code: ${createdTeacher.teacherLoginCode}\nPasscode: ${createdTeacher.passcode}`,
-                          'new-teacher'
-                        )
-                      }
-                      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white"
-                    >
-                      {copiedId === 'new-teacher' ? (
-                        <Check className="h-3.5 w-3.5" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                      <span>{copiedId === 'new-teacher' ? 'Copied' : 'Copy login details'}</span>
-                    </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyText(
+                        `Eduquench Teacher Login\nName: ${createdTeacher.fullName}\nTeacher Code: ${createdTeacher.teacherLoginCode}\nPasscode: ${createdTeacher.passcode}`,
+                        'new-teacher'
+                      )
+                    }
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-3.5 text-[12.5px] font-medium text-white"
+                  >
+                    {copiedId === 'new-teacher' ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>{copiedId === 'new-teacher' ? 'Copied' : 'Copy details'}</span>
+                  </button>
                 </div>
               )}
-
-              <div>
-                <h3 className="mb-2.5 text-[14px] font-semibold text-[var(--tone-ink)]">
-                  School teachers ({orgTeachers.length})
-                </h3>
-                {orgTeachers.length === 0 ? (
-                  <p className="text-[13px] text-[var(--tone-ink-subtle)]">
-                    No teachers added yet. Create one above to generate their unique login code.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-[var(--tone-border)] rounded-xl border border-[var(--tone-border)]">
-                    {orgTeachers.map((teacher) => {
-                      const assignedCount = orgClasses.filter(
-                        (c) => c.teacherId === teacher.id || c.teacherIds?.includes(teacher.id)
-                      ).length;
-                      return (
-                        <div
-                          key={teacher.id}
-                          className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
-                        >
-                          <div className="min-w-0">
-                            <p className="truncate text-[14px] font-medium text-[var(--tone-ink)]">
-                              {teacher.fullName}
-                              {teacher.teacherSubject ? (
-                                <span className="ml-2 text-[12px] font-normal text-[var(--tone-ink-subtle)]">
-                                  · {teacher.teacherSubject}
-                                </span>
-                              ) : null}
-                            </p>
-                            <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">
-                              {teacher.phone} {teacher.email ? `· ${teacher.email}` : ''} ·{' '}
-                              {assignedCount} lesson{assignedCount === 1 ? '' : 's'}
-                            </p>
-                          </div>
-                          {teacher.teacherLoginCode ? (
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono-code rounded-full border border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)]/40 px-3 py-1 text-[12px] font-medium text-[var(--tone-accent)]">
-                                {teacher.teacherLoginCode}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => copyText(teacher.teacherLoginCode || '', teacher.id)}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--tone-border)] text-[var(--tone-ink-muted)] hover:border-[var(--tone-accent)] hover:text-[var(--tone-accent)]"
-                                aria-label={`Copy code for ${teacher.fullName}`}
-                              >
-                                {copiedId === teacher.id ? (
-                                  <Check className="h-3.5 w-3.5" />
-                                ) : (
-                                  <Copy className="h-3.5 w-3.5" />
-                                )}
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-[11.5px] text-[var(--tone-ink-subtle)]">
-                              Email / phone login
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
             </div>
           )}
 
-          {/* TAB 2: CLASSES & STREAMS */}
           {adminTab === 'classes' && (
-            <div className="space-y-5">
+            <div className="space-y-4">
               <form
                 onSubmit={handleCreateClassStream}
                 className="grid gap-3 md:grid-cols-2 lg:grid-cols-3"
@@ -620,7 +708,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                   <select
                     value={cGrade}
                     onChange={(e) => setCGrade(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   >
                     {KENYAN_GRADE_OPTIONS.map((g) => (
                       <option key={g} value={g}>
@@ -636,7 +724,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                   <select
                     value={cStream}
                     onChange={(e) => setCStream(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   >
                     {KENYAN_CLASS_STREAMS.map((s) => (
                       <option key={s} value={s}>
@@ -654,7 +742,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     value={cCustomStream}
                     onChange={(e) => setCCustomStream(e.target.value)}
                     placeholder="e.g. Acacia, Lions, K"
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   />
                 </div>
                 <div>
@@ -667,7 +755,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     value={cPeriod}
                     onChange={(e) => setCPeriod(e.target.value)}
                     placeholder="Term 1, 2027"
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   />
                 </div>
                 <div>
@@ -679,7 +767,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     min={0}
                     value={cFee}
                     onChange={(e) => setCFee(e.target.value)}
-                    className="tabular-nums h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={`tabular-nums ${INPUT_CLASS}`}
                   />
                 </div>
                 <div>
@@ -689,7 +777,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                   <select
                     value={cTeacherId}
                     onChange={(e) => setCTeacherId(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   >
                     {orgTeachers.length === 0 ? (
                       <option value={currentUser?.id || ''}>
@@ -705,7 +793,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     )}
                   </select>
                 </div>
-                <div className="md:col-span-2 lg:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1 md:col-span-2 lg:col-span-3">
                   <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
                     Will create:{' '}
                     <strong className="text-[var(--tone-ink)]">
@@ -715,7 +803,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                   <button
                     type="submit"
                     disabled={cSubmitting}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-5 text-[13.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
                   >
                     <Plus className="h-4 w-4" strokeWidth={2} />
                     <span>{cSubmitting ? 'Creating…' : 'Create class & stream'}</span>
@@ -724,10 +812,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
               </form>
               {cBanner && (
                 <div
-                  className={`rounded-xl border px-4 py-2.5 text-[13px] ${
+                  className={`rounded-lg border px-3.5 py-2.5 text-[13px] ${
                     cBanner.kind === 'error'
                       ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
-                      : 'border-[var(--tone-success)]/40 bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                      : 'border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
                   }`}
                 >
                   {cBanner.text}
@@ -736,9 +824,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
             </div>
           )}
 
-          {/* TAB 3: LESSONS */}
           {adminTab === 'lessons' && (
-            <div className="space-y-5">
+            <div className="space-y-4">
               <form
                 onSubmit={handleCreateLesson}
                 className="grid gap-3 md:grid-cols-2 lg:grid-cols-3"
@@ -753,7 +840,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     value={lTitle}
                     onChange={(e) => setLTitle(e.target.value)}
                     placeholder="e.g. Grade 9 Algebra & Equations"
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   />
                 </div>
                 <div>
@@ -766,7 +853,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     value={lSubject}
                     onChange={(e) => setLSubject(e.target.value)}
                     placeholder="e.g. Mathematics"
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   />
                 </div>
                 <div>
@@ -779,7 +866,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     value={lClassLevel}
                     onChange={(e) => setLClassLevel(e.target.value)}
                     placeholder="Grade 9 East"
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   />
                   <datalist id="admin-class-streams">
                     {classStreamOptions.map((opt) => (
@@ -794,7 +881,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                   <select
                     value={lTeacherId}
                     onChange={(e) => setLTeacherId(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   >
                     {orgTeachers.length === 0 ? (
                       <option value={currentUser?.id || ''}>
@@ -819,7 +906,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     value={lSchedule}
                     onChange={(e) => setLSchedule(e.target.value)}
                     placeholder="Mon & Wed · 4:00 PM EAT"
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   />
                 </div>
                 <div>
@@ -831,7 +918,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     min={0}
                     value={lFee}
                     onChange={(e) => setLFee(e.target.value)}
-                    className="tabular-nums h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={`tabular-nums ${INPUT_CLASS}`}
                   />
                 </div>
                 <div>
@@ -841,7 +928,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                   <select
                     value={lPlatform}
                     onChange={(e) => setLPlatform(e.target.value as MeetingPlatform)}
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   >
                     <option value="google_meet">Google Meet</option>
                     <option value="microsoft_teams">Microsoft Teams</option>
@@ -851,21 +938,21 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                 </div>
                 <div className="md:col-span-2">
                   <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Joining link URL (optional — teacher can also add/edit later)
+                    Joining link URL (optional)
                   </label>
                   <input
                     type="url"
                     value={lMeetingUrl}
                     onChange={(e) => setLMeetingUrl(e.target.value)}
                     placeholder="https://meet.google.com/..."
-                    className="h-10 w-full rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[13.5px]"
+                    className={INPUT_CLASS}
                   />
                 </div>
-                <div className="md:col-span-2 lg:col-span-3 flex justify-end pt-1">
+                <div className="flex justify-end pt-1 md:col-span-2 lg:col-span-3">
                   <button
                     type="submit"
                     disabled={lSubmitting}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[var(--tone-accent)] px-5 text-[13.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
                   >
                     <Plus className="h-4 w-4" strokeWidth={2} />
                     <span>{lSubmitting ? 'Creating…' : 'Create lesson'}</span>
@@ -874,10 +961,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
               </form>
               {lBanner && (
                 <div
-                  className={`rounded-xl border px-4 py-2.5 text-[13px] ${
+                  className={`rounded-lg border px-3.5 py-2.5 text-[13px] ${
                     lBanner.kind === 'error'
                       ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
-                      : 'border-[var(--tone-success)]/40 bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                      : 'border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
                   }`}
                 >
                   {lBanner.text}
@@ -888,108 +975,123 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
         </div>
       </section>
 
-      {/* School Users & Classes Directory */}
-      <div className="grid gap-5 lg:grid-cols-2">
-        <section className="tone-paper overflow-hidden">
-          <div className="flex items-center gap-2 border-b border-[var(--tone-border)] px-5 py-4">
-            <Users className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.8} />
-            <h2 className="text-[16px] font-semibold text-[var(--tone-ink)]">
-              School users ({orgMembers.length})
-            </h2>
-          </div>
-          <div className="max-h-72 divide-y divide-[var(--tone-border)] overflow-y-auto">
-            {orgMembers.map((member) => {
-              const orgRoles = member.roles
-                .filter((r) => r.orgId === org.id)
-                .map((r) => ROLE_SHORT_LABELS[r.role]);
-              return (
-                <div key={member.id} className="flex items-center justify-between gap-3 px-5 py-3">
-                  <div className="min-w-0">
-                    <p className="truncate text-[14px] font-medium text-[var(--tone-ink)]">
-                      {member.fullName}
-                    </p>
-                    <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">
-                      {member.email}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 flex-wrap justify-end gap-1">
-                    {orgRoles.map((label) => (
-                      <span
-                        key={label}
-                        className="rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/60 px-2.5 py-0.5 text-[11px] font-medium text-[var(--tone-ink-muted)]"
-                      >
-                        {label}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+      {/* School Users Directory (Paginated DataTable + Side Panel) */}
+      <DataTable
+        title={`School users & teachers (${orgMembers.length})`}
+        subtitle="Click any member to view contact details, unique teacher login code, and assigned classes."
+        data={filteredMembers}
+        columns={userColumns}
+        getRowId={(m) => m.id}
+        activeRowId={selectedUserId}
+        onRowClick={(m) => {
+          setSelectedUserId(m.id);
+          setUserDrawerTab('overview');
+        }}
+        searchPlaceholder="Search name, email, phone, or code…"
+        searchFilter={(m, q) =>
+          m.fullName.toLowerCase().includes(q) ||
+          m.email.toLowerCase().includes(q) ||
+          m.phone.toLowerCase().includes(q) ||
+          (m.teacherLoginCode || '').toLowerCase().includes(q) ||
+          (m.admissionNo || '').toLowerCase().includes(q)
+        }
+        filterSlot={
+          <select
+            aria-label="Filter users by role"
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            className="h-9 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-2.5 text-[12.5px] font-medium text-[var(--tone-ink)] focus:border-[var(--tone-accent)] focus:outline-none"
+          >
+            <option value="all">All roles</option>
+            <option value="teacher">Teachers</option>
+            <option value="student">Students</option>
+            <option value="parent">Parents</option>
+            <option value="school_admin">School Admins</option>
+          </select>
+        }
+        exportCsv={{
+          filename: 'eduquench-school-users.csv',
+          headers: ['Name', 'Roles', 'Email', 'Phone', 'Login Code'],
+          buildRows: (rows) =>
+            rows.map((m) => [
+              m.fullName,
+              m.roles
+                .filter((r) => r.orgId === orgId)
+                .map((r) => ROLE_SHORT_LABELS[r.role])
+                .join(' / '),
+              m.email,
+              m.phone,
+              m.teacherLoginCode || m.admissionNo || '',
+            ]),
+        }}
+        itemLabel="users"
+        emptyTitle="No school users yet"
+        emptyDescription="Add teachers above or invite students and parents to populate your directory."
+      />
 
-        <section className="tone-paper overflow-hidden">
-          <div className="flex items-center gap-2 border-b border-[var(--tone-border)] px-5 py-4">
-            <BookOpen className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.8} />
-            <h2 className="text-[16px] font-semibold text-[var(--tone-ink)]">
-              Classes ({orgClasses.length})
-            </h2>
-          </div>
-          <div className="max-h-72 divide-y divide-[var(--tone-border)] overflow-y-auto">
-            {orgClasses.length === 0 ? (
-              <p className="p-5 text-[13.5px] text-[var(--tone-ink-subtle)]">
-                No classes registered for {org.name} yet.
-              </p>
-            ) : (
-              orgClasses.map((cls) => (
-                <div key={cls.id} className="flex items-center justify-between gap-3 px-5 py-3">
-                  <div className="min-w-0">
-                    <p className="truncate text-[14px] font-medium text-[var(--tone-ink)]">
-                      {cls.title}
-                    </p>
-                    <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">
-                      {cls.academicLevel} · {cls.scheduleSummary}
-                    </p>
-                  </div>
-                  <span className="font-mono-code shrink-0 rounded-full border border-[var(--tone-border)] px-2.5 py-0.5 text-[11px] text-[var(--tone-accent)]">
-                    {cls.inviteCode}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
-      </div>
+      {/* Classes & Lessons Directory (Paginated DataTable + Side Panel) */}
+      <DataTable
+        title={`Classes & lessons (${orgClasses.length})`}
+        subtitle="Click any class to inspect its invite code, joining link, assigned teacher, and fee structure."
+        data={orgClasses}
+        columns={classColumns}
+        getRowId={(c) => c.id}
+        activeRowId={selectedClassId}
+        onRowClick={(c) => setSelectedClassId(c.id)}
+        searchPlaceholder="Search class title, subject, or invite code…"
+        searchFilter={(c, q) =>
+          c.title.toLowerCase().includes(q) ||
+          c.subject.toLowerCase().includes(q) ||
+          c.academicLevel.toLowerCase().includes(q) ||
+          c.inviteCode.toLowerCase().includes(q)
+        }
+        exportCsv={{
+          filename: 'eduquench-classes.csv',
+          headers: ['Title', 'Level', 'Subject', 'Invite Code', 'Schedule', 'Full Fee (KES)'],
+          buildRows: (rows) =>
+            rows.map((c) => [
+              c.title,
+              c.academicLevel,
+              c.subject,
+              c.inviteCode,
+              c.scheduleSummary,
+              String(c.feeFullKES),
+            ]),
+        }}
+        itemLabel="classes"
+        emptyTitle="No classes created yet"
+        emptyDescription="Use the form above to create your first class stream or subject lesson."
+      />
 
       {/* Device Change Requests Approval Queue */}
       <DeviceApprovalQueue orgId={org.id} />
 
-      {/* Attendance Trend Chart (clean inline SVG bar visual) + SMS Budget */}
+      {/* Attendance Trend & SMS Budget */}
       <div className="grid gap-5 lg:grid-cols-12">
-        <section className="tone-paper p-6 lg:col-span-7">
-          <h2 className="text-[17px] font-semibold text-[var(--tone-ink)]">
+        <section className="rounded-2xl border border-[var(--tone-border)] bg-[var(--tone-paper)] p-6 lg:col-span-7">
+          <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
             Weekly verified attendance trend
           </h2>
-          <p className="mt-1 text-[13px] text-[var(--tone-ink-subtle)]">
-            Share of students meeting time and check thresholds per week (Term 1, 2027).
+          <p className="mt-1 text-[12.5px] text-[var(--tone-ink-subtle)]">
+            Share of students meeting time and check thresholds per week ({cPeriod}).
           </p>
           <div className="mt-6 grid h-44 grid-cols-7 items-end gap-3 border-b border-[var(--tone-border)] pb-2">
             {[
-              ['Wk 1', 72],
-              ['Wk 2', 78],
-              ['Wk 3', 84],
-              ['Wk 4', 81],
-              ['Wk 5', 89],
-              ['Wk 6', 91],
-              ['Wk 7', overallRate || 86],
+              ['Wk 1', orgAttendance.length ? 72 : 0],
+              ['Wk 2', orgAttendance.length ? 78 : 0],
+              ['Wk 3', orgAttendance.length ? 84 : 0],
+              ['Wk 4', orgAttendance.length ? 81 : 0],
+              ['Wk 5', orgAttendance.length ? 89 : 0],
+              ['Wk 6', orgAttendance.length ? 91 : 0],
+              ['Now', overallRate],
             ].map(([label, pct]) => (
               <div key={String(label)} className="flex h-full flex-col items-center justify-end gap-2">
                 <span className="tabular-nums text-[11.5px] font-medium text-[var(--tone-ink-muted)]">
                   {pct}%
                 </span>
                 <div
-                  className="w-full max-w-[44px] rounded-t-lg bg-[var(--tone-accent)]/85 transition-all"
-                  style={{ height: `${pct}%` }}
+                  className="w-full max-w-[44px] rounded-t-md bg-[var(--tone-accent)]/85 transition-all"
+                  style={{ height: `${Math.max(4, Number(pct))}%` }}
                 />
                 <span className="text-[11.5px] text-[var(--tone-ink-subtle)]">{label}</span>
               </div>
@@ -997,15 +1099,15 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
           </div>
         </section>
 
-        <section className="tone-paper p-6 lg:col-span-5">
-          <h2 className="text-[17px] font-semibold text-[var(--tone-ink)]">
-            SMS &amp; WhatsApp message budget
+        <section className="rounded-2xl border border-[var(--tone-border)] bg-[var(--tone-paper)] p-6 lg:col-span-5">
+          <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
+            SMS &amp; WhatsApp budget
           </h2>
-          <p className="mt-1 text-[13px] text-[var(--tone-ink-subtle)]">
-            Free push and in-app alerts run first. Paid SMS uses Africa’s Talking.
+          <p className="mt-1 text-[12.5px] text-[var(--tone-ink-subtle)]">
+            In-app and push alerts run first. Paid SMS uses Africa’s Talking.
           </p>
           <div className="mt-5">
-            <div className="flex justify-between text-[13.5px]">
+            <div className="flex justify-between text-[13px]">
               <span className="text-[var(--tone-ink-muted)]">Spent this month</span>
               <span className="tabular-nums font-semibold text-[var(--tone-ink)]">
                 {formatKES(org.smsSpentKES)} / {formatKES(org.smsBudgetKES)}
@@ -1025,12 +1127,12 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
               type="number"
               value={budgetInput}
               onChange={(e) => setBudgetInput(e.target.value)}
-              className="tabular-nums h-10 flex-1 rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3 text-[14px]"
+              className={`tabular-nums flex-1 ${INPUT_CLASS}`}
             />
             <button
               type="button"
               onClick={() => updateOrgSettings(org.id, { smsBudgetKES: Number(budgetInput) || 12000 })}
-              className="h-10 rounded-full bg-[var(--tone-pill-bg)] px-4 text-[13px] font-medium text-[var(--tone-pill-ink)]"
+              className="h-10 shrink-0 rounded-lg bg-[var(--tone-pill-bg)] px-4 text-[12.5px] font-medium text-[var(--tone-pill-ink)]"
             >
               Update cap
             </button>
@@ -1049,11 +1151,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
         </section>
       </div>
 
-      {/* Grant Free Access (Scholarship / Staff / Trial) */}
-      <section className="tone-paper p-6">
-        <h2 className="text-[17px] font-semibold text-[var(--tone-ink)]">
-          Grant manual exemption (scholarship, staff, or free trial)
+      {/* Grant Manual Exemption */}
+      <section className="rounded-2xl border border-[var(--tone-border)] bg-[var(--tone-paper)] p-6">
+        <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
+          Grant manual exemption
         </h2>
+        <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
+          Issue scholarship, staff, or trial access logged to the school audit chain.
+        </p>
         <form onSubmit={handleGrantExemption} className="mt-4 grid gap-3 md:grid-cols-4">
           <input
             type="text"
@@ -1061,7 +1166,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
             value={exName}
             onChange={(e) => setExName(e.target.value)}
             placeholder="Student full name"
-            className="h-11 rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3.5 text-base sm:text-[13.5px]"
+            className={INPUT_CLASS}
           />
           <input
             type="text"
@@ -1069,7 +1174,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
             value={exAdm}
             onChange={(e) => setExAdm(e.target.value)}
             placeholder="Admission no."
-            className="font-mono-code h-11 rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3.5 text-base sm:text-[13.5px]"
+            className={`font-mono-code ${INPUT_CLASS}`}
           />
           <input
             type="text"
@@ -1077,27 +1182,225 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
             value={exReason}
             onChange={(e) => setExReason(e.target.value)}
             placeholder="Reason (e.g., County bursary)"
-            className="h-11 rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 px-3.5 text-base sm:text-[13.5px]"
+            className={INPUT_CLASS}
           />
           <button
             type="submit"
-            className="h-11 rounded-full bg-[var(--tone-accent)] px-5 text-[13.5px] font-medium text-white"
+            className="h-10 rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
           >
             Grant access
           </button>
         </form>
         {exSaved && (
-          <p className="mt-2 text-[13px] font-medium text-[var(--tone-success)]">
+          <p className="mt-2.5 text-[12.5px] font-medium text-[var(--tone-success)]">
             Exemption recorded and appended to the audit log.
           </p>
         )}
       </section>
 
-      {/* Scoped Immutable Hash-Chained Audit Log Viewer */}
-      <AuditLogViewer
-        entries={orgAudit}
-        onVerifyChain={verifyAuditChain}
-      />
+      <AuditLogViewer entries={orgAudit} onVerifyChain={verifyAuditChain} />
+
+      {/* Slide-over User / Teacher Detail Drawer */}
+      <RecordDrawer
+        open={Boolean(selectedUser)}
+        onClose={() => setSelectedUserId(null)}
+        title={selectedUser?.fullName || ''}
+        subtitle={
+          selectedUser
+            ? selectedUser.roles
+                .filter((r) => r.orgId === orgId)
+                .map((r) => ROLE_SHORT_LABELS[r.role])
+                .join(' · ')
+            : undefined
+        }
+        avatarText={selectedUser ? getInitials(selectedUser.fullName) : undefined}
+        status={
+          selectedUser ? (
+            <StatusText
+              tone={selectedUser.approved ? 'success' : 'warning'}
+              label={selectedUser.approved ? 'Active' : 'Pending'}
+              compact
+            />
+          ) : undefined
+        }
+        tabs={[
+          { id: 'overview', label: 'Overview' },
+          { id: 'classes', label: 'Assigned lessons', badge: selectedUserClasses.length },
+        ]}
+        activeTab={userDrawerTab}
+        onTabChange={setUserDrawerTab}
+        footerRight={
+          selectedUser?.teacherLoginCode ? (
+            <button
+              type="button"
+              onClick={() =>
+                copyText(selectedUser.teacherLoginCode || '', `drawer-${selectedUser.id}`)
+              }
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-3.5 text-[12.5px] font-medium text-white"
+            >
+              {copiedId === `drawer-${selectedUser.id}` ? (
+                <Check className="h-3.5 w-3.5" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {copiedId === `drawer-${selectedUser.id}` ? 'Copied code' : 'Copy login code'}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setSelectedUserId(null)}
+              className="h-9 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)]"
+            >
+              Close
+            </button>
+          )
+        }
+      >
+        {selectedUser && userDrawerTab === 'overview' && (
+          <>
+            <DrawerSection title="Contact details" subtitle="Primary account credentials">
+              <DrawerField
+                label="Email"
+                value={selectedUser.email || 'Not provided'}
+                copyValue={selectedUser.email || undefined}
+              />
+              <DrawerField
+                label="Phone"
+                value={selectedUser.phone || 'Not provided'}
+                mono
+                copyValue={selectedUser.phone || undefined}
+              />
+              {selectedUser.teacherSubject && (
+                <DrawerField label="Subject" value={selectedUser.teacherSubject} />
+              )}
+              {selectedUser.classLevel && (
+                <DrawerField label="Class level" value={selectedUser.classLevel} />
+              )}
+            </DrawerSection>
+
+            {(selectedUser.teacherLoginCode || selectedUser.admissionNo) && (
+              <DrawerSection title="Sign-in identifiers">
+                {selectedUser.teacherLoginCode && (
+                  <DrawerField
+                    label="Teacher login code"
+                    value={selectedUser.teacherLoginCode}
+                    mono
+                    copyValue={selectedUser.teacherLoginCode}
+                    highlight="accent"
+                  />
+                )}
+                {selectedUser.admissionNo && (
+                  <DrawerField
+                    label="Admission no."
+                    value={selectedUser.admissionNo}
+                    mono
+                    copyValue={selectedUser.admissionNo}
+                  />
+                )}
+              </DrawerSection>
+            )}
+          </>
+        )}
+
+        {selectedUser && userDrawerTab === 'classes' && (
+          <DrawerSection title="Assigned classes & lessons">
+            {selectedUserClasses.length === 0 ? (
+              <div className="px-4 py-6 text-center text-[13px] text-[var(--tone-ink-subtle)]">
+                No classes or lessons assigned to {selectedUser.fullName} yet.
+              </div>
+            ) : (
+              selectedUserClasses.map((cls) => (
+                <DrawerField
+                  key={cls.id}
+                  label={cls.academicLevel}
+                  value={cls.title}
+                />
+              ))
+            )}
+          </DrawerSection>
+        )}
+      </RecordDrawer>
+
+      {/* Slide-over Class Detail Drawer */}
+      <RecordDrawer
+        open={Boolean(selectedClass)}
+        onClose={() => setSelectedClassId(null)}
+        title={selectedClass?.title || ''}
+        subtitle={
+          selectedClass
+            ? `${selectedClass.academicLevel} · ${selectedClass.subject}`
+            : undefined
+        }
+        status={
+          selectedClass ? (
+            <StatusText
+              tone={selectedClass.meetingUrl ? 'success' : 'neutral'}
+              label={selectedClass.meetingUrl ? 'Link ready' : 'No meeting link'}
+              compact
+            />
+          ) : undefined
+        }
+        footerLeft={
+          selectedClass && (
+            <span className="tabular-nums font-medium text-[var(--tone-ink)]">
+              {selectedClassEnrolled} enrolled
+            </span>
+          )
+        }
+        footerRight={
+          selectedClass && (
+            <>
+              <button
+                type="button"
+                onClick={() => copyText(selectedClass.inviteCode, `cls-${selectedClass.id}`)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)]"
+              >
+                {copiedId === `cls-${selectedClass.id}` ? (
+                  <Check className="h-3.5 w-3.5 text-[var(--tone-success)]" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                <span>{copiedId === `cls-${selectedClass.id}` ? 'Copied' : 'Copy invite code'}</span>
+              </button>
+              {selectedClass.meetingUrl && (
+                <a
+                  href={selectedClass.meetingUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-3.5 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+                >
+                  <span>Open link</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              )}
+            </>
+          )
+        }
+      >
+        {selectedClass && (
+          <>
+            <DrawerSection title="Class details" subtitle="Schedule and assigned educator">
+              <DrawerField label="Invite code" value={selectedClass.inviteCode} mono copyValue={selectedClass.inviteCode} highlight="accent" />
+              <DrawerField label="Teacher" value={selectedClassTeacher?.fullName || 'Unassigned'} />
+              <DrawerField label="Schedule" value={selectedClass.scheduleSummary} />
+              <DrawerField label="Period" value={selectedClass.periodName} />
+              <DrawerField
+                label="Joining link"
+                value={selectedClass.meetingUrl || 'Not added yet'}
+                copyValue={selectedClass.meetingUrl || undefined}
+              />
+            </DrawerSection>
+            <DrawerSection title="Fee structure">
+              <DrawerField label="Full term fee" value={formatKES(selectedClass.feeFullKES)} />
+              <DrawerField label="Per lesson" value={formatKES(selectedClass.feePerSessionKES)} />
+              <DrawerField label="Monthly" value={formatKES(selectedClass.feeMonthlyKES)} />
+              <DrawerField label="Instalment" value={formatKES(selectedClass.feeInstallmentKES)} />
+            </DrawerSection>
+          </>
+        )}
+      </RecordDrawer>
     </div>
   );
 };

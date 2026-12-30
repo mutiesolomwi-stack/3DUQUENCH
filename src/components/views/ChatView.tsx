@@ -57,7 +57,7 @@ export const ChatView: React.FC = () => {
         <p className="text-[13px] font-medium text-[var(--tone-ink-subtle)]">
           {activeClass.title} · Enrolled members only
         </p>
-        <h1 className="font-greeting mt-1 text-[38px] leading-tight text-[var(--tone-ink)] sm:text-[44px]">
+        <h1 className="font-greeting mt-1 text-[34px] leading-tight text-[var(--tone-ink)] sm:text-[40px]">
           Class chat &amp; announcements
         </h1>
       </div>
