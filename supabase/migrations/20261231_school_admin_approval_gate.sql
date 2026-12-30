@@ -17,6 +17,60 @@ alter table public.organizations
   add column if not exists approved_at timestamptz,
   add column if not exists rejection_reason text;
 
+-- Ensure public.notifications exists (idempotent; matches 20261223_reports_and_notifications.sql)
+create table if not exists public.notifications (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  category text not null default 'general' check (
+    category in ('payments', 'classes', 'attendance', 'general', 'security')
+  ),
+  event_type text not null default 'general.announcement',
+  title text not null check (char_length(btrim(title)) between 2 and 160),
+  body text not null check (char_length(btrim(body)) between 2 and 2000),
+  channel text not null default 'in_app' check (
+    channel in ('in_app', 'email', 'push', 'sms', 'whatsapp')
+  ),
+  critical boolean not null default false,
+  is_read boolean not null default false,
+  read_at timestamptz,
+  action_label text,
+  action_target text,
+  class_id uuid references public.classes(id) on delete set null,
+  session_id uuid references public.sessions(id) on delete set null,
+  payment_id uuid,
+  created_by uuid references auth.users(id) on delete set null,
+  idempotency_key text,
+  created_at timestamptz not null default now()
+);
+
+create unique index if not exists idx_notifications_idempotency
+  on public.notifications (idempotency_key)
+  where idempotency_key is not null;
+create index if not exists idx_notifications_user_unread
+  on public.notifications (user_id, is_read, created_at desc);
+create index if not exists idx_notifications_org_created
+  on public.notifications (org_id, created_at desc);
+create index if not exists idx_notifications_category
+  on public.notifications (user_id, category, created_at desc);
+
+alter table public.notifications enable row level security;
+
+drop policy if exists "users read own notifications" on public.notifications;
+create policy "users read own notifications"
+  on public.notifications for select to authenticated
+  using (user_id = (select auth.uid()) or (select private.is_system_admin()));
+
+drop policy if exists "users mark own notifications read" on public.notifications;
+create policy "users mark own notifications read"
+  on public.notifications for update to authenticated
+  using (user_id = (select auth.uid()))
+  with check (user_id = (select auth.uid()));
+
+grant select, insert, update, delete on table public.notifications to service_role;
+grant select, update on table public.notifications to authenticated;
+revoke insert, delete, truncate on public.notifications from public, anon, authenticated;
+
 -- Prevent anyone other than a System Admin (or service_role) from changing an
 -- organization's approval status, approved_by, or approved_at.
 create or replace function public.prevent_self_org_status_change()
@@ -208,24 +262,26 @@ begin
     returning id into v_org_id;
 
     -- Notify all System Admins of the new pending school application
-    for v_sys_admin_id in
-      select distinct user_id from public.memberships where role = 'system_admin'
-    loop
-      insert into public.notifications (
-        org_id, user_id, title, body, channel, category, event_type, critical, is_read
-      ) values (
-        v_org_id,
-        v_sys_admin_id,
-        'New school account application',
-        format('%s (%s) applied to register %s (%s County). Approval required before access.',
-          v_name, v_email, btrim(p_school_name), coalesce(nullif(btrim(p_county), ''), 'Nairobi')),
-        'in_app',
-        'security',
-        'security.school_application',
-        true,
-        false
-      );
-    end loop;
+    if to_regclass('public.notifications') is not null then
+      for v_sys_admin_id in
+        select distinct user_id from public.memberships where role = 'system_admin'
+      loop
+        insert into public.notifications (
+          org_id, user_id, title, body, channel, category, event_type, critical, is_read
+        ) values (
+          v_org_id,
+          v_sys_admin_id,
+          'New school account application',
+          format('%s (%s) applied to register %s (%s County). Approval required before access.',
+            v_name, v_email, btrim(p_school_name), coalesce(nullif(btrim(p_county), ''), 'Nairobi')),
+          'in_app',
+          'security',
+          'security.school_application',
+          true,
+          false
+        );
+      end loop;
+    end if;
   else
     if p_school_name is not null and btrim(p_school_name) <> '' then
       select c.org_id into v_org_id
