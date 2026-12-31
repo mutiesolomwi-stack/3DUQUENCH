@@ -137,3 +137,59 @@ export function doesClassMatchLevel(
   }
   return false;
 }
+
+const STREAM_TOKEN_START_RE =
+  /^(?:stream\s+[a-z0-9]+|east|west|north|south|central|upper|lower|red|blue|green|yellow|white|alpha|beta|gamma)(?:\b|$)/i;
+
+function normalizeClassLabel(value?: string): string {
+  return (value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\-_]+/g, ' ');
+}
+
+function hasExactPhrase(haystack: string, needle: string): boolean {
+  if (!haystack || !needle) return false;
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(haystack);
+}
+
+/**
+ * Strictly matches a class/lesson to a student's registered class level/stream.
+ * - "Grade 9 East" matches ONLY "Grade 9 East" (never "Grade 9 West", "Grade 9", or "Form 4").
+ * - "Grade 9" matches ONLY "Grade 9" (never "Grade 9 East", "Grade 9 West", or "Grade 10").
+ * - Never inspects `programName` so curriculum ranges cannot leak across classes.
+ */
+export function isStrictClassLevelMatch(
+  cls: { academicLevel?: string; title?: string; cohort?: string },
+  classLevel?: string
+): boolean {
+  const target = normalizeClassLabel(classLevel);
+  if (!target) return false;
+
+  const academic = normalizeClassLabel(cls.academicLevel);
+  if (academic) {
+    return academic === target;
+  }
+
+  const cohort = normalizeClassLabel(cls.cohort);
+  if (cohort) {
+    return cohort === target;
+  }
+
+  // Fallback only for legacy rows that have neither academicLevel nor cohort set
+  const title = normalizeClassLabel(cls.title);
+  if (!title) return false;
+  if (title === target) return true;
+  if (!hasExactPhrase(title, target)) return false;
+
+  const targetBase = normalizeClassLabel(getBaseClassLevel(target));
+  if (targetBase === target) {
+    const idx = title.indexOf(target);
+    const afterTarget = title.slice(idx + target.length).trim();
+    if (STREAM_TOKEN_START_RE.test(afterTarget)) return false;
+  }
+
+  return true;
+}
+

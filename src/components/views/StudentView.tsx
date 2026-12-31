@@ -49,7 +49,7 @@ import {
   isCountedAsPresent,
 } from '../../lib/attendance/effectiveStatus';
 import { formatDateShort, formatEAT, formatKES } from '../../lib/verification';
-import { doesClassMatchLevel, getBaseClassLevel } from '../../lib/schemas/parentEnrollment';
+import { isStrictClassLevelMatch } from '../../lib/schemas/parentEnrollment';
 import { useOnlineStatus } from '../../lib/pwa';
 import { iosSpringSheet, playSoftChime } from '../../lib/motion';
 import type {
@@ -106,12 +106,16 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
     state.organizations[0]?.id;
   const myEnrollments = state.enrollments.filter((e) => e.studentId === studentId);
   const myPayments = state.payments.filter((p) => p.studentId === studentId);
-  const myEnrolledClassIdSet = new Set([
-    ...myEnrollments.map((e) => e.classId),
-    ...myPayments.filter((p) => p.status === 'confirmed').map((p) => p.classId),
-  ]);
-  const myClassLevel = currentUser?.classLevel || '';
-  const myBaseGrade = getBaseClassLevel(myClassLevel);
+  const myConfirmedPaymentClassIds = new Set(
+    myPayments.filter((p) => p.status === 'confirmed').map((p) => p.classId)
+  );
+  const myApprovedEnrolledClassIds = new Set(
+    myEnrollments.filter((e) => e.status !== 'rejected').map((e) => e.classId)
+  );
+  const myClassLevel =
+    currentUser?.classLevel?.trim() ||
+    myEnrollments.find((e) => e.classLevel?.trim())?.classLevel?.trim() ||
+    '';
 
   const getAccess = (classId: string) =>
     resolveStudentLessonAccess({
@@ -121,17 +125,20 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
       payments: state.payments,
     });
 
-  // Include ALL active lessons for the student's entire class/grade regardless of stream
-  // (plus any class explicitly enrolled/paid by their parent or themselves), strictly within their own school.
+  // Strict class isolation: once registered in a given class/stream, a student sees ONLY lessons
+  // for that exact class (never other classes or streams), plus any lesson with a confirmed payment
+  // so paid access always unlocks. If no classLevel is assigned yet, fall back to approved enrollments.
   const myEnrolledClasses = state.classes.filter((c) => {
     if (c.archivedAt) return false;
-    if (myEnrolledClassIdSet.has(c.id)) return true;
+    if (myConfirmedPaymentClassIds.has(c.id)) return true;
     if (mySchoolId && c.orgId !== mySchoolId) return false;
-    if (myClassLevel && doesClassMatchLevel(c, myClassLevel)) return true;
-    return false;
+    if (myClassLevel) return isStrictClassLevelMatch(c, myClassLevel);
+    return myApprovedEnrolledClassIds.has(c.id);
   });
   const myClassIds = new Set(myEnrolledClasses.map((c) => c.id));
-  const myAttendance = state.attendance.filter((r) => r.studentId === studentId);
+  const myAttendance = state.attendance.filter(
+    (r) => r.studentId === studentId && myClassIds.has(r.classId)
+  );
   const myUnreadAlerts = state.notifications.filter((n) => n.userId === studentId && !n.read);
   const myClassMessages = state.messages.filter((m) => myClassIds.has(m.classId));
   const mySchool =
@@ -661,7 +668,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
               .filter((s) => s.id !== liveSession?.id)
               .slice(0, 4)
               .map((ses) => {
-              const cls = state.classes.find((c) => c.id === ses.classId);
+              const cls = myEnrolledClasses.find((c) => c.id === ses.classId);
               if (!cls) return null;
               const access = getAccess(cls.id);
               const payStatus = access.badgeStatus;
@@ -743,11 +750,11 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-[19px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-                    {myBaseGrade ? `${myBaseGrade} lessons & access` : 'My class lessons & access'}
+                    {myClassLevel ? `${myClassLevel} lessons & access` : 'My class lessons & access'}
                   </h2>
                   <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
-                    Lessons paid by your parent unlock immediately so you can just join. Unpaid
-                    lessons stay locked until paid · {myUnreadAlerts.length} unread alert(s) ·{' '}
+                    Showing only lessons for {myClassLevel || 'your registered class'}. Paid
+                    lessons unlock automatically · {myUnreadAlerts.length} unread alert(s) ·{' '}
                     {myClassMessages.length} message(s)
                   </p>
                 </div>
@@ -763,8 +770,8 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
 
               {sortedLessons.length === 0 ? (
                 <div className="tone-paper p-6 text-center text-[13.5px] text-[var(--tone-ink-muted)]">
-                  No lessons have been published for {myBaseGrade || 'your class'} yet. Ask your
-                  parent or school admin to add lessons in Setup.
+                  No lessons have been published for {myClassLevel || 'your registered class'} yet.
+                  Ask your parent or school admin to add lessons for this class.
                 </div>
               ) : (
                 <div className="grid gap-4 md:grid-cols-2">

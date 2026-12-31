@@ -74,9 +74,9 @@ import {
   finalizePendingSignUpIfNeeded,
 } from '../lib/auth/authService';
 import {
-  doesClassMatchLevel,
   enrollChildSchema,
   generateStudentInviteCode,
+  isStrictClassLevelMatch,
   parentCoursePaymentSchema,
   studentCodeLoginSchema,
   type EnrollChildInput,
@@ -3484,8 +3484,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         .toUpperCase();
 
       const orgClasses = state.classes.filter((c) => c.orgId === clean.orgId);
-      const matchedClasses = orgClasses.filter((c) => doesClassMatchLevel(c, clean.classLevel));
-      const availableClasses = matchedClasses.length > 0 ? matchedClasses : orgClasses;
+      const availableClasses = orgClasses.filter((c) => isStrictClassLevelMatch(c, clean.classLevel));
 
       const childProfile: Profile = {
         id: studentId,

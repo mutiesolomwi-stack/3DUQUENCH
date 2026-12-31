@@ -746,26 +746,51 @@ async function createApp() {
         return;
       }
 
-      // 5. Return matching courses/lessons offered by this school for the entire grade (regardless of stream)
-      const { data: schoolClasses } = await admin
-        .from('classes')
-        .select('id, title, program_name, cohort, period_name, schedule_summary, fee_full_kes, fee_per_session_kes, fee_monthly_kes, fee_installment_kes')
-        .eq('org_id', parsed.data.orgId);
+      // 5. Return ONLY courses/lessons strictly matching this student's registered class/stream
+      let schoolClasses: Array<Record<string, unknown>> = [];
+      {
+        const withAcademic = await admin
+          .from('classes')
+          .select('id, title, academic_level, cohort, period_name, schedule_summary, fee_full_kes, fee_per_session_kes, fee_monthly_kes, fee_installment_kes')
+          .eq('org_id', parsed.data.orgId);
+        if (withAcademic.error && /academic_level|column/i.test(withAcademic.error.message || '')) {
+          const fallback = await admin
+            .from('classes')
+            .select('id, title, cohort, period_name, schedule_summary, fee_full_kes, fee_per_session_kes, fee_monthly_kes, fee_installment_kes')
+            .eq('org_id', parsed.data.orgId);
+          schoolClasses = (fallback.data || []) as Array<Record<string, unknown>>;
+        } else {
+          schoolClasses = (withAcademic.data || []) as Array<Record<string, unknown>>;
+        }
+      }
 
-      const baseGrade = parsed.data.classLevel
+      const normLabel = (v: unknown) => String(v || '').trim().toLowerCase().replace(/[\s\-_]+/g, ' ');
+      const targetLevel = normLabel(parsed.data.classLevel);
+      const streamStartRe =
+        /^(?:stream\s+[a-z0-9]+|east|west|north|south|central|upper|lower|red|blue|green|yellow|white|alpha|beta|gamma)(?:\b|$)/i;
+      const baseLevel = targetLevel
         .replace(/\s+(?:stream\s+[a-z0-9]+|east|west|north|south|central|upper|lower|red|blue|green|yellow|white|alpha|beta|gamma|[a-f])$/i, '')
-        .trim()
-        .toLowerCase();
-      const baseRe = baseGrade
-        ? new RegExp(`(?:^|[^a-z0-9])${baseGrade.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^a-z0-9])`, 'i')
+        .trim();
+      const targetRe = targetLevel
+        ? new RegExp(`(?:^|[^a-z0-9])${targetLevel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^a-z0-9])`, 'i')
         : null;
-      const matchedClasses = (schoolClasses || []).filter((c: Record<string, unknown>) => {
-        const hay = `${String(c.title || '')} ${String(c.program_name || '')} ${String(c.cohort || '')}`.toLowerCase();
-        return hay.includes(parsed.data.classLevel.toLowerCase()) || Boolean(baseRe && baseRe.test(hay));
-      });
-      const matchingClasses = matchedClasses.length > 0 ? matchedClasses : schoolClasses || [];
 
-      // Seed unpaid enrollment rows for matched class lessons
+      const matchingClasses = schoolClasses.filter((c: Record<string, unknown>) => {
+        if (!targetLevel) return false;
+        const academic = normLabel(c.academic_level);
+        if (academic) return academic === targetLevel;
+        const cohort = normLabel(c.cohort);
+        if (cohort) return cohort === targetLevel;
+        const title = normLabel(c.title);
+        if (!title || !targetRe || !targetRe.test(title)) return false;
+        if (baseLevel === targetLevel) {
+          const afterTarget = title.slice(title.indexOf(targetLevel) + targetLevel.length).trim();
+          if (streamStartRe.test(afterTarget)) return false;
+        }
+        return true;
+      });
+
+      // Seed unpaid enrollment rows for strictly matched class lessons only
       for (const cls of matchingClasses) {
         await admin.from('enrollments').upsert(
           {
