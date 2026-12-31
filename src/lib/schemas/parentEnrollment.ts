@@ -141,11 +141,21 @@ export function doesClassMatchLevel(
 const STREAM_TOKEN_START_RE =
   /^(?:stream\s+[a-z0-9]+|east|west|north|south|central|upper|lower|red|blue|green|yellow|white|alpha|beta|gamma)(?:\b|$)/i;
 
+const EXPLICIT_CLASS_TOKEN_RE =
+  /\b(?:grade|form|class|year)\s*\d+(?:\s+(?:stream\s+[a-z0-9]+|east|west|north|south|central|upper|lower|red|blue|green|yellow|white|alpha|beta|gamma))?\b/gi;
+
 function normalizeClassLabel(value?: string): string {
   return (value || '')
     .trim()
     .toLowerCase()
-    .replace(/[\s\-_]+/g, ' ');
+    .replace(/[\s\-–—_]+/g, ' ');
+}
+
+function extractExplicitClassTokens(value?: string): string[] {
+  const normalized = normalizeClassLabel(value);
+  if (!normalized) return [];
+  const matches = normalized.match(EXPLICIT_CLASS_TOKEN_RE);
+  return matches ? matches.map((m) => normalizeClassLabel(m)) : [];
 }
 
 function hasExactPhrase(haystack: string, needle: string): boolean {
@@ -156,8 +166,9 @@ function hasExactPhrase(haystack: string, needle: string): boolean {
 
 /**
  * Strictly matches a class/lesson to a student's registered class level/stream.
+ * - "Grade 10" matches ONLY "Grade 10" (never "Grade 11", "Grade 10 East", or "Form 4").
  * - "Grade 9 East" matches ONLY "Grade 9 East" (never "Grade 9 West", "Grade 9", or "Form 4").
- * - "Grade 9" matches ONLY "Grade 9" (never "Grade 9 East", "Grade 9 West", or "Grade 10").
+ * - Rejects lessons whose title explicitly names a different grade/class even if academicLevel is wrong.
  * - Never inspects `programName` so curriculum ranges cannot leak across classes.
  */
 export function isStrictClassLevelMatch(
@@ -166,6 +177,13 @@ export function isStrictClassLevelMatch(
 ): boolean {
   const target = normalizeClassLabel(classLevel);
   if (!target) return false;
+
+  // Hard guard: if the lesson title explicitly names a class/grade/stream,
+  // every explicit class token must match the student's registered class.
+  const titleTokens = extractExplicitClassTokens(cls.title);
+  if (titleTokens.length > 0 && !titleTokens.every((tok) => tok === target)) {
+    return false;
+  }
 
   const academic = normalizeClassLabel(cls.academicLevel);
   if (academic) {

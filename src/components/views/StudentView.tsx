@@ -126,14 +126,13 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
     });
 
   // Strict class isolation: once registered in a given class/stream, a student sees ONLY lessons
-  // for that exact class (never other classes or streams), plus any lesson with a confirmed payment
-  // so paid access always unlocks. If no classLevel is assigned yet, fall back to approved enrollments.
+  // for that exact class — never other classes or streams (even if another class has a stray
+  // enrollment or payment row). Receipts for all payments still appear in Payment receipts.
   const myEnrolledClasses = state.classes.filter((c) => {
     if (c.archivedAt) return false;
-    if (myConfirmedPaymentClassIds.has(c.id)) return true;
     if (mySchoolId && c.orgId !== mySchoolId) return false;
     if (myClassLevel) return isStrictClassLevelMatch(c, myClassLevel);
-    return myApprovedEnrolledClassIds.has(c.id);
+    return myApprovedEnrolledClassIds.has(c.id) || myConfirmedPaymentClassIds.has(c.id);
   });
   const myClassIds = new Set(myEnrolledClasses.map((c) => c.id));
   const myAttendance = state.attendance.filter(

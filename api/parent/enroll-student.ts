@@ -280,10 +280,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       }
     }
 
-    const normLabel = (v: unknown) => String(v || '').trim().toLowerCase().replace(/[\s\-_]+/g, ' ');
+    const normLabel = (v: unknown) => String(v || '').trim().toLowerCase().replace(/[\s\-–—_]+/g, ' ');
     const targetLevel = normLabel(parsed.data.classLevel);
     const streamStartRe =
       /^(?:stream\s+[a-z0-9]+|east|west|north|south|central|upper|lower|red|blue|green|yellow|white|alpha|beta|gamma)(?:\b|$)/i;
+    const explicitClassTokenRe =
+      /\b(?:grade|form|class|year)\s*\d+(?:\s+(?:stream\s+[a-z0-9]+|east|west|north|south|central|upper|lower|red|blue|green|yellow|white|alpha|beta|gamma))?\b/gi;
     const baseLevel = targetLevel
       .replace(/\s+(?:stream\s+[a-z0-9]+|east|west|north|south|central|upper|lower|red|blue|green|yellow|white|alpha|beta|gamma|[a-f])$/i, '')
       .trim();
@@ -293,14 +295,18 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
     const availableClasses = (schoolClasses || []).filter((c: Record<string, unknown>) => {
       if (!targetLevel) return false;
+      const titleNorm = normLabel(c.title);
+      const titleTokens = titleNorm.match(explicitClassTokenRe);
+      if (titleTokens && titleTokens.length > 0 && !titleTokens.every((t) => normLabel(t) === targetLevel)) {
+        return false;
+      }
       const academic = normLabel(c.academic_level);
       if (academic) return academic === targetLevel;
       const cohort = normLabel(c.cohort);
       if (cohort) return cohort === targetLevel;
-      const title = normLabel(c.title);
-      if (!title || !targetRe || !targetRe.test(title)) return false;
+      if (!titleNorm || !targetRe || !targetRe.test(titleNorm)) return false;
       if (baseLevel === targetLevel) {
-        const afterTarget = title.slice(title.indexOf(targetLevel) + targetLevel.length).trim();
+        const afterTarget = titleNorm.slice(titleNorm.indexOf(targetLevel) + targetLevel.length).trim();
         if (streamStartRe.test(afterTarget)) return false;
       }
       return true;

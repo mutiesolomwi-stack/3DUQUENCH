@@ -37,6 +37,7 @@ import {
 import {
   doesClassMatchLevel,
   getBaseClassLevel,
+  isStrictClassLevelMatch,
   KENYAN_CLASS_LEVELS,
 } from '../../lib/schemas/parentEnrollment';
 import { iosSpringSheet, playSoftChime } from '../../lib/motion';
@@ -280,7 +281,7 @@ export const ParentView: React.FC = () => {
   const gradeMatchedCoursesForWizard = useMemo(() => {
     if (!activeChild) return [];
     return allOrgCoursesForWizard.filter((c) =>
-      doesClassMatchLevel(c, activeChild.classLevel)
+      isStrictClassLevelMatch(c, activeChild.classLevel)
     );
   }, [activeChild, allOrgCoursesForWizard]);
 
@@ -473,24 +474,18 @@ export const ParentView: React.FC = () => {
           const childOrgId = childOrg?.id || activeOrgId;
           const childLevel = child.classLevel || '';
           const childBaseGrade = getBaseClassLevel(childLevel) || childLevel || 'Class';
-          // Show every class offered for the student's entire grade (regardless of stream) + any explicit enrollments
+          // Show ONLY lessons matching this child's registered class/stream
           const childOrgClasses = state.classes.filter(
             (c) => c.orgId === childOrgId && !c.archivedAt
           );
-          const gradeClasses = childLevel
-            ? childOrgClasses.filter((c) => doesClassMatchLevel(c, childLevel))
-            : [];
           const payments = state.payments.filter((p) => p.studentId === child.id);
           const enrolledClassIds = new Set([
             ...childEnrollments.map((e) => e.classId),
             ...payments.filter((p) => p.status === 'confirmed').map((p) => p.classId),
           ]);
-          const childVisibleClasses = [
-            ...gradeClasses,
-            ...childOrgClasses.filter(
-              (c) => enrolledClassIds.has(c.id) && !gradeClasses.some((g) => g.id === c.id)
-            ),
-          ];
+          const childVisibleClasses = childLevel
+            ? childOrgClasses.filter((c) => isStrictClassLevelMatch(c, childLevel))
+            : childOrgClasses.filter((c) => enrolledClassIds.has(c.id));
           const childVisibleClassIds = new Set(childVisibleClasses.map((c) => c.id));
 
           const records = state.attendance
@@ -1310,7 +1305,7 @@ export const ParentView: React.FC = () => {
                       <p className="text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
                         {showAllSchoolClassesInWizard || gradeMatchedCoursesForWizard.length === 0
                           ? `All classes offered by ${activeOrg?.name || 'school'}`
-                          : `Lessons for ${getBaseClassLevel(activeChild.classLevel) || activeChild.classLevel} (all streams)`}
+                          : `Lessons for ${activeChild.classLevel} only`}
                       </p>
                       <div className="flex items-center gap-3">
                         {gradeMatchedCoursesForWizard.length > 0 &&
