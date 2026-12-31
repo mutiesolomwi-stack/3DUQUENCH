@@ -67,8 +67,9 @@ revoke all on function private.is_guardian_of(uuid) from public, anon;
 grant execute on function private.is_guardian_of(uuid) to authenticated;
 
 -- 3. Backfill enrollments from confirmed payments where missing or still unpaid
+--    (DISTINCT ON avoids ERROR 21000 when a student has multiple payments for the same class)
 insert into public.enrollments (org_id, class_id, student_id, status, entitlement_status, entitlement_expires_at, access_code)
-select
+select distinct on (p.class_id, p.student_id)
   p.org_id,
   p.class_id,
   p.student_id,
@@ -82,6 +83,13 @@ select
 from public.payments p
 where p.status = 'confirmed'
   and (p.expires_at is null or p.expires_at > now())
+order by
+  p.class_id,
+  p.student_id,
+  case when p.plan_type <> 'per_session' and p.expires_at is not null then 1 else 0 end asc,
+  p.expires_at desc nulls first,
+  p.created_at desc,
+  p.id desc
 on conflict (class_id, student_id) do update
 set
   status = 'approved',
