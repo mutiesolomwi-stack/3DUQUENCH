@@ -1435,13 +1435,85 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             return { ...p, linkedChildIds: combined };
           });
         }
+        const mergeEnrollments = (existing: Enrollment[], incoming?: Enrollment[]): Enrollment[] => {
+          if (!incoming) return existing;
+          const rank: Record<Enrollment['entitlementStatus'], number> = {
+            paid: 4,
+            exempt: 3,
+            partial: 2,
+            late_pending: 1,
+            unpaid: 0,
+          };
+          const isRealUuid = (id: string) =>
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+          const byKey = new Map<string, Enrollment>();
+          for (const item of [...existing, ...incoming]) {
+            const key = `${item.classId}:${item.studentId}`;
+            const curr = byKey.get(key);
+            if (!curr) {
+              byKey.set(key, item);
+              continue;
+            }
+            const itemRank = rank[item.entitlementStatus] ?? 0;
+            const currRank = rank[curr.entitlementStatus] ?? 0;
+            const preferItem =
+              itemRank > currRank ||
+              (itemRank === currRank && isRealUuid(item.id) && !isRealUuid(curr.id)) ||
+              (itemRank === currRank && item.status === 'approved' && curr.status !== 'approved');
+            if (preferItem) {
+              byKey.set(key, {
+                ...curr,
+                ...item,
+                studentName:
+                  item.studentName && item.studentName !== 'Student'
+                    ? item.studentName
+                    : curr.studentName,
+                admissionNo: item.admissionNo || curr.admissionNo,
+                accessCode: item.accessCode || curr.accessCode,
+              });
+            }
+          }
+          return Array.from(byKey.values());
+        };
+        const mergePayments = (existing: PaymentRecord[], incoming?: PaymentRecord[]): PaymentRecord[] => {
+          if (!incoming) return existing;
+          const isRealUuid = (id: string) =>
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+          const allClasses = [...(snap.classes || []), ...prev.classes];
+          const classTitleById = new Map<string, string>();
+          for (const c of allClasses) {
+            if (c.id && c.title) classTitleById.set(c.id, c.title);
+          }
+          const byReceipt = new Map<string, PaymentRecord>();
+          for (const p of [...existing, ...incoming]) {
+            const key = (p.mpesaReceipt || p.id).toUpperCase();
+            const curr = byReceipt.get(key);
+            if (!curr || (isRealUuid(p.id) && !isRealUuid(curr.id))) {
+              const resolvedTitle =
+                (p.classTitle && p.classTitle !== 'Class' ? p.classTitle : '') ||
+                (curr?.classTitle && curr.classTitle !== 'Class' ? curr.classTitle : '') ||
+                classTitleById.get(p.classId) ||
+                'Lesson';
+              byReceipt.set(key, {
+                ...(curr || p),
+                ...p,
+                classTitle: resolvedTitle,
+                payerName: p.payerName || curr?.payerName || '',
+                studentName: p.studentName || curr?.studentName || '',
+              });
+            }
+          }
+          return Array.from(byReceipt.values()).sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+        };
         return {
           ...prev,
           organizations: mergeById(prev.organizations, snap.organizations),
           profiles: nextProfiles,
           classes: mergeById(prev.classes, snap.classes),
           sessions: mergeById(prev.sessions, snap.sessions),
-          enrollments: mergeById(prev.enrollments, snap.enrollments),
+          enrollments: mergeEnrollments(prev.enrollments, snap.enrollments),
           attendance: mergeById(prev.attendance, snap.attendance),
           attendanceEvents: snap.attendanceEvents
             ? mergeById(prev.attendanceEvents, snap.attendanceEvents).sort(
@@ -1453,11 +1525,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
               )
             : prev.notifications,
-          payments: snap.payments
-            ? mergeById(prev.payments, snap.payments).sort(
-                (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-              )
-            : prev.payments,
+          payments: mergePayments(prev.payments, snap.payments),
           lastUpdatedAt: snap.fetchedAt,
         };
       });
@@ -1527,11 +1595,27 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         },
         {
           table: 'enrollments',
-          filter: isStudent ? `student_id=eq.${session.userId}` : orgFilter,
+          filter: isStudent
+            ? `student_id=eq.${session.userId}`
+            : session.activeRole === 'parent'
+              ? undefined
+              : orgFilter,
+        },
+        {
+          table: 'entitlements',
+          filter: isStudent
+            ? `student_id=eq.${session.userId}`
+            : session.activeRole === 'parent'
+              ? undefined
+              : orgFilter,
         },
         {
           table: 'payments',
-          filter: isStudent ? `student_id=eq.${session.userId}` : orgFilter,
+          filter: isStudent
+            ? `student_id=eq.${session.userId}`
+            : session.activeRole === 'parent'
+              ? undefined
+              : orgFilter,
         },
         ...(session.activeRole === 'parent'
           ? [
@@ -1576,6 +1660,11 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (signal.table === 'memberships') {
           void refreshAccountContext();
           void refreshWorkspaceData('memberships');
+          return;
+        }
+        if (signal.table === 'payments' || signal.table === 'enrollments' || signal.table === 'entitlements') {
+          void refreshWorkspaceData('enrollments');
+          void refreshWorkspaceData('notifications');
           return;
         }
         if (signal.table !== 'device_change_requests') {
@@ -3538,8 +3627,13 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             });
             const isJson = (resp.headers.get('content-type') || '').includes('application/json');
             if (!isJson && (resp.status === 404 || resp.status === 405)) {
-              // Backend route not mounted yet on this host — fall through to simulated checkout
-            } else {
+              return {
+                ok: false,
+                message:
+                  'Course payment API route (/api/parent/pay-courses) is unavailable on this host. Deploy the serverless API routes with SUPABASE_SERVICE_ROLE_KEY so payments sync to both Parent and Student dashboards.',
+              };
+            }
+            {
               const out = (await resp.json().catch(() => ({}))) as {
                 ok?: boolean;
                 code?: string;
@@ -3547,34 +3641,127 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 receipt?: string;
                 totalAmountKES?: number;
                 items?: Array<{
+                  id?: string;
+                  enrollmentId?: string;
+                  orgId?: string;
                   classId: string;
+                  classTitle?: string;
+                  studentId?: string;
+                  studentName?: string;
+                  admissionNo?: string;
+                  payerName?: string;
+                  payerPhone?: string;
+                  paidForOther?: boolean;
+                  planType?: FeePlanType;
                   receipt: string;
                   accessCode: string;
+                  accessLink?: string;
                   amountKES: number;
+                  commissionKES?: number;
+                  schoolShareKES?: number;
+                  isPartial?: boolean;
+                  expiresAt?: string | null;
+                  createdAt?: string;
                 }>;
               };
               if (resp.ok && out.ok) {
+                const nowIso = new Date().toISOString();
+                const liveItems = out.items || [];
+                if (liveItems.length > 0) {
+                  const newPayments: PaymentRecord[] = liveItems.map((it, idx) => ({
+                    id: it.id || `pay-srv-${Date.now()}-${idx}`,
+                    orgId: it.orgId || session.activeOrgId,
+                    classId: it.classId,
+                    classTitle:
+                      it.classTitle ||
+                      state.classes.find((c) => c.id === it.classId)?.title ||
+                      'Lesson',
+                    payerName: it.payerName || currentUser.fullName,
+                    payerPhone: it.payerPhone || clean.phone,
+                    studentId: it.studentId || child.id,
+                    studentName: it.studentName || child.fullName,
+                    paidForOther: true,
+                    planType: it.planType || clean.planType,
+                    amountKES: it.amountKES,
+                    commissionKES: it.commissionKES ?? 0,
+                    schoolShareKES: it.schoolShareKES ?? it.amountKES,
+                    mpesaReceipt: it.receipt,
+                    status: 'confirmed',
+                    accessCode: it.accessCode,
+                    accessLink: it.accessLink || '',
+                    createdAt: it.createdAt || nowIso,
+                    expiresAt: it.expiresAt || undefined,
+                  }));
+                  setState((prev) => {
+                    const updatedMap = new Map<string, Enrollment>();
+                    for (const e of prev.enrollments) {
+                      updatedMap.set(`${e.classId}:${e.studentId}`, e);
+                    }
+                    for (const it of liveItems) {
+                      const sid = it.studentId || child.id;
+                      const key = `${it.classId}:${sid}`;
+                      const existing = updatedMap.get(key);
+                      updatedMap.set(key, {
+                        ...(existing || {
+                          id: it.enrollmentId || `enr-srv-${it.classId}-${sid}`,
+                          orgId: it.orgId || session.activeOrgId,
+                          classId: it.classId,
+                          studentId: sid,
+                          studentName: it.studentName || child.fullName,
+                          admissionNo: it.admissionNo || child.admissionNo || '',
+                          requestedAt: it.createdAt || nowIso,
+                        }),
+                        status: 'approved',
+                        entitlementStatus: it.isPartial ? 'partial' : 'paid',
+                        entitlementExpiresAt: it.expiresAt || undefined,
+                        accessCode: it.accessCode,
+                      });
+                    }
+                    return {
+                      ...prev,
+                      payments: [...newPayments, ...prev.payments],
+                      enrollments: Array.from(updatedMap.values()),
+                      lastUpdatedAt: nowIso,
+                    };
+                  });
+                }
+                const broadcastOrg = liveItems[0]?.orgId || session.activeOrgId;
+                broadcastLocalSync(`eduquench-workspace:${broadcastOrg}`, 'payments');
+                broadcastLocalSync(`eduquench-workspace:${broadcastOrg}`, 'enrollments');
+                broadcastLocalSync(`eduquench-workspace:${broadcastOrg}`, 'notifications');
                 void refreshWorkspaceData('*');
                 return {
                   ok: true,
                   receipt: out.receipt,
                   totalAmountKES: out.totalAmountKES,
-                  unlockedCount: out.items?.length || clean.classIds.length,
+                  unlockedCount: liveItems.length || clean.classIds.length,
                   mode: 'live' as const,
                   message: out.message || 'Payment confirmed and lessons unlocked.',
                 };
               }
-              if (out.code !== 'service_role_missing') {
+              if (out.code === 'service_role_missing') {
                 return {
                   ok: false,
                   message:
-                    out.message || `Payment failed on server (HTTP ${resp.status}).`,
+                    'Course payment requires SUPABASE_SERVICE_ROLE_KEY on your server / Vercel environment so payments link to both Parent and Student dashboards.',
                 };
               }
+              return {
+                ok: false,
+                message:
+                  out.message || `Payment failed on server (HTTP ${resp.status}).`,
+              };
             }
           }
-        } catch {
-          // Fall through to simulated Daraja checkout
+          return { ok: false, message: 'Session expired. Please sign in again before paying.' };
+        } catch (err) {
+          return {
+            ok: false,
+            message:
+              err instanceof Error
+                ? `Unable to reach payment server: ${err.message}`
+                : 'Unable to reach payment server. Check your connection and try again.',
+          };
         }
       }
 
@@ -3716,6 +3903,8 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           lastUpdatedAt: nowIso,
         };
       });
+      broadcastLocalSync(`eduquench-workspace:${selectedClasses[0].orgId}`, 'payments');
+      broadcastLocalSync(`eduquench-workspace:${selectedClasses[0].orgId}`, 'enrollments');
 
       return {
         ok: true,
@@ -4759,6 +4948,153 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return { ok: false, message: 'Enter a valid Kenyan M-Pesa number (e.g. +254712345678).' };
       }
 
+      // Live Supabase path via unified /api/payments/pay-course endpoint so paying
+      // from Student OR Parent links to BOTH dashboards immediately.
+      if (isLiveAuth && supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(cls.id)) {
+        try {
+          const { data: sessionData } = await supabase.auth.getSession();
+          const token = sessionData.session?.access_token;
+          if (token) {
+            const resp = await fetch('/api/payments/pay-course', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                classId: cls.id,
+                studentId: currentUser?.id,
+                planType: input.planType,
+                phone: input.phone.trim(),
+                beneficiaryName: input.beneficiaryName?.trim() || undefined,
+              }),
+            });
+            const isJson = (resp.headers.get('content-type') || '').includes('application/json');
+            if (isJson) {
+              const out = (await resp.json().catch(() => ({}))) as {
+                ok?: boolean;
+                code?: string;
+                message?: string;
+                receipt?: string;
+                accessCode?: string;
+                payment?: {
+                  id: string;
+                  enrollmentId: string;
+                  orgId: string;
+                  classId: string;
+                  classTitle: string;
+                  studentId: string;
+                  studentName: string;
+                  admissionNo: string;
+                  payerName: string;
+                  payerPhone: string;
+                  paidForOther: boolean;
+                  planType: FeePlanType;
+                  receipt: string;
+                  accessCode: string;
+                  accessLink: string;
+                  amountKES: number;
+                  commissionKES: number;
+                  schoolShareKES: number;
+                  isPartial: boolean;
+                  expiresAt: string | null;
+                  createdAt: string;
+                };
+              };
+              if (resp.ok && out.ok && out.payment) {
+                const p = out.payment;
+                const livePay: PaymentRecord = {
+                  id: p.id,
+                  orgId: p.orgId,
+                  classId: p.classId,
+                  classTitle: p.classTitle,
+                  payerName: p.payerName,
+                  payerPhone: p.payerPhone,
+                  studentId: p.studentId,
+                  studentName: p.studentName,
+                  paidForOther: p.paidForOther,
+                  planType: p.planType,
+                  amountKES: p.amountKES,
+                  commissionKES: p.commissionKES,
+                  schoolShareKES: p.schoolShareKES,
+                  mpesaReceipt: p.receipt,
+                  status: 'confirmed',
+                  accessCode: p.accessCode,
+                  accessLink: p.accessLink,
+                  createdAt: p.createdAt,
+                  expiresAt: p.expiresAt || undefined,
+                };
+                setState((prev) => {
+                  const byKey = new Map<string, Enrollment>();
+                  for (const e of prev.enrollments) {
+                    byKey.set(`${e.classId}:${e.studentId}`, e);
+                  }
+                  const key = `${p.classId}:${p.studentId}`;
+                  const existing = byKey.get(key);
+                  byKey.set(key, {
+                    ...(existing || {
+                      id: p.enrollmentId,
+                      orgId: p.orgId,
+                      classId: p.classId,
+                      studentId: p.studentId,
+                      studentName: p.studentName,
+                      admissionNo: p.admissionNo || '',
+                      requestedAt: p.createdAt,
+                    }),
+                    status: 'approved',
+                    entitlementStatus: p.isPartial ? 'partial' : 'paid',
+                    entitlementExpiresAt: p.expiresAt || undefined,
+                    accessCode: p.accessCode,
+                  });
+                  return {
+                    ...prev,
+                    payments: [livePay, ...prev.payments],
+                    enrollments: Array.from(byKey.values()),
+                    lastUpdatedAt: p.createdAt,
+                  };
+                });
+                broadcastLocalSync(`eduquench-workspace:${p.orgId}`, 'payments');
+                broadcastLocalSync(`eduquench-workspace:${p.orgId}`, 'enrollments');
+                broadcastLocalSync(`eduquench-workspace:${p.orgId}`, 'notifications');
+                void refreshWorkspaceData('*');
+                return {
+                  ok: true,
+                  message:
+                    out.message ||
+                    `Confirmed (${p.receipt}). ${p.classTitle} is unlocked on both Student and Parent dashboards!`,
+                  code: p.accessCode,
+                };
+              }
+              if (out.code === 'service_role_missing') {
+                return {
+                  ok: false,
+                  message:
+                    'Course payment requires SUPABASE_SERVICE_ROLE_KEY on your server / Vercel environment so payments link to both Student and Parent dashboards.',
+                };
+              }
+              return {
+                ok: false,
+                message: out.message || `Payment failed (HTTP ${resp.status}).`,
+              };
+            }
+            return {
+              ok: false,
+              message:
+                'Course payment API route (/api/payments/pay-course) is unavailable on this host. Deploy the serverless API routes with SUPABASE_SERVICE_ROLE_KEY so payments sync to both accounts.',
+            };
+          }
+          return { ok: false, message: 'Session expired. Please sign in again before paying.' };
+        } catch (err) {
+          return {
+            ok: false,
+            message:
+              err instanceof Error
+                ? `Unable to reach payment server: ${err.message}`
+                : 'Unable to reach payment server. Check your connection and try again.',
+          };
+        }
+      }
+
       // Simulate Daraja STK Push callback confirmation delay
       await new Promise((resolve) => setTimeout(resolve, 1400));
 
@@ -4815,6 +5151,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               ...prev.enrollments,
               {
                 id: `enr-${Date.now()}`,
+                orgId: org.id,
                 classId: cls.id,
                 studentId,
                 studentName: beneficiary,
@@ -4827,6 +5164,31 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 joinTokenHash: tokenHash,
               },
             ];
+
+        const linkedParents = prev.profiles.filter(
+          (p) =>
+            p.roles.some((r) => r.role === 'parent') &&
+            ((p.linkedChildIds || []).includes(studentId) ||
+              currentUser?.createdByParentId === p.id)
+        );
+        const nowIso = new Date().toISOString();
+        const parentNotifs: NotificationItem[] = linkedParents.map((parent) => ({
+          id: `ntf-parent-${Date.now()}-${parent.id}`,
+          orgId: org.id,
+          userId: parent.id,
+          title: 'Lesson paid',
+          body: `${beneficiary} paid M-Pesa receipt ${receipt} for ${cls.title}. Lesson is now unlocked.`,
+          channel: 'in_app',
+          category: 'payments',
+          eventType: 'payment_confirmed',
+          actionLabel: 'View receipts',
+          actionTarget: 'dashboard',
+          classId: cls.id,
+          paymentId: newPayment.id,
+          critical: true,
+          read: false,
+          createdAt: nowIso,
+        }));
 
         return {
           ...prev,
@@ -4849,8 +5211,9 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               idempotencyKey: buildNotificationIdempotencyKey(['payment_confirmed', receipt]),
               critical: true,
               read: false,
-              createdAt: new Date().toISOString(),
+              createdAt: nowIso,
             },
+            ...parentNotifs,
             ...prev.notifications,
           ],
           auditLog: appendAudit(prev, {
@@ -4862,9 +5225,11 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             newValue: `KES ${input.amountKES.toLocaleString('en-KE')} · ${paidForOther ? 'beneficiary declared' : input.planType}`,
             reason: `STK Push matched Paybill ${org.shortCode}; access credential issued`,
           }),
-          lastUpdatedAt: new Date().toISOString(),
+          lastUpdatedAt: nowIso,
         };
       });
+      broadcastLocalSync(`eduquench-workspace:${org.id}`, 'payments');
+      broadcastLocalSync(`eduquench-workspace:${org.id}`, 'enrollments');
 
       return {
         ok: true,
@@ -4872,7 +5237,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         code: accessCode,
       };
     },
-    [currentUser, state.classes, state.enrollments, state.organizations]
+    [currentUser, isLiveAuth, refreshWorkspaceData, state.classes, state.enrollments, state.organizations]
   );
 
   const lookupPastedSms = useCallback(

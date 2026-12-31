@@ -14,6 +14,7 @@ import type {
   ClassCourse,
   ClassSession,
   Enrollment,
+  PaymentRecord,
   RandomChallenge,
   UserRole,
 } from '../../types/eduquench';
@@ -102,6 +103,139 @@ export function computeStudentPaymentStatus(enrollment?: Enrollment): PaymentBad
 export function hasActiveClassAccess(enrollment?: Enrollment): boolean {
   const status = computeStudentPaymentStatus(enrollment);
   return status === 'paid' || status === 'partial' || status === 'exempt';
+}
+
+/**
+ * Returns true when a payment record represents a confirmed, non-expired fee payment.
+ */
+export function isConfirmedActivePayment(payment?: PaymentRecord): boolean {
+  if (!payment || payment.status !== 'confirmed') return false;
+  if (payment.expiresAt && new Date(payment.expiresAt).getTime() < Date.now()) {
+    return false;
+  }
+  return true;
+}
+
+const ENROLLMENT_UNLOCK_RANK: Record<Enrollment['entitlementStatus'], number> = {
+  paid: 4,
+  exempt: 3,
+  partial: 2,
+  late_pending: 1,
+  unpaid: 0,
+};
+
+/**
+ * Resolves the authoritative lesson access state for a student + class pair
+ * across BOTH `enrollments` and confirmed `payments`, so paying from either
+ * the Parent or Student account immediately displays "Lesson paid" on the
+ * Parent dashboard and unlocks the lesson on the Student dashboard.
+ */
+export function resolveStudentLessonAccess(params: {
+  studentId: string;
+  classId: string;
+  enrollments: Enrollment[];
+  payments: PaymentRecord[];
+}): {
+  enrollment?: Enrollment;
+  effectiveEnrollment?: Enrollment;
+  payment?: PaymentRecord;
+  badgeStatus: PaymentBadgeState;
+  isPaid: boolean;
+  isUnlocked: boolean;
+  receipt?: string;
+  accessCode?: string;
+  paidByLabel?: string;
+} {
+  const { studentId, classId, enrollments, payments } = params;
+
+  const matchingEnrollments = enrollments
+    .filter((e) => e.studentId === studentId && e.classId === classId)
+    .sort((a, b) => {
+      const rankDiff =
+        (ENROLLMENT_UNLOCK_RANK[b.entitlementStatus] ?? 0) -
+        (ENROLLMENT_UNLOCK_RANK[a.entitlementStatus] ?? 0);
+      if (rankDiff !== 0) return rankDiff;
+      const statusA = a.status === 'approved' ? 1 : 0;
+      const statusB = b.status === 'approved' ? 1 : 0;
+      return statusB - statusA;
+    });
+  const enrollment = matchingEnrollments[0];
+
+  const matchingPayments = payments
+    .filter((p) => p.studentId === studentId && p.classId === classId && p.status === 'confirmed')
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  const latestPayment = matchingPayments[0];
+  const activePayment = matchingPayments.find((p) => isConfirmedActivePayment(p));
+
+  const enrStatus = computeStudentPaymentStatus(enrollment);
+  const enrUnlocked = enrStatus === 'paid' || enrStatus === 'partial' || enrStatus === 'exempt';
+
+  if (enrUnlocked) {
+    return {
+      enrollment,
+      effectiveEnrollment: enrollment,
+      payment: activePayment || latestPayment,
+      badgeStatus: enrStatus,
+      isPaid: true,
+      isUnlocked: true,
+      receipt: (activePayment || latestPayment)?.mpesaReceipt,
+      accessCode: enrollment?.accessCode || (activePayment || latestPayment)?.accessCode,
+      paidByLabel: (activePayment || latestPayment)
+        ? (activePayment || latestPayment)!.paidForOther
+          ? 'Paid by parent'
+          : 'Paid by student'
+        : undefined,
+    };
+  }
+
+  if (activePayment) {
+    const isPartial =
+      (activePayment.planType === 'installment' || activePayment.planType === 'monthly') &&
+      Boolean(activePayment.expiresAt);
+    const syntheticEnrollment: Enrollment = enrollment
+      ? {
+          ...enrollment,
+          status: 'approved',
+          entitlementStatus: isPartial ? 'partial' : 'paid',
+          entitlementExpiresAt: activePayment.expiresAt,
+          accessCode: enrollment.accessCode || activePayment.accessCode,
+        }
+      : {
+          id: `enr-linked-${activePayment.id}`,
+          orgId: activePayment.orgId,
+          classId,
+          studentId,
+          studentName: activePayment.studentName || 'Student',
+          admissionNo: '',
+          status: 'approved',
+          requestedAt: activePayment.createdAt,
+          entitlementStatus: isPartial ? 'partial' : 'paid',
+          entitlementExpiresAt: activePayment.expiresAt,
+          accessCode: activePayment.accessCode,
+        };
+    return {
+      enrollment,
+      effectiveEnrollment: syntheticEnrollment,
+      payment: activePayment,
+      badgeStatus: isPartial ? 'partial' : 'paid',
+      isPaid: true,
+      isUnlocked: true,
+      receipt: activePayment.mpesaReceipt,
+      accessCode: syntheticEnrollment.accessCode,
+      paidByLabel: activePayment.paidForOther ? 'Paid by parent' : 'Paid by student',
+    };
+  }
+
+  return {
+    enrollment,
+    effectiveEnrollment: enrollment,
+    payment: latestPayment,
+    badgeStatus: enrStatus,
+    isPaid: false,
+    isUnlocked: false,
+    receipt: latestPayment?.mpesaReceipt,
+    accessCode: enrollment?.accessCode,
+  };
 }
 
 /**

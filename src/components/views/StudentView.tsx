@@ -9,6 +9,7 @@ import {
   QrCode,
   Radio,
   Receipt,
+  RefreshCw,
   Smartphone,
   Wallet,
   WifiOff,
@@ -36,10 +37,9 @@ import {
 } from '../../lib/reports/attendanceCsv';
 import { isStrictDeviceBindingRole } from '../../lib/device/devicePolicy';
 import {
-  computeStudentPaymentStatus,
-  hasActiveClassAccess,
   isSessionTodayEat,
   isUpcomingOrLiveSession,
+  resolveStudentLessonAccess,
   subscribeToDashboardRealtime,
 } from '../../lib/dashboard/dashboardService';
 import {
@@ -88,18 +88,41 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
     isStrictStudentPolicy &&
     (deviceStatus.status === 'pending_approval' || deviceStatus.status === 'rejected');
 
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshWorkspaceData('*');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   const studentId = currentUser?.id || '';
   const mySchoolId =
     session?.activeOrgId ||
     currentUser?.roles.find((r) => r.role === 'student')?.orgId ||
     state.organizations[0]?.id;
   const myEnrollments = state.enrollments.filter((e) => e.studentId === studentId);
-  const myEnrolledClassIdSet = new Set(myEnrollments.map((e) => e.classId));
+  const myPayments = state.payments.filter((p) => p.studentId === studentId);
+  const myEnrolledClassIdSet = new Set([
+    ...myEnrollments.map((e) => e.classId),
+    ...myPayments.filter((p) => p.status === 'confirmed').map((p) => p.classId),
+  ]);
   const myClassLevel = currentUser?.classLevel || '';
   const myBaseGrade = getBaseClassLevel(myClassLevel);
 
+  const getAccess = (classId: string) =>
+    resolveStudentLessonAccess({
+      studentId,
+      classId,
+      enrollments: state.enrollments,
+      payments: state.payments,
+    });
+
   // Include ALL active lessons for the student's entire class/grade regardless of stream
-  // (plus any class explicitly enrolled/paid by their parent), strictly within their own school.
+  // (plus any class explicitly enrolled/paid by their parent or themselves), strictly within their own school.
   const myEnrolledClasses = state.classes.filter((c) => {
     if (c.archivedAt) return false;
     if (myEnrolledClassIdSet.has(c.id)) return true;
@@ -109,7 +132,6 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
   });
   const myClassIds = new Set(myEnrolledClasses.map((c) => c.id));
   const myAttendance = state.attendance.filter((r) => r.studentId === studentId);
-  const myPayments = state.payments.filter((p) => p.studentId === studentId);
   const myUnreadAlerts = state.notifications.filter((n) => n.userId === studentId && !n.read);
   const myClassMessages = state.messages.filter((m) => myClassIds.has(m.classId));
   const mySchool =
@@ -123,34 +145,29 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
     .filter((s) => myClassIds.has(s.classId) && isUpcomingOrLiveSession(s))
     .sort((a, b) => {
       if (a.windowOpen !== b.windowOpen) return a.windowOpen ? -1 : 1;
-      const aPaid = hasActiveClassAccess(myEnrollments.find((e) => e.classId === a.classId));
-      const bPaid = hasActiveClassAccess(myEnrollments.find((e) => e.classId === b.classId));
+      const aPaid = getAccess(a.classId).isUnlocked;
+      const bPaid = getAccess(b.classId).isUnlocked;
       if (aPaid !== bPaid) return aPaid ? -1 : 1;
       return new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime();
     });
   const liveSession =
     upcomingSessions.find(
-      (s) =>
-        s.windowOpen &&
-        hasActiveClassAccess(myEnrollments.find((e) => e.classId === s.classId))
+      (s) => s.windowOpen && getAccess(s.classId).isUnlocked
     ) ??
     upcomingSessions.find((s) => s.windowOpen) ??
-    upcomingSessions.find((s) =>
-      hasActiveClassAccess(myEnrollments.find((e) => e.classId === s.classId))
-    ) ??
+    upcomingSessions.find((s) => getAccess(s.classId).isUnlocked) ??
     upcomingSessions[0] ??
     null;
   const liveClass = liveSession
     ? myEnrolledClasses.find((c) => c.id === liveSession.classId)
     : undefined;
-  const liveEnrollment = liveClass
-    ? myEnrollments.find((e) => e.classId === liveClass.id)
-    : undefined;
-  const primaryAccessEnrollment =
-    myEnrollments.find((e) => hasActiveClassAccess(e) && e.accessCode) ?? null;
-  const primaryAccessClass = primaryAccessEnrollment
-    ? myEnrolledClasses.find((c) => c.id === primaryAccessEnrollment.classId)
-    : undefined;
+  const liveAccess = liveClass ? getAccess(liveClass.id) : null;
+  const primaryAccessClass =
+    myEnrolledClasses.find((c) => {
+      const acc = getAccess(c.id);
+      return acc.isUnlocked && Boolean(acc.accessCode);
+    }) ?? null;
+  const primaryAccessInfo = primaryAccessClass ? getAccess(primaryAccessClass.id) : null;
 
   const [challengeTick, setChallengeTick] = useState(0);
   useEffect(() => {
@@ -285,10 +302,10 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
   const handleSubmitCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!liveSession) return;
-    if (!hasActiveClassAccess(liveEnrollment)) {
+    if (!liveSession || !getAccess(liveSession.classId).isUnlocked) {
       setCodeFeedback({
         ok: false,
-        msg: 'This lesson is locked until your parent completes M-Pesa payment.',
+        msg: 'This lesson is locked until payment is confirmed.',
       });
       playSoftChime(false);
       return;
@@ -372,16 +389,27 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
             Good afternoon, {currentUser?.fullName.split(' ')[0] || 'Student'}
           </h1>
         </div>
-        {isStrictStudentPolicy && (
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
           <button
             type="button"
-            onClick={() => setShowDeviceModal(true)}
-            className="inline-flex h-10 shrink-0 items-center gap-2 self-start whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper)] px-4 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-accent-border)] sm:self-auto"
+            disabled={refreshing}
+            onClick={() => void handleRefresh()}
+            className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3.5 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-accent-border)] disabled:opacity-60"
           >
-            <Smartphone className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
-            <span>Request device change</span>
+            <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} strokeWidth={1.75} />
+            <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
           </button>
-        )}
+          {isStrictStudentPolicy && (
+            <button
+              type="button"
+              onClick={() => setShowDeviceModal(true)}
+              className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper)] px-4 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-accent-border)]"
+            >
+              <Smartphone className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
+              <span>Request device change</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {!isOnline && (
@@ -428,19 +456,21 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
               <QrCode className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.7} />
             </div>
             <p className="font-mono-code mt-1 text-[24px] font-semibold tracking-[0.08em] text-[var(--tone-ink)]">
-              {primaryAccessEnrollment?.accessCode || '—'}
+              {primaryAccessInfo?.accessCode || '—'}
             </p>
             <p className="mt-0.5 truncate text-[12px] text-[var(--tone-ink-muted)]">
               {primaryAccessClass?.title || 'Unlocks once payment is confirmed'}
             </p>
           </div>
-          {primaryAccessEnrollment?.accessCode && primaryAccessClass && (
+          {primaryAccessInfo?.accessCode && primaryAccessClass && (
             <button
               type="button"
               onClick={() =>
                 setQrModal({
-                  code: primaryAccessEnrollment.accessCode!,
-                  link: `https://eduquench.app/join/${primaryAccessEnrollment.joinTokenHash || primaryAccessEnrollment.accessCode}`,
+                  code: primaryAccessInfo.accessCode!,
+                  link:
+                    primaryAccessInfo.payment?.accessLink ||
+                    `https://eduquench.app/join/${primaryAccessInfo.enrollment?.joinTokenHash || primaryAccessInfo.accessCode}`,
                   classTitle: primaryAccessClass.title,
                 })
               }
@@ -469,18 +499,19 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
           <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
             <div className="max-w-xl">
               {(() => {
-                const payStatus = computeStudentPaymentStatus(liveEnrollment);
-                const canJoinLive = hasActiveClassAccess(liveEnrollment) && !isDeviceBlocked;
+                const liveBadge = liveAccess?.badgeStatus ?? 'pending';
+                const liveUnlocked = Boolean(liveAccess?.isUnlocked);
+                const canJoinLive = liveUnlocked && !isDeviceBlocked;
                 const lockReason = isDeviceBlocked
                   ? 'New device awaiting teacher approval'
-                  : payStatus === 'approval_pending'
+                  : liveBadge === 'approval_pending'
                     ? 'Waiting for teacher enrollment approval'
-                    : payStatus === 'rejected'
+                    : liveBadge === 'rejected'
                       ? 'Enrollment request was declined'
-                      : payStatus === 'expired'
+                      : liveBadge === 'expired'
                         ? 'Payment expired — locked until renewed with M-Pesa'
-                        : !hasActiveClassAccess(liveEnrollment)
-                          ? 'Locked until your parent completes M-Pesa payment'
+                        : !liveUnlocked
+                          ? 'Locked until paid by you or your parent via M-Pesa'
                           : null;
 
                 return (
@@ -494,7 +525,13 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                             : 'Upcoming session'}{' '}
                         · {liveClass.subject}
                       </span>
-                      <PaymentStatusBadge status={payStatus} />
+                      <PaymentStatusBadge status={liveBadge} />
+                      {liveUnlocked && liveAccess?.paidByLabel && (
+                        <span className="text-[12px] font-medium text-[var(--tone-success)]">
+                          {liveAccess.paidByLabel}
+                          {liveAccess.receipt ? ` · ${liveAccess.receipt}` : ''}
+                        </span>
+                      )}
                     </div>
                     <h2 className="mt-1.5 text-[22px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
                       {liveClass.title}
@@ -532,16 +569,16 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                         )}
                         <span>{canJoinLive ? 'Join Class' : 'Join locked'}</span>
                       </button>
-                      {!hasActiveClassAccess(liveEnrollment) &&
-                        liveEnrollment?.status !== 'pending' &&
-                        liveEnrollment?.status !== 'rejected' && (
+                      {!liveUnlocked &&
+                        liveBadge !== 'approval_pending' &&
+                        liveBadge !== 'rejected' && (
                           <button
                             type="button"
                             onClick={() => openPayment(liveClass)}
                             className="inline-flex min-h-[50px] items-center justify-center gap-2 rounded-full border border-[var(--tone-accent)] px-5 text-[14px] font-medium text-[var(--tone-accent)] hover:bg-[var(--tone-accent-soft)]"
                           >
                             <Wallet className="h-4 w-4" strokeWidth={1.8} />
-                            <span>{payStatus === 'expired' ? 'Renew with M-Pesa' : 'Pay with M-Pesa'}</span>
+                            <span>{liveBadge === 'expired' ? 'Renew with M-Pesa' : 'Pay with M-Pesa'}</span>
                           </button>
                         )}
                     </div>
@@ -569,24 +606,24 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                   type="text"
                   inputMode="numeric"
                   maxLength={6}
-                  disabled={!hasActiveClassAccess(liveEnrollment)}
+                  disabled={!liveAccess?.isUnlocked}
                   value={codeInput}
                   onChange={(e) => setCodeInput(e.target.value.replace(/\D/g, ''))}
-                  placeholder={hasActiveClassAccess(liveEnrollment) ? '000000' : 'Locked'}
+                  placeholder={liveAccess?.isUnlocked ? '000000' : 'Locked'}
                   className="font-mono-code tabular-nums h-11 flex-1 rounded-[12px] border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3.5 text-center text-base tracking-[0.25em] text-[var(--tone-ink)] focus:border-[var(--tone-accent)] disabled:cursor-not-allowed disabled:opacity-60 sm:text-[15px]"
                 />
                 <button
                   type="submit"
-                  disabled={submittingCode || !hasActiveClassAccess(liveEnrollment)}
+                  disabled={submittingCode || !liveAccess?.isUnlocked}
                   className="min-h-[44px] shrink-0 rounded-full bg-[var(--tone-pill-bg)] px-5 text-[13.5px] font-medium text-[var(--tone-pill-ink)] transition-transform active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {submittingCode ? 'Checking…' : 'Verify'}
                 </button>
               </div>
-              {!hasActiveClassAccess(liveEnrollment) && (
+              {!liveAccess?.isUnlocked && (
                 <p className="mt-2 flex items-center gap-1.5 text-[12px] font-medium text-[var(--tone-warning)]">
                   <Lock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
-                  <span>Locked until your parent pays for this lesson.</span>
+                  <span>Locked until paid by you or your parent.</span>
                 </p>
               )}
               {codeFeedback && (
@@ -626,9 +663,9 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
               .map((ses) => {
               const cls = state.classes.find((c) => c.id === ses.classId);
               if (!cls) return null;
-              const enr = myEnrollments.find((e) => e.classId === cls.id);
-              const payStatus = computeStudentPaymentStatus(enr);
-              const canJoin = hasActiveClassAccess(enr) && !isDeviceBlocked;
+              const access = getAccess(cls.id);
+              const payStatus = access.badgeStatus;
+              const canJoin = access.isUnlocked && !isDeviceBlocked;
               return (
                 <div
                   key={ses.id}
@@ -667,9 +704,9 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                       )}
                       <span>{canJoin ? 'Join class' : 'Locked'}</span>
                     </button>
-                    {!hasActiveClassAccess(enr) &&
-                      enr?.status !== 'pending' &&
-                      enr?.status !== 'rejected' && (
+                    {!access.isUnlocked &&
+                      payStatus !== 'approval_pending' &&
+                      payStatus !== 'rejected' && (
                         <button
                           type="button"
                           onClick={() => openPayment(cls)}
@@ -690,17 +727,15 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
       <section>
         {(() => {
           const sortedLessons = [...myEnrolledClasses].sort((a, b) => {
-            const aPaid = hasActiveClassAccess(myEnrollments.find((e) => e.classId === a.id));
-            const bPaid = hasActiveClassAccess(myEnrollments.find((e) => e.classId === b.id));
+            const aPaid = getAccess(a.id).isUnlocked;
+            const bPaid = getAccess(b.id).isUnlocked;
             const aLive = upcomingSessions.some((s) => s.classId === a.id && s.windowOpen);
             const bLive = upcomingSessions.some((s) => s.classId === b.id && s.windowOpen);
             if (aPaid !== bPaid) return aPaid ? -1 : 1;
             if (aPaid && aLive !== bLive) return aLive ? -1 : 1;
             return a.title.localeCompare(b.title);
           });
-          const unlockedCount = sortedLessons.filter((cls) =>
-            hasActiveClassAccess(myEnrollments.find((enr) => enr.classId === cls.id))
-          ).length;
+          const unlockedCount = sortedLessons.filter((cls) => getAccess(cls.id).isUnlocked).length;
           const lockedCount = sortedLessons.length - unlockedCount;
 
           return (
@@ -734,9 +769,10 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
               ) : (
                 <div className="grid gap-4 md:grid-cols-2">
                   {sortedLessons.map((cls) => {
-                    const enrollment = myEnrollments.find((e) => e.classId === cls.id);
-                    const payStatus = computeStudentPaymentStatus(enrollment);
-                    const isPaid = hasActiveClassAccess(enrollment);
+                    const access = getAccess(cls.id);
+                    const enrollment = access.effectiveEnrollment;
+                    const payStatus = access.badgeStatus;
+                    const isPaid = access.isUnlocked;
                     const isPending = payStatus === 'approval_pending';
                     const isRejected = payStatus === 'rejected';
                     const isExpired = payStatus === 'expired';
@@ -815,11 +851,15 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                                   : isExpired
                                     ? 'Payment expired · Locked'
                                     : payStatus === 'exempt'
-                                      ? 'Scholarship · Ready to join'
+                                      ? 'Scholarship · Unlocked'
                                       : payStatus === 'partial'
-                                        ? 'Paid · Ready to join'
+                                        ? access.paidByLabel
+                                          ? `Lesson paid (${access.paidByLabel}) · Unlocked`
+                                          : 'Lesson paid · Unlocked'
                                         : payStatus === 'paid'
-                                          ? 'Paid · Ready to join'
+                                          ? access.paidByLabel
+                                            ? `Lesson paid (${access.paidByLabel}) · Unlocked`
+                                            : 'Lesson paid · Unlocked'
                                           : 'Locked until paid'}
                             </span>
                           </span>
@@ -827,13 +867,15 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                           <div className="flex flex-wrap items-center gap-2">
                             {isPaid ? (
                               <>
-                                {enrollment?.accessCode && (
+                                {access.accessCode && (
                                   <button
                                     type="button"
                                     onClick={() =>
                                       setQrModal({
-                                        code: enrollment.accessCode!,
-                                        link: `https://eduquench.app/join/${enrollment.joinTokenHash || enrollment.accessCode}`,
+                                        code: access.accessCode!,
+                                        link:
+                                          access.payment?.accessLink ||
+                                          `https://eduquench.app/join/${enrollment?.joinTokenHash || access.accessCode}`,
                                         classTitle: cls.title,
                                       })
                                     }
@@ -861,7 +903,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
                                       handleJoinLessonDirect(
                                         cls,
                                         isPaid,
-                                        enrollment?.accessCode,
+                                        access.accessCode,
                                         nextSession
                                       )
                                     }
@@ -1135,14 +1177,23 @@ export const StudentView: React.FC<StudentViewProps> = ({ isLoading = false }) =
               {
                 id: 'lesson',
                 header: 'Lesson & receipt',
-                cell: (p) => (
-                  <div className="min-w-0">
-                    <p className="truncate font-medium text-[var(--tone-ink)]">{p.classTitle}</p>
-                    <p className="font-mono-code truncate text-[11.5px] text-[var(--tone-ink-subtle)]">
-                      {p.mpesaReceipt}
-                    </p>
-                  </div>
-                ),
+                cell: (p) => {
+                  const resolvedTitle =
+                    (p.classTitle && p.classTitle !== 'Class' ? p.classTitle : '') ||
+                    state.classes.find((c) => c.id === p.classId)?.title ||
+                    'Lesson';
+                  return (
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-[var(--tone-ink)]">{resolvedTitle}</p>
+                      <p className="font-mono-code truncate text-[11.5px] text-[var(--tone-ink-subtle)]">
+                        {p.mpesaReceipt}
+                      </p>
+                      <p className="truncate text-[11px] font-medium text-[var(--tone-success)]">
+                        Lesson paid · {p.paidForOther ? 'Paid by parent' : 'Paid by student'}
+                      </p>
+                    </div>
+                  );
+                },
               },
               {
                 id: 'access',

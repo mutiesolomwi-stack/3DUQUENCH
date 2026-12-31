@@ -10,6 +10,7 @@ import {
   Plus,
   Radio,
   Receipt,
+  RefreshCw,
   ShieldCheck,
   UserPlus,
   Users,
@@ -29,7 +30,10 @@ import {
   getEffectiveAttendanceStatus,
   isCountedAsPresent,
 } from '../../lib/attendance/effectiveStatus';
-import { isUpcomingOrLiveSession } from '../../lib/dashboard/dashboardService';
+import {
+  isUpcomingOrLiveSession,
+  resolveStudentLessonAccess,
+} from '../../lib/dashboard/dashboardService';
 import {
   doesClassMatchLevel,
   getBaseClassLevel,
@@ -51,9 +55,20 @@ export const ParentView: React.FC = () => {
     state,
     session,
     currentUser,
+    refreshWorkspaceData,
     enrollChildByParent,
     payCoursesForChild,
   } = useEduquench();
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshWorkspaceData('*');
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const activeOrgId = session?.activeOrgId || state.organizations[0]?.id || 'org-1';
   const activeOrg = state.organizations.find((o) => o.id === activeOrgId) || state.organizations[0];
@@ -86,16 +101,36 @@ export const ParentView: React.FC = () => {
       isCountedAsPresent(getEffectiveAttendanceStatus(r, state.overrides))
     ).length;
     const overallPct = allRecs.length ? Math.round((verified / allRecs.length) * 100) : 0;
-    const paidLessons = state.enrollments.filter(
-      (e) => childIds.has(e.studentId) && ['paid', 'partial', 'exempt'].includes(e.entitlementStatus)
-    ).length;
+    const paidKeys = new Set<string>();
+    for (const e of state.enrollments) {
+      if (childIds.has(e.studentId)) {
+        const access = resolveStudentLessonAccess({
+          studentId: e.studentId,
+          classId: e.classId,
+          enrollments: state.enrollments,
+          payments: state.payments,
+        });
+        if (access.isUnlocked) paidKeys.add(`${e.studentId}:${e.classId}`);
+      }
+    }
+    for (const p of state.payments) {
+      if (childIds.has(p.studentId)) {
+        const access = resolveStudentLessonAccess({
+          studentId: p.studentId,
+          classId: p.classId,
+          enrollments: state.enrollments,
+          payments: state.payments,
+        });
+        if (access.isUnlocked) paidKeys.add(`${p.studentId}:${p.classId}`);
+      }
+    }
     return {
       learnerCount: linkedChildren.length,
       overallPct,
-      paidLessons,
+      paidLessons: paidKeys.size,
       totalSessions: allRecs.length,
     };
-  }, [linkedChildren, state.attendance, state.enrollments, state.overrides]);
+  }, [linkedChildren, state.attendance, state.enrollments, state.overrides, state.payments]);
 
   // Modal state for Enroll Student + Course Selection + Payment
   const [modalOpen, setModalOpen] = useState(false);
@@ -176,10 +211,13 @@ export const ParentView: React.FC = () => {
       ? [preselectClassId]
       : list
           .filter((cls) => {
-            const enr = state.enrollments.find(
-              (e) => e.studentId === child.id && e.classId === cls.id
-            );
-            return !enr || !['paid', 'exempt'].includes(enr.entitlementStatus);
+            const access = resolveStudentLessonAccess({
+              studentId: child.id,
+              classId: cls.id,
+              enrollments: state.enrollments,
+              payments: state.payments,
+            });
+            return !access.isUnlocked;
           })
           .map((c) => c.id);
 
@@ -315,14 +353,25 @@ export const ParentView: React.FC = () => {
             Children, lessons &amp; M-Pesa fees
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={() => openEnrollModal()}
-          className="inline-flex h-10 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[var(--tone-accent)] px-4 text-[13.5px] font-medium text-[var(--tone-ink-on-accent)] transition-colors hover:bg-[var(--tone-accent-hover)]"
-        >
-          <UserPlus className="h-4 w-4" strokeWidth={1.85} />
-          <span>Enroll student</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => void handleRefresh()}
+            className="inline-flex h-10 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3.5 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-accent)] disabled:opacity-60"
+          >
+            <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} strokeWidth={1.8} />
+            <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openEnrollModal()}
+            className="inline-flex h-10 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[var(--tone-accent)] px-4 text-[13.5px] font-medium text-[var(--tone-ink-on-accent)] transition-colors hover:bg-[var(--tone-accent-hover)]"
+          >
+            <UserPlus className="h-4 w-4" strokeWidth={1.85} />
+            <span>Enroll student</span>
+          </button>
+        </div>
       </div>
 
       {/* Registered Learners Overview + Switcher */}
@@ -431,7 +480,11 @@ export const ParentView: React.FC = () => {
           const gradeClasses = childLevel
             ? childOrgClasses.filter((c) => doesClassMatchLevel(c, childLevel))
             : [];
-          const enrolledClassIds = new Set(childEnrollments.map((e) => e.classId));
+          const payments = state.payments.filter((p) => p.studentId === child.id);
+          const enrolledClassIds = new Set([
+            ...childEnrollments.map((e) => e.classId),
+            ...payments.filter((p) => p.status === 'confirmed').map((p) => p.classId),
+          ]);
           const childVisibleClasses = [
             ...gradeClasses,
             ...childOrgClasses.filter(
@@ -447,7 +500,6 @@ export const ParentView: React.FC = () => {
               const tb = new Date(b.joinedAt || state.sessions.find((s) => s.id === b.sessionId)?.startsAt || 0).getTime();
               return tb - ta;
             });
-          const payments = state.payments.filter((p) => p.studentId === child.id);
           const effectiveStatuses = records.map((r) =>
             getEffectiveAttendanceStatus(r, state.overrides)
           );
@@ -469,10 +521,14 @@ export const ParentView: React.FC = () => {
             ? childVisibleClasses.find((c) => c.id === liveOrNextSession.classId)
             : undefined;
 
-          const paidCount = childVisibleClasses.filter((cls) => {
-            const enr = childEnrollments.find((e) => e.classId === cls.id);
-            return enr && ['paid', 'partial', 'exempt'].includes(enr.entitlementStatus);
-          }).length;
+          const paidCount = childVisibleClasses.filter((cls) =>
+            resolveStudentLessonAccess({
+              studentId: child.id,
+              classId: cls.id,
+              enrollments: state.enrollments,
+              payments: state.payments,
+            }).isUnlocked
+          ).length;
           const unpaidCount = Math.max(0, childVisibleClasses.length - paidCount);
 
           return (
@@ -647,10 +703,13 @@ export const ParentView: React.FC = () => {
                       </div>
                     ) : (
                       childVisibleClasses.map((cls) => {
-                        const enr = childEnrollments.find((e) => e.classId === cls.id);
-                        const isPaid = Boolean(
-                          enr && ['paid', 'partial', 'exempt'].includes(enr.entitlementStatus)
-                        );
+                        const access = resolveStudentLessonAccess({
+                          studentId: child.id,
+                          classId: cls.id,
+                          enrollments: state.enrollments,
+                          payments: state.payments,
+                        });
+                        const isPaid = access.isUnlocked;
                         const classRecs = records.filter((r) => r.classId === cls.id);
                         const classVerified = classRecs.filter((r) =>
                           isCountedAsPresent(getEffectiveAttendanceStatus(r, state.overrides))
@@ -671,6 +730,16 @@ export const ParentView: React.FC = () => {
                                   {cls.scheduleSummary || 'Scheduled lesson'} ·{' '}
                                   <span className="tabular-nums">{formatKES(cls.feeFullKES)}</span>
                                 </p>
+                                {isPaid && (access.paidByLabel || access.receipt) && (
+                                  <p className="mt-0.5 text-[11.5px] font-medium text-[var(--tone-success)]">
+                                    {[
+                                      access.paidByLabel,
+                                      access.receipt ? `Receipt ${access.receipt}` : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </p>
+                                )}
                               </div>
                               <div className="flex items-center gap-3">
                                 <span
@@ -686,12 +755,12 @@ export const ParentView: React.FC = () => {
                                     <Lock className="h-4 w-4" strokeWidth={1.85} />
                                   )}
                                   <span>
-                                    {enr?.entitlementStatus === 'exempt'
+                                    {access.badgeStatus === 'exempt'
                                       ? 'Exempt · Unlocked'
-                                      : enr?.entitlementStatus === 'partial'
-                                        ? 'Partial · Unlocked'
-                                        : enr?.entitlementStatus === 'paid'
-                                          ? 'Paid · Unlocked'
+                                      : access.badgeStatus === 'partial'
+                                        ? 'Lesson paid (partial) · Unlocked'
+                                        : access.badgeStatus === 'paid'
+                                          ? 'Lesson paid · Unlocked'
                                           : 'Not paid · Locked'}
                                   </span>
                                 </span>
@@ -772,16 +841,25 @@ export const ParentView: React.FC = () => {
                       {
                         id: 'receipt',
                         header: 'Lesson & receipt',
-                        cell: (pay) => (
-                          <div className="min-w-0">
-                            <p className="truncate font-medium text-[var(--tone-ink)]">
-                              {pay.classTitle}
-                            </p>
-                            <p className="font-mono-code truncate text-[11.5px] text-[var(--tone-accent)]">
-                              {pay.mpesaReceipt}
-                            </p>
-                          </div>
-                        ),
+                        cell: (pay) => {
+                          const resolvedTitle =
+                            (pay.classTitle && pay.classTitle !== 'Class' ? pay.classTitle : '') ||
+                            state.classes.find((c) => c.id === pay.classId)?.title ||
+                            'Lesson';
+                          return (
+                            <div className="min-w-0">
+                              <p className="truncate font-medium text-[var(--tone-ink)]">
+                                {resolvedTitle}
+                              </p>
+                              <p className="font-mono-code truncate text-[11.5px] text-[var(--tone-accent)]">
+                                {pay.mpesaReceipt}
+                              </p>
+                              <p className="truncate text-[11px] font-medium text-[var(--tone-success)]">
+                                Lesson paid · {pay.paidForOther ? 'Paid by parent' : 'Paid by student'}
+                              </p>
+                            </div>
+                          );
+                        },
                       },
                       {
                         id: 'amount',
@@ -897,21 +975,27 @@ export const ParentView: React.FC = () => {
       {/* School Classes Catalog — Searchable Paginated DataTable */}
       {(() => {
         const resolveClassTarget = (cls: ClassCourse) => {
-          const primaryChild = linkedChildren[0] || null;
-          const childMatches = linkedChildren.filter((ch) =>
-            ch.classLevel ? doesClassMatchLevel(cls, ch.classLevel) : false
-          );
+          const focusedChild =
+            focusedChildId !== 'all'
+              ? linkedChildren.find((ch) => ch.id === focusedChildId) || null
+              : null;
+          const primaryChild = focusedChild || linkedChildren[0] || null;
+          const childMatches = focusedChild
+            ? [focusedChild]
+            : linkedChildren.filter((ch) =>
+                ch.classLevel ? doesClassMatchLevel(cls, ch.classLevel) : false
+              );
           const targetChild = childMatches[0] || primaryChild;
-          const targetEnrollment = targetChild
-            ? state.enrollments.find(
-                (e) => e.studentId === targetChild.id && e.classId === cls.id
-              )
-            : undefined;
-          const isPaidForTarget = Boolean(
-            targetEnrollment &&
-              ['paid', 'partial', 'exempt'].includes(targetEnrollment.entitlementStatus)
-          );
-          return { targetChild, isPaidForTarget };
+          const access = targetChild
+            ? resolveStudentLessonAccess({
+                studentId: targetChild.id,
+                classId: cls.id,
+                enrollments: state.enrollments,
+                payments: state.payments,
+              })
+            : null;
+          const isPaidForTarget = Boolean(access?.isUnlocked);
+          return { targetChild, isPaidForTarget, access };
         };
 
         const catalogColumns: DataTableColumn<ClassCourse>[] = [
@@ -975,7 +1059,7 @@ export const ParentView: React.FC = () => {
                 return (
                   <StatusText
                     tone="success"
-                    label={`Paid · ${targetChild.fullName.split(' ')[0]}`}
+                    label={`Lesson paid · ${targetChild.fullName.split(' ')[0]}`}
                     compact
                   />
                 );
@@ -1255,11 +1339,13 @@ export const ParentView: React.FC = () => {
                       ) : (
                         availableCoursesForWizard.map((cls) => {
                           const checked = selectedClassIds.includes(cls.id);
-                          const existingEnr = state.enrollments.find(
-                            (e) => e.studentId === activeChild.id && e.classId === cls.id
-                          );
-                          const alreadyPaid =
-                            existingEnr && ['paid', 'exempt'].includes(existingEnr.entitlementStatus);
+                          const access = resolveStudentLessonAccess({
+                            studentId: activeChild.id,
+                            classId: cls.id,
+                            enrollments: state.enrollments,
+                            payments: state.payments,
+                          });
+                          const alreadyPaid = access.isUnlocked;
                           return (
                             <label
                               key={cls.id}
@@ -1269,7 +1355,7 @@ export const ParentView: React.FC = () => {
                                 <input
                                   type="checkbox"
                                   checked={checked}
-                                  disabled={Boolean(alreadyPaid)}
+                                  disabled={alreadyPaid}
                                   onChange={() => toggleCourseSelection(cls.id)}
                                   className="mt-1 h-4 w-4 accent-[var(--tone-accent)]"
                                 />
@@ -1277,7 +1363,9 @@ export const ParentView: React.FC = () => {
                                   <p className="font-medium text-[var(--tone-ink)]">{cls.title}</p>
                                   <p className="text-[12px] text-[var(--tone-ink-subtle)]">
                                     {cls.scheduleSummary}
-                                    {alreadyPaid ? ' · Already paid' : ''}
+                                    {alreadyPaid
+                                      ? ` · Lesson paid · Already unlocked${access.paidByLabel ? ` (${access.paidByLabel})` : ''}`
+                                      : ''}
                                   </p>
                                 </div>
                               </div>
@@ -1583,20 +1671,25 @@ export const ParentView: React.FC = () => {
           (() => {
             const cls = schoolClasses.find((c) => c.id === drawerClassId);
             if (!cls) return undefined;
-            const primaryChild = linkedChildren[0] || null;
-            const childMatches = linkedChildren.filter((ch) =>
-              ch.classLevel ? doesClassMatchLevel(cls, ch.classLevel) : false
-            );
+            const focusedChild =
+              focusedChildId !== 'all'
+                ? linkedChildren.find((ch) => ch.id === focusedChildId) || null
+                : null;
+            const primaryChild = focusedChild || linkedChildren[0] || null;
+            const childMatches = focusedChild
+              ? [focusedChild]
+              : linkedChildren.filter((ch) =>
+                  ch.classLevel ? doesClassMatchLevel(cls, ch.classLevel) : false
+                );
             const targetChild = childMatches[0] || primaryChild;
-            const targetEnrollment = targetChild
-              ? state.enrollments.find(
-                  (e) => e.studentId === targetChild.id && e.classId === cls.id
-                )
-              : undefined;
-            const isPaid = Boolean(
-              targetEnrollment &&
-                ['paid', 'partial', 'exempt'].includes(targetEnrollment.entitlementStatus)
-            );
+            const isPaid = targetChild
+              ? resolveStudentLessonAccess({
+                  studentId: targetChild.id,
+                  classId: cls.id,
+                  enrollments: state.enrollments,
+                  payments: state.payments,
+                }).isUnlocked
+              : false;
             if (linkedChildren.length === 0) {
               return (
                 <button
@@ -1643,8 +1736,61 @@ export const ParentView: React.FC = () => {
           const cls = schoolClasses.find((c) => c.id === drawerClassId);
           if (!cls) return null;
           const teacher = state.profiles.find((p) => p.id === cls.teacherId);
+          const focusedChild =
+            focusedChildId !== 'all'
+              ? linkedChildren.find((ch) => ch.id === focusedChildId) || null
+              : null;
+          const targetChild =
+            focusedChild ||
+            linkedChildren.find((ch) =>
+              ch.classLevel ? doesClassMatchLevel(cls, ch.classLevel) : false
+            ) ||
+            linkedChildren[0] ||
+            null;
+          const drawerAccess = targetChild
+            ? resolveStudentLessonAccess({
+                studentId: targetChild.id,
+                classId: cls.id,
+                enrollments: state.enrollments,
+                payments: state.payments,
+              })
+            : null;
           return (
             <>
+              {targetChild && drawerAccess && (
+                <DrawerSection title={`Access for ${targetChild.fullName}`}>
+                  <DrawerField
+                    label="Payment status"
+                    value={
+                      drawerAccess.badgeStatus === 'exempt'
+                        ? 'Exempt · Unlocked'
+                        : drawerAccess.isUnlocked
+                          ? drawerAccess.paidByLabel
+                            ? `Lesson paid · Unlocked (${drawerAccess.paidByLabel})`
+                            : 'Lesson paid · Unlocked'
+                          : 'Not paid · Locked'
+                    }
+                    highlight={drawerAccess.isUnlocked ? 'success' : 'warning'}
+                  />
+                  {drawerAccess.receipt && (
+                    <DrawerField
+                      label="M-Pesa receipt"
+                      value={drawerAccess.receipt}
+                      mono
+                      copyValue={drawerAccess.receipt}
+                    />
+                  )}
+                  {drawerAccess.accessCode && drawerAccess.isUnlocked && (
+                    <DrawerField
+                      label="Access code"
+                      value={drawerAccess.accessCode}
+                      mono
+                      copyValue={drawerAccess.accessCode}
+                      highlight="accent"
+                    />
+                  )}
+                </DrawerSection>
+              )}
               <DrawerSection title="Class details">
                 <DrawerField label="Subject" value={cls.subject} />
                 <DrawerField

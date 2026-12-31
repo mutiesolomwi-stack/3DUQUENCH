@@ -457,25 +457,45 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
     );
   }
 
-  if (want('enrollments')) {
+  if (want('enrollments') || want('entitlements') || want('payments')) {
     tasks.push(
       (async () => {
-        let query = supabase
-          .from('enrollments')
-          .select(
-            'id, org_id, class_id, student_id, student_name, admission_no, status, requested_at, reviewed_by, reviewed_at, rejection_reason, entitlement_status, entitlement_expires_at, access_code, exemption_reason'
-          )
-          .eq('org_id', orgId)
-          .limit(250);
-        if (!isStaff && role === 'student') {
-          query = query.eq('student_id', userId);
+        const buildEnrQuery = (cols: string) => {
+          let q = supabase!.from('enrollments').select(cols).limit(250);
+          if (role === 'student') {
+            q = q.eq('student_id', userId);
+          } else if (role !== 'parent') {
+            q = q.eq('org_id', orgId);
+          }
+          return q;
+        };
+        let enrRes = await buildEnrQuery(
+          'id, org_id, class_id, student_id, student_name, admission_no, status, requested_at, reviewed_by, reviewed_at, rejection_reason, entitlement_status, entitlement_expires_at, access_code, exemption_reason'
+        );
+        if (enrRes.error && (enrRes.error.code === '42703' || /column/i.test(enrRes.error.message || ''))) {
+          enrRes = await buildEnrQuery(
+            'id, org_id, class_id, student_id, status, requested_at, entitlement_status, entitlement_expires_at, exemption_reason'
+          );
         }
-        const { data, error } = await query;
-        if (error) {
-          errors.push(`enrollments: ${error.message}`);
+
+        let entQuery = supabase!
+          .from('entitlements')
+          .select('id, org_id, class_id, student_id, status, expires_at, granted_at')
+          .limit(250);
+        if (role === 'student') {
+          entQuery = entQuery.eq('student_id', userId);
+        } else if (role !== 'parent') {
+          entQuery = entQuery.eq('org_id', orgId);
+        }
+        const entRes = await entQuery;
+
+        if (enrRes.error) {
+          errors.push(`enrollments: ${enrRes.error.message}`);
           return;
         }
-        snapshot.enrollments = ((data as Array<Record<string, unknown>>) || []).map((row) => ({
+        const mapped: Enrollment[] = (
+          (enrRes.data as unknown as Array<Record<string, unknown>>) || []
+        ).map((row) => ({
           id: String(row.id),
           orgId: row.org_id ? String(row.org_id) : orgId,
           classId: String(row.class_id || ''),
@@ -494,6 +514,49 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
           accessCode: row.access_code ? String(row.access_code) : undefined,
           exemptionReason: row.exemption_reason ? String(row.exemption_reason) : undefined,
         }));
+
+        if (!entRes.error && Array.isArray(entRes.data)) {
+          const byKey = new Map<string, Enrollment>();
+          for (const e of mapped) byKey.set(`${e.classId}:${e.studentId}`, e);
+          for (const ent of entRes.data as Array<Record<string, unknown>>) {
+            const cid = String(ent.class_id || '');
+            const sid = String(ent.student_id || '');
+            const st = String(ent.status || '');
+            if (!cid || !sid || !['active', 'partial', 'exempt'].includes(st)) continue;
+            const mappedStatus: Enrollment['entitlementStatus'] =
+              st === 'exempt' ? 'exempt' : st === 'partial' ? 'partial' : 'paid';
+            const key = `${cid}:${sid}`;
+            const existing = byKey.get(key);
+            if (existing) {
+              if (!['paid', 'exempt'].includes(existing.entitlementStatus)) {
+                byKey.set(key, {
+                  ...existing,
+                  status: 'approved',
+                  entitlementStatus: mappedStatus,
+                  entitlementExpiresAt: ent.expires_at
+                    ? String(ent.expires_at)
+                    : existing.entitlementExpiresAt,
+                });
+              }
+            } else {
+              byKey.set(key, {
+                id: `ent-${String(ent.id)}`,
+                orgId: ent.org_id ? String(ent.org_id) : orgId,
+                classId: cid,
+                studentId: sid,
+                studentName: 'Student',
+                admissionNo: '',
+                status: 'approved',
+                requestedAt: String(ent.granted_at || new Date().toISOString()),
+                entitlementStatus: mappedStatus,
+                entitlementExpiresAt: ent.expires_at ? String(ent.expires_at) : undefined,
+              });
+            }
+          }
+          snapshot.enrollments = Array.from(byKey.values());
+        } else {
+          snapshot.enrollments = mapped;
+        }
       })()
     );
   }
@@ -622,30 +685,39 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
     );
   }
 
-  if (want('payments')) {
+  if (want('payments') || want('enrollments') || want('entitlements')) {
     tasks.push(
       (async () => {
-        let query = supabase
-          .from('payments')
-          .select(
-            'id, org_id, class_id, class_title, payer_name, payer_phone, student_id, student_name, paid_for_other, plan_type, amount_kes, commission_kes, school_share_kes, mpesa_receipt, status, access_code, access_link, created_at, expires_at, refund_reason'
-          )
-          .eq('org_id', orgId)
-          .order('created_at', { ascending: false })
-          .limit(150);
-        if (!isStaff && role === 'student') {
-          query = query.eq('student_id', userId);
+        const buildPayQuery = (cols: string) => {
+          let q = supabase!
+            .from('payments')
+            .select(cols)
+            .order('created_at', { ascending: false })
+            .limit(150);
+          if (role === 'student') {
+            q = q.eq('student_id', userId);
+          } else if (role !== 'parent') {
+            q = q.eq('org_id', orgId);
+          }
+          return q;
+        };
+        let payRes = await buildPayQuery(
+          'id, org_id, class_id, class_title, payer_name, payer_phone, student_id, student_name, paid_for_other, plan_type, amount_kes, commission_kes, school_share_kes, mpesa_receipt, status, access_code, access_link, created_at, expires_at, refund_reason'
+        );
+        if (payRes.error && (payRes.error.code === '42703' || /column/i.test(payRes.error.message || ''))) {
+          payRes = await buildPayQuery(
+            'id, org_id, class_id, payer_phone, student_id, paid_for_other, plan_type, amount_kes, commission_kes, school_share_kes, mpesa_receipt, status, access_code, created_at, expires_at, refund_reason'
+          );
         }
-        const { data, error } = await query;
-        if (error) {
-          errors.push(`payments: ${error.message}`);
+        if (payRes.error) {
+          errors.push(`payments: ${payRes.error.message}`);
           return;
         }
-        snapshot.payments = ((data as Array<Record<string, unknown>>) || []).map((row) => ({
+        snapshot.payments = ((payRes.data as unknown as Array<Record<string, unknown>>) || []).map((row) => ({
           id: String(row.id),
           orgId: String(row.org_id || orgId),
           classId: String(row.class_id || ''),
-          classTitle: String(row.class_title || 'Class'),
+          classTitle: row.class_title ? String(row.class_title) : '',
           payerName: String(row.payer_name || ''),
           payerPhone: String(row.payer_phone || ''),
           studentId: String(row.student_id || ''),
