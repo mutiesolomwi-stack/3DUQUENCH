@@ -7,7 +7,7 @@ interface PendingSchoolApprovalScreenProps {
   organization: Organization;
   applicant: Profile | null;
   onRefresh: () => Promise<void>;
-  onSignOut: () => void;
+  onSignOut: () => void | Promise<void>;
 }
 
 export const PendingSchoolApprovalScreen: React.FC<PendingSchoolApprovalScreenProps> = ({

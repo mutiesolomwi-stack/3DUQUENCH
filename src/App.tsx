@@ -61,6 +61,20 @@ const EduquenchRouter: React.FC = () => {
     }
   }, [session, authorizedRoles]);
 
+  // Leave workspace automatically when session is cleared (logout button, pending screen, or cross-tab sign-out)
+  useEffect(() => {
+    if (booting || view !== 'workspace' || session) return;
+    if (typeof window !== 'undefined' && extractRoleFromDashboardPath(window.location.pathname)) {
+      try {
+        window.history.replaceState({}, '', '/');
+      } catch {
+        // Ignore history restrictions in sandboxed previews
+      }
+    }
+    setView('landing');
+    window.scrollTo({ top: 0 });
+  }, [booting, view, session]);
+
   useEffect(() => {
     const onPopState = () => {
       const token = extractInviteToken(window.location.pathname);
@@ -138,6 +152,13 @@ const EduquenchRouter: React.FC = () => {
       {view === 'workspace' && (
         <WorkspaceShell
           onGoLanding={() => {
+            if (typeof window !== 'undefined' && extractRoleFromDashboardPath(window.location.pathname)) {
+              try {
+                window.history.replaceState({}, '', '/');
+              } catch {
+                // Ignore history restrictions in sandboxed previews
+              }
+            }
             setView('landing');
             window.scrollTo({ top: 0 });
           }}

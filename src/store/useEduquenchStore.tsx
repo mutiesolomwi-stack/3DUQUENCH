@@ -301,7 +301,7 @@ interface EduquenchContextValue {
     isMinor: boolean;
     schoolCode: string;
   }) => Promise<ActionResult>;
-  signOut: () => void;
+  signOut: () => Promise<void>;
   switchRole: (role: UserRole) => void;
   toggleSessionWindow: (sessionId: string, open: boolean) => void;
   getLiveSessionCode: (sessionId: string) => Promise<{
@@ -3993,11 +3993,11 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ]
   );
 
-  const signOut = useCallback(() => {
-    if (supabase) {
-      void supabase.auth.signOut();
-    }
+  const signOut = useCallback(async () => {
+    hydratedUserIdRef.current = null;
+    hydrateInFlightRef.current = null;
     setIsLiveAuth(false);
+    setSyncStatus('local');
     setSession(null);
     setLastSyncedAt(null);
     setAccountContextSource('local');
@@ -4007,6 +4007,24 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     // (IndexedDB device token is intentionally preserved to keep student device binding intact).
     clearUserSessionCaches({ storageKey: STORAGE_KEY, sessionKey: SESSION_KEY });
     setState(INITIAL_STATE);
+    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/dashboard')) {
+      try {
+        window.history.replaceState({}, '', '/');
+      } catch {
+        // Ignore history API restrictions in sandboxed previews
+      }
+    }
+    if (supabase) {
+      try {
+        await supabase.auth.signOut();
+      } catch {
+        try {
+          await supabase.auth.signOut({ scope: 'local' });
+        } catch {
+          // Ignore local sign-out fallback errors
+        }
+      }
+    }
   }, []);
 
   const switchRole = useCallback(

@@ -91,6 +91,19 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   });
   const [accountOpen, setAccountOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+
+  const handleSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    setAccountOpen(false);
+    try {
+      await signOut();
+    } finally {
+      setSigningOut(false);
+      onGoLanding();
+    }
+  };
 
   const requestedRole = session?.activeRole || 'student';
   const requestedOrgId = session?.activeOrgId || state.organizations[0]?.id || '';
@@ -236,7 +249,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             await refreshAccountContext();
             await refreshWorkspaceData('*');
           }}
-          onSignOut={signOut}
+          onSignOut={handleSignOut}
         />
       );
     }
@@ -416,10 +429,25 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             userInitials={currentUser?.avatarInitials || 'EQ'}
             onUserClick={() => setAccountOpen(true)}
             rightSlot={
-              <NotificationBell
-                onOpenCentre={() => setTab('notifications')}
-                onNavigate={(next) => setTab(next)}
-              />
+              <div className="flex shrink-0 items-center gap-1">
+                <NotificationBell
+                  onOpenCentre={() => setTab('notifications')}
+                  onNavigate={(next) => setTab(next)}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  disabled={signingOut}
+                  aria-label="Log out"
+                  title="Log out"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--tone-ink-muted)] transition-colors hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger)] active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-danger)]/40 disabled:opacity-60 sm:w-auto sm:gap-1.5 sm:border sm:border-[var(--tone-border)] sm:bg-[var(--tone-paper)] sm:px-3"
+                >
+                  <LogOut className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" strokeWidth={1.8} />
+                  <span className="hidden text-[12.5px] font-medium sm:inline">
+                    {signingOut ? 'Logging out…' : 'Log out'}
+                  </span>
+                </button>
+              </div>
             }
           />
         </div>
@@ -446,6 +474,17 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onOpenCentre={() => setTab('notifications')}
               onNavigate={(next) => setTab(next)}
             />
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              disabled={signingOut}
+              aria-label="Log out"
+              title="Log out"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink-muted)] transition-colors hover:border-[var(--tone-danger)]/35 hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-danger)]/40 disabled:opacity-60"
+            >
+              <LogOut className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+              <span>{signingOut ? 'Logging out…' : 'Log out'}</span>
+            </button>
             <button
               type="button"
               onClick={() => setAccountOpen(true)}
@@ -713,15 +752,12 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 )}
                 <button
                   type="button"
-                  onClick={() => {
-                    signOut();
-                    setAccountOpen(false);
-                    onGoLanding();
-                  }}
-                  className="flex h-10 w-full items-center justify-center gap-2 rounded-full bg-[var(--tone-danger-soft)] text-[13px] font-medium text-[var(--tone-danger)]"
+                  disabled={signingOut}
+                  onClick={() => void handleSignOut()}
+                  className="flex h-10 w-full items-center justify-center gap-2 rounded-full bg-[var(--tone-danger-soft)] text-[13px] font-medium text-[var(--tone-danger)] transition-opacity disabled:opacity-60"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  <span>Sign out</span>
+                  <span>{signingOut ? 'Logging out…' : 'Log out'}</span>
                 </button>
               </div>
             </motion.aside>
