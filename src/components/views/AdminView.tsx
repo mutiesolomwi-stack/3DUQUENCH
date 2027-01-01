@@ -502,10 +502,26 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
       header: 'Linked students',
       cell: (m) => {
         const kids = getLinkedChildrenForParent(m);
+        if (kids.length === 0) {
+          return <span className="text-[var(--tone-ink-subtle)]">No linked student yet</span>;
+        }
         return (
-          <span className="truncate text-[var(--tone-ink-muted)]">
-            {kids.length > 0 ? kids.map((k) => k.fullName).join(', ') : 'No linked student yet'}
-          </span>
+          <div className="min-w-0 space-y-0.5">
+            {kids.slice(0, 2).map((k) => (
+              <p key={k.id} className="truncate text-[12.5px] text-[var(--tone-ink)]">
+                <span className="font-medium">{k.fullName}</span>
+                <span className="text-[var(--tone-ink-subtle)]">
+                  {k.classLevel ? ` · ${k.classLevel}` : ''}
+                  {k.admissionNo ? ` · ${k.admissionNo}` : ''}
+                </span>
+              </p>
+            ))}
+            {kids.length > 2 && (
+              <p className="text-[11.5px] text-[var(--tone-ink-subtle)]">
+                +{kids.length - 2} more linked
+              </p>
+            )}
+          </div>
         );
       },
     },
@@ -1677,10 +1693,18 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                         label="Parent name"
                         value={parent?.fullName || selectedUser.guardianName || '—'}
                       />
+                      {parent?.email && (
+                        <DrawerField
+                          label="Parent email"
+                          value={parent.email}
+                          copyValue={parent.email}
+                        />
+                      )}
                       <DrawerField
                         label="Parent phone"
                         value={parent?.phone || selectedUser.guardianPhone || '—'}
                         mono
+                        copyValue={parent?.phone || selectedUser.guardianPhone || undefined}
                       />
                     </>
                   );
@@ -1703,7 +1727,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     <DrawerField
                       key={kid.id}
                       label={kid.classLevel || 'Student'}
-                      value={`${kid.fullName}${kid.admissionNo ? ` (${kid.admissionNo})` : ''}`}
+                      value={`${kid.fullName}${kid.admissionNo ? ` · ${kid.admissionNo}` : ''}${kid.studentInviteCode ? ` · ${kid.studentInviteCode}` : ''}`}
+                      copyValue={kid.studentInviteCode || kid.admissionNo || undefined}
                     />
                   ));
                 })()}

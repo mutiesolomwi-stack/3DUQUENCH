@@ -36,6 +36,7 @@ export interface CriticalWorkspaceSnapshot {
   payments?: PaymentRecord[];
   linkedChildProfiles?: Profile[];
   linkedChildIds?: string[];
+  parentChildLinks?: Record<string, string[]>;
   schoolProfiles?: Profile[];
 }
 
@@ -146,7 +147,7 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
         const primaryProfRes = await supabase!
           .from('profiles')
           .select(
-            'id, full_name, email, phone, admission_no, student_invite_code, teacher_login_code, teacher_subject, created_by_admin_id, class_level, is_minor, approved'
+            'id, full_name, email, phone, admission_no, student_invite_code, teacher_login_code, teacher_subject, created_by_admin_id, created_by_parent_id, guardian_name, guardian_phone, class_level, is_minor, approved'
           )
           .in('id', ids);
 
@@ -158,26 +159,79 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
           const midProfRes = await supabase!
             .from('profiles')
             .select(
-              'id, full_name, email, phone, admission_no, teacher_login_code, teacher_subject, created_by_admin_id, is_minor, approved'
+              'id, full_name, email, phone, admission_no, student_invite_code, teacher_login_code, teacher_subject, created_by_admin_id, class_level, is_minor, approved'
             )
             .in('id', ids);
           if (!midProfRes.error && Array.isArray(midProfRes.data)) {
             profRows = midProfRes.data as unknown as Array<Record<string, unknown>>;
           } else {
-            const fallbackProfRes = await supabase!
+            const legacyProfRes = await supabase!
               .from('profiles')
-              .select('id, full_name, email, phone, admission_no, is_minor, approved')
+              .select(
+                'id, full_name, email, phone, admission_no, teacher_login_code, teacher_subject, created_by_admin_id, is_minor, approved'
+              )
               .in('id', ids);
-            if (!fallbackProfRes.error && Array.isArray(fallbackProfRes.data)) {
-              profRows = fallbackProfRes.data as unknown as Array<Record<string, unknown>>;
-            } else if (fallbackProfRes.error) {
-              errors.push(`profiles: ${fallbackProfRes.error.message}`);
+            if (!legacyProfRes.error && Array.isArray(legacyProfRes.data)) {
+              profRows = legacyProfRes.data as unknown as Array<Record<string, unknown>>;
+            } else {
+              const fallbackProfRes = await supabase!
+                .from('profiles')
+                .select('id, full_name, email, phone, admission_no, is_minor, approved')
+                .in('id', ids);
+              if (!fallbackProfRes.error && Array.isArray(fallbackProfRes.data)) {
+                profRows = fallbackProfRes.data as unknown as Array<Record<string, unknown>>;
+              } else if (fallbackProfRes.error) {
+                errors.push(`profiles: ${fallbackProfRes.error.message}`);
+              }
             }
           }
         } else if (primaryProfRes.error) {
           errors.push(`profiles: ${primaryProfRes.error.message}`);
         }
         if (!Array.isArray(profRows)) return;
+
+        // Also fetch authoritative parent ↔ student links for this school
+        const parentToChildren = new Map<string, Set<string>>();
+        const studentToParent = new Map<string, string>();
+        const addLink = (parentId: string, studentId: string) => {
+          if (!parentId || !studentId) return;
+          let set = parentToChildren.get(parentId);
+          if (!set) {
+            set = new Set<string>();
+            parentToChildren.set(parentId, set);
+          }
+          set.add(studentId);
+          if (!studentToParent.has(studentId)) {
+            studentToParent.set(studentId, parentId);
+          }
+        };
+
+        const gslRes = await supabase!
+          .from('guardian_student_links')
+          .select('parent_id, student_id, org_id')
+          .eq('org_id', orgId);
+        if (!gslRes.error && Array.isArray(gslRes.data)) {
+          for (const link of gslRes.data as Array<Record<string, unknown>>) {
+            addLink(String(link.parent_id || ''), String(link.student_id || ''));
+          }
+        } else if (gslRes.error && !/does not exist|schema cache/i.test(gslRes.error.message || '')) {
+          errors.push(`guardian_student_links: ${gslRes.error.message}`);
+        }
+
+        // Include profiles.created_by_parent_id as an additional reliable source of links
+        for (const row of profRows) {
+          if (row.id && row.created_by_parent_id) {
+            addLink(String(row.created_by_parent_id), String(row.id));
+          }
+        }
+
+        if (parentToChildren.size > 0) {
+          const mapObj: Record<string, string[]> = {};
+          for (const [pid, kids] of parentToChildren.entries()) {
+            mapObj[pid] = Array.from(kids);
+          }
+          snapshot.parentChildLinks = mapObj;
+        }
 
         snapshot.schoolProfiles = profRows.map((row) => {
           const id = String(row.id);
@@ -189,6 +243,10 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
             .slice(0, 2)
             .map((p) => p[0]?.toUpperCase() || '')
             .join('');
+          const linkedChildren = parentToChildren.get(id);
+          const resolvedParentId = row.created_by_parent_id
+            ? String(row.created_by_parent_id)
+            : studentToParent.get(id);
           return {
             id,
             fullName,
@@ -205,6 +263,10 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
             createdByAdminId: row.created_by_admin_id
               ? String(row.created_by_admin_id)
               : undefined,
+            createdByParentId: resolvedParentId,
+            guardianName: row.guardian_name ? String(row.guardian_name) : undefined,
+            guardianPhone: row.guardian_phone ? String(row.guardian_phone) : undefined,
+            linkedChildIds: linkedChildren ? Array.from(linkedChildren) : undefined,
             classLevel: row.class_level ? String(row.class_level) : undefined,
             isMinor: Boolean(row.is_minor),
             roles: roleMap.get(id) || [],

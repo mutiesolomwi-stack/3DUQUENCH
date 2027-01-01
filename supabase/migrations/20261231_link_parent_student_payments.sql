@@ -159,7 +159,7 @@ grant select, insert, update, delete on table public.payments, public.enrollment
 do $$
 declare
   v_table text;
-  v_tables text[] := array['payments', 'enrollments', 'entitlements', 'payment_intents', 'notifications'];
+  v_tables text[] := array['payments', 'enrollments', 'entitlements', 'payment_intents', 'guardian_student_links', 'notifications'];
 begin
   if not exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
     return;

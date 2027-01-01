@@ -1412,12 +1412,19 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               roleSeen.add(key);
               return true;
             });
+            const combinedChildIds = Array.from(
+              new Set([...(prevItem.linkedChildIds || []), ...(item.linkedChildIds || [])])
+            );
             map.set(item.id, {
               ...prevItem,
               ...item,
               teacherLoginCode: item.teacherLoginCode ?? prevItem.teacherLoginCode,
               teacherSubject: item.teacherSubject ?? prevItem.teacherSubject,
               createdByAdminId: item.createdByAdminId ?? prevItem.createdByAdminId,
+              createdByParentId: item.createdByParentId ?? prevItem.createdByParentId,
+              guardianName: item.guardianName ?? prevItem.guardianName,
+              guardianPhone: item.guardianPhone ?? prevItem.guardianPhone,
+              linkedChildIds: combinedChildIds.length > 0 ? combinedChildIds : undefined,
               studentInviteCode: item.studentInviteCode ?? prevItem.studentInviteCode,
               classLevel: item.classLevel ?? prevItem.classLevel,
               roles: dedupRoles,
@@ -1426,6 +1433,26 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           return Array.from(map.values());
         };
         let nextProfiles = mergeProfilesById(prev.profiles, snap.schoolProfiles);
+        if (snap.parentChildLinks) {
+          const studentParentMap = new Map<string, string>();
+          for (const [parentId, childIds] of Object.entries(snap.parentChildLinks)) {
+            for (const cid of childIds) {
+              if (!studentParentMap.has(cid)) studentParentMap.set(cid, parentId);
+            }
+          }
+          nextProfiles = nextProfiles.map((p) => {
+            const incomingKids = snap.parentChildLinks?.[p.id];
+            const inferredParent = !p.createdByParentId ? studentParentMap.get(p.id) : undefined;
+            if (!incomingKids && !inferredParent) return p;
+            return {
+              ...p,
+              createdByParentId: p.createdByParentId || inferredParent,
+              linkedChildIds: incomingKids
+                ? Array.from(new Set([...(p.linkedChildIds || []), ...incomingKids]))
+                : p.linkedChildIds,
+            };
+          });
+        }
         if (snap.linkedChildProfiles || snap.linkedChildIds) {
           const mergedProfiles = mergeProfilesById(nextProfiles, snap.linkedChildProfiles);
           const incomingIds = snap.linkedChildIds || [];
@@ -1624,7 +1651,16 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 filter: `parent_id=eq.${session.userId}`,
               },
             ]
-          : []),
+          : session.activeRole === 'school_admin' ||
+              session.activeRole === 'system_admin' ||
+              session.activeRole === 'teacher'
+            ? [
+                {
+                  table: 'guardian_student_links',
+                  filter: orgFilter,
+                },
+              ]
+            : []),
         ...(session.activeRole === 'system_admin'
           ? [
               {
@@ -1657,9 +1693,12 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           void refreshWorkspaceData('classes');
           return;
         }
-        if (signal.table === 'memberships') {
+        if (signal.table === 'memberships' || signal.table === 'guardian_student_links') {
           void refreshAccountContext();
           void refreshWorkspaceData('memberships');
+          if (session.activeRole === 'parent') {
+            void refreshWorkspaceData('guardian_student_links');
+          }
           return;
         }
         if (signal.table === 'payments' || signal.table === 'enrollments' || signal.table === 'entitlements') {
