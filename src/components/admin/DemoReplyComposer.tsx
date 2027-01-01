@@ -14,7 +14,9 @@ import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { formatDateShort } from '../../lib/verification';
 import {
   buildDemoReplyTemplates,
+  buildEmailAppLinks,
   buildSafeChannelHref,
+  buildWhatsAppAppLinks,
   type DemoReplyChannel,
   type DemoReplyChannelStatus,
   type DemoReplyRecord,
@@ -166,6 +168,14 @@ export const DemoReplyComposer: React.FC<DemoReplyComposerProps> = ({
   const launchHref = useMemo(
     () => buildSafeChannelHref(channel, recipient, subject, body),
     [channel, recipient, subject, body]
+  );
+  const emailAppLinks = useMemo(
+    () => buildEmailAppLinks(demo.email, subject, body),
+    [demo.email, subject, body]
+  );
+  const whatsAppAppLinks = useMemo(
+    () => buildWhatsAppAppLinks(demo.phone, body),
+    [demo.phone, body]
   );
 
   const handleCopy = async () => {
@@ -459,6 +469,63 @@ export const DemoReplyComposer: React.FC<DemoReplyComposerProps> = ({
         </p>
       )}
 
+      {/* Open directly in Email or WhatsApp apps */}
+      {channel === 'email' && emailAppLinks.length > 0 && (
+        <div className="rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper)] p-3">
+          <p className="text-[11.5px] font-medium text-[var(--tone-ink-subtle)]">
+            Open pre-filled email in:
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {emailAppLinks.map((app) => (
+              <a
+                key={app.id}
+                href={app.href}
+                target={app.externalTab ? '_blank' : undefined}
+                rel={app.externalTab ? 'noopener noreferrer' : undefined}
+                title={app.hint}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-[12.5px] font-medium transition-colors ${
+                  app.id === 'gmail' && !directSendReady
+                    ? 'bg-[var(--tone-accent)] text-white hover:bg-[var(--tone-accent-hover)]'
+                    : 'border border-[var(--tone-border-strong)] bg-[var(--tone-paper-solid)] text-[var(--tone-ink)] hover:border-[var(--tone-accent)] hover:text-[var(--tone-accent)]'
+                }`}
+              >
+                <Mail className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>{app.label}</span>
+                <ExternalLink className="h-3 w-3 opacity-70" />
+              </a>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {channel === 'whatsapp' && whatsAppAppLinks.length > 0 && (
+        <div className="rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper)] p-3">
+          <p className="text-[11.5px] font-medium text-[var(--tone-ink-subtle)]">
+            Open pre-filled chat in:
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {whatsAppAppLinks.map((app) => (
+              <a
+                key={app.id}
+                href={app.href}
+                target={app.externalTab ? '_blank' : undefined}
+                rel={app.externalTab ? 'noopener noreferrer' : undefined}
+                title={app.hint}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-[12.5px] font-medium transition-colors ${
+                  app.id === 'whatsapp_app' && !directSendReady
+                    ? 'bg-[var(--tone-success)] text-white hover:opacity-90'
+                    : 'border border-[var(--tone-border-strong)] bg-[var(--tone-paper-solid)] text-[var(--tone-ink)] hover:border-[var(--tone-success)] hover:text-[var(--tone-success)]'
+                }`}
+              >
+                <MessageCircle className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span>{app.label}</span>
+                <ExternalLink className="h-3 w-3 opacity-70" />
+              </a>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Action Buttons */}
       <div className="flex flex-wrap items-center gap-2">
         {directSendReady ? (
@@ -477,17 +544,17 @@ export const DemoReplyComposer: React.FC<DemoReplyComposerProps> = ({
           </button>
         ) : (
           <>
-            <a
-              href={launchHref}
-              target={channel === 'whatsapp' ? '_blank' : undefined}
-              rel={channel === 'whatsapp' ? 'noopener noreferrer' : undefined}
-              className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white transition-colors hover:bg-[var(--tone-accent-hover)] ${
-                launchHref === '#' ? 'pointer-events-none opacity-50' : ''
-              }`}
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              <span>{CHANNEL_META[channel].openLabel}</span>
-            </a>
+            {channel === 'sms' && (
+              <a
+                href={launchHref}
+                className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white transition-colors hover:bg-[var(--tone-accent-hover)] ${
+                  launchHref === '#' ? 'pointer-events-none opacity-50' : ''
+                }`}
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>{CHANNEL_META[channel].openLabel}</span>
+              </a>
+            )}
             <button
               type="button"
               disabled={sending}
@@ -517,11 +584,9 @@ export const DemoReplyComposer: React.FC<DemoReplyComposerProps> = ({
           <span>{copied ? 'Copied' : 'Copy'}</span>
         </button>
 
-        {directSendReady && launchHref !== '#' && (
+        {directSendReady && channel === 'sms' && launchHref !== '#' && (
           <a
             href={launchHref}
-            target={channel === 'whatsapp' ? '_blank' : undefined}
-            rel={channel === 'whatsapp' ? 'noopener noreferrer' : undefined}
             className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium text-[var(--tone-accent)] hover:underline"
           >
             <ExternalLink className="h-3 w-3" />

@@ -136,6 +136,108 @@ export function buildDemoReplyTemplates(demo: {
   ];
 }
 
+export interface ExternalAppLink {
+  id: string;
+  label: string;
+  hint: string;
+  href: string;
+  externalTab: boolean;
+}
+
+function normalizeKenyaDigits(recipient: string): string {
+  const digits = recipient.replace(/\D/g, '');
+  if (digits.startsWith('0')) return `254${digits.slice(1)}`;
+  if (digits.startsWith('254')) return digits;
+  return digits;
+}
+
+export function buildEmailAppLinks(
+  recipient: string,
+  subject: string,
+  body: string
+): ExternalAppLink[] {
+  const cleanEmail = recipient.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return [];
+
+  const to = encodeURIComponent(cleanEmail);
+  const su = encodeURIComponent(subject.trim());
+  const text = encodeURIComponent(body.trim());
+
+  return [
+    {
+      id: 'gmail',
+      label: 'Gmail',
+      hint: 'Opens Gmail compose in a new tab',
+      href: `https://mail.google.com/mail/?view=cm&fs=1&to=${to}&su=${su}&body=${text}`,
+      externalTab: true,
+    },
+    {
+      id: 'outlook',
+      label: 'Outlook',
+      hint: 'Opens Outlook.com compose',
+      href: `https://outlook.live.com/mail/0/deeplink/compose?to=${to}&subject=${su}&body=${text}`,
+      externalTab: true,
+    },
+    {
+      id: 'office365',
+      label: 'Outlook 365',
+      hint: 'Opens Microsoft 365 work mail',
+      href: `https://outlook.office.com/mail/0/deeplink/compose?to=${to}&subject=${su}&body=${text}`,
+      externalTab: true,
+    },
+    {
+      id: 'yahoo',
+      label: 'Yahoo Mail',
+      hint: 'Opens Yahoo Mail compose',
+      href: `https://compose.mail.yahoo.com/?to=${to}&subject=${su}&body=${text}`,
+      externalTab: true,
+    },
+    {
+      id: 'default',
+      label: 'Other mail app',
+      hint: 'Uses your device default email app',
+      href: `mailto:${to}?subject=${su}&body=${text}`,
+      externalTab: false,
+    },
+  ];
+}
+
+export function buildWhatsAppAppLinks(
+  recipient: string,
+  body: string
+): ExternalAppLink[] {
+  const digits = normalizeKenyaDigits(recipient);
+  if (!digits || digits.length < 9) return [];
+
+  const text = encodeURIComponent(body.trim());
+  const textQuery = text ? `&text=${text}` : '';
+  const waTextQuery = text ? `?text=${text}` : '';
+
+  return [
+    {
+      id: 'whatsapp_app',
+      label: 'WhatsApp app',
+      hint: 'Opens desktop or mobile WhatsApp',
+      href: `whatsapp://send?phone=${digits}${textQuery}`,
+      externalTab: false,
+    },
+    {
+      id: 'whatsapp_web',
+      label: 'WhatsApp Web',
+      hint: 'Opens WhatsApp in your browser',
+      href: `https://web.whatsapp.com/send?phone=${digits}${textQuery}`,
+      externalTab: true,
+    },
+    {
+      id: 'wa_me',
+      label: 'wa.me link',
+      hint: 'Universal WhatsApp redirect link',
+      href: `https://wa.me/${digits}${waTextQuery}`,
+      externalTab: true,
+    },
+  ];
+}
+
 export function buildSafeChannelHref(
   channel: DemoReplyChannel,
   recipient: string,
@@ -145,27 +247,19 @@ export function buildSafeChannelHref(
   if (channel === 'email') {
     const cleanEmail = recipient.trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return '#';
-    const params = new URLSearchParams();
-    if (subject.trim()) params.set('subject', subject.trim());
-    if (body.trim()) params.set('body', body.trim());
-    return `mailto:${encodeURIComponent(cleanEmail)}?${params.toString()}`;
+    const su = encodeURIComponent(subject.trim());
+    const text = encodeURIComponent(body.trim());
+    return `mailto:${encodeURIComponent(cleanEmail)}?subject=${su}&body=${text}`;
   }
 
-  const digits = recipient.replace(/\D/g, '');
-  const normalizedDigits = digits.startsWith('0')
-    ? `254${digits.slice(1)}`
-    : digits.startsWith('254')
-      ? digits
-      : digits;
-
+  const normalizedDigits = normalizeKenyaDigits(recipient);
   if (!normalizedDigits || normalizedDigits.length < 9) return '#';
 
+  const text = encodeURIComponent(body.trim());
   if (channel === 'whatsapp') {
-    const text = body.trim() ? `?text=${encodeURIComponent(body.trim())}` : '';
-    return `https://wa.me/${normalizedDigits}${text}`;
+    return `https://wa.me/${normalizedDigits}${text ? `?text=${text}` : ''}`;
   }
 
   // SMS
-  const bodyParam = body.trim() ? `?body=${encodeURIComponent(body.trim())}` : '';
-  return `sms:+${normalizedDigits}${bodyParam}`;
+  return `sms:+${normalizedDigits}${text ? `?body=${text}` : ''}`;
 }
