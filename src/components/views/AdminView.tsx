@@ -77,13 +77,36 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
       ),
     [orgMembers, orgId]
   );
+  const orgStudents = useMemo(
+    () =>
+      orgMembers.filter((p) =>
+        p.roles.some((r) => r.orgId === orgId && r.role === 'student')
+      ),
+    [orgMembers, orgId]
+  );
+  const orgParents = useMemo(
+    () =>
+      orgMembers.filter((p) =>
+        p.roles.some((r) => r.orgId === orgId && r.role === 'parent')
+      ),
+    [orgMembers, orgId]
+  );
+  const orgAdmins = useMemo(
+    () =>
+      orgMembers.filter((p) =>
+        p.roles.some((r) => r.orgId === orgId && r.role === 'school_admin')
+      ),
+    [orgMembers, orgId]
+  );
   const orgSessions = state.sessions.filter((s) => orgClasses.some((c) => c.id === s.classId));
   const orgPayments = state.payments.filter((p) => p.orgId === orgId);
   const orgAttendance = state.attendance.filter((a) => orgClasses.some((c) => c.id === a.classId));
   const orgAudit = state.auditLog.filter((a) => !a.orgId || a.orgId === orgId);
 
   const [adminTab, setAdminTab] = useState<'teachers' | 'classes' | 'lessons'>('teachers');
-  const [roleFilter, setRoleFilter] = useState<string>('all');
+  const [userDirectoryTab, setUserDirectoryTab] = useState<
+    'teachers' | 'students' | 'parents' | 'admins'
+  >('teachers');
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [userDrawerTab, setUserDrawerTab] = useState<string>('overview');
   const [selectedClassId, setSelectedClassId] = useState<string | null>(null);
@@ -157,15 +180,30 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     return Array.from(levels);
   }, [orgClasses]);
 
-  const filteredMembers = useMemo(
-    () =>
-      roleFilter === 'all'
-        ? orgMembers
-        : orgMembers.filter((m) =>
-            m.roles.some((r) => r.orgId === orgId && r.role === roleFilter)
-          ),
-    [orgId, orgMembers, roleFilter]
-  );
+  const getLinkedChildrenForParent = useMemo(() => {
+    return (parent: Profile) => {
+      const linkedSet = new Set(parent.linkedChildIds || []);
+      return orgStudents.filter(
+        (s) => s.createdByParentId === parent.id || linkedSet.has(s.id)
+      );
+    };
+  }, [orgStudents]);
+
+  const getParentForStudent = useMemo(() => {
+    return (student: Profile) =>
+      orgParents.find(
+        (p) =>
+          p.id === student.createdByParentId ||
+          (p.linkedChildIds || []).includes(student.id)
+      ) || null;
+  }, [orgParents]);
+
+  const activeDirectoryUsers = useMemo(() => {
+    if (userDirectoryTab === 'teachers') return orgTeachers;
+    if (userDirectoryTab === 'students') return orgStudents;
+    if (userDirectoryTab === 'parents') return orgParents;
+    return orgAdmins;
+  }, [userDirectoryTab, orgTeachers, orgStudents, orgParents, orgAdmins]);
 
   const selectedUser = useMemo(
     () => orgMembers.find((m) => m.id === selectedUserId) || null,
@@ -322,10 +360,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     window.setTimeout(() => setExSaved(false), 3000);
   };
 
-  const userColumns: DataTableColumn<Profile>[] = [
+  const teacherColumns: DataTableColumn<Profile>[] = [
     {
       id: 'name',
-      header: 'Member',
+      header: 'Teacher',
       cell: (m) => (
         <div className="flex min-w-0 items-center gap-3">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-muted)] text-[11.5px] font-semibold text-[var(--tone-accent)]">
@@ -341,23 +379,185 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
       ),
     },
     {
-      id: 'role',
-      header: 'Role',
-      cell: (m) => {
-        const rolesText = m.roles
-          .filter((r) => r.orgId === orgId)
-          .map((r) => ROLE_SHORT_LABELS[r.role])
-          .join(' · ');
-        return <span className="text-[var(--tone-ink-muted)]">{rolesText}</span>;
-      },
+      id: 'subject',
+      header: 'Subject',
+      cell: (m) => (
+        <span className="text-[var(--tone-ink-muted)]">{m.teacherSubject || 'General'}</span>
+      ),
     },
     {
       id: 'code',
       header: 'Login code',
       cell: (m) => (
         <span className="font-mono-code text-[12px] text-[var(--tone-accent)]">
-          {m.teacherLoginCode || m.admissionNo || '—'}
+          {m.teacherLoginCode || '—'}
         </span>
+      ),
+    },
+    {
+      id: 'lessons',
+      header: 'Lessons',
+      align: 'right',
+      cell: (m) => {
+        const count = orgClasses.filter(
+          (c) =>
+            c.teacherId === m.id ||
+            (c.teacherIds || []).includes(m.id) ||
+            c.assistantId === m.id
+        ).length;
+        return <span className="tabular-nums text-[var(--tone-ink)]">{count}</span>;
+      },
+    },
+    {
+      id: 'phone',
+      header: 'Phone',
+      align: 'right',
+      cell: (m) => (
+        <span className="whitespace-nowrap text-[12.5px] text-[var(--tone-ink-subtle)]">
+          {m.phone || '—'}
+        </span>
+      ),
+    },
+  ];
+
+  const studentColumns: DataTableColumn<Profile>[] = [
+    {
+      id: 'name',
+      header: 'Student',
+      cell: (m) => (
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-muted)] text-[11.5px] font-semibold text-[var(--tone-accent)]">
+            {getInitials(m.fullName)}
+          </span>
+          <div className="min-w-0">
+            <p className="truncate font-medium text-[var(--tone-ink)]">{m.fullName}</p>
+            <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">
+              {m.studentInviteCode ? `${m.studentInviteCode} · ` : ''}
+              {m.email || m.phone}
+            </p>
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'class',
+      header: 'Class',
+      cell: (m) => (
+        <span className="text-[var(--tone-ink-muted)]">{m.classLevel || 'Unassigned'}</span>
+      ),
+    },
+    {
+      id: 'adm',
+      header: 'Admission no.',
+      cell: (m) => (
+        <span className="font-mono-code text-[12px] text-[var(--tone-accent)]">
+          {m.admissionNo || '—'}
+        </span>
+      ),
+    },
+    {
+      id: 'parent',
+      header: 'Parent / guardian',
+      cell: (m) => {
+        const parent = getParentForStudent(m);
+        return (
+          <span className="truncate text-[var(--tone-ink-muted)]">
+            {parent?.fullName || m.guardianName || '—'}
+          </span>
+        );
+      },
+    },
+    {
+      id: 'phone',
+      header: 'Phone',
+      align: 'right',
+      cell: (m) => (
+        <span className="whitespace-nowrap text-[12.5px] text-[var(--tone-ink-subtle)]">
+          {m.phone || m.guardianPhone || '—'}
+        </span>
+      ),
+    },
+  ];
+
+  const parentColumns: DataTableColumn<Profile>[] = [
+    {
+      id: 'name',
+      header: 'Parent',
+      cell: (m) => (
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-muted)] text-[11.5px] font-semibold text-[var(--tone-accent)]">
+            {getInitials(m.fullName)}
+          </span>
+          <div className="min-w-0">
+            <p className="truncate font-medium text-[var(--tone-ink)]">{m.fullName}</p>
+            <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">
+              {m.email || m.phone}
+            </p>
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'children',
+      header: 'Linked students',
+      cell: (m) => {
+        const kids = getLinkedChildrenForParent(m);
+        return (
+          <span className="truncate text-[var(--tone-ink-muted)]">
+            {kids.length > 0 ? kids.map((k) => k.fullName).join(', ') : 'No linked student yet'}
+          </span>
+        );
+      },
+    },
+    {
+      id: 'childrenCount',
+      header: 'Students',
+      align: 'right',
+      cell: (m) => (
+        <span className="tabular-nums text-[var(--tone-ink)]">
+          {getLinkedChildrenForParent(m).length}
+        </span>
+      ),
+    },
+    {
+      id: 'phone',
+      header: 'Phone',
+      align: 'right',
+      cell: (m) => (
+        <span className="whitespace-nowrap text-[12.5px] text-[var(--tone-ink-subtle)]">
+          {m.phone || '—'}
+        </span>
+      ),
+    },
+  ];
+
+  const adminColumns: DataTableColumn<Profile>[] = [
+    {
+      id: 'name',
+      header: 'School admin',
+      cell: (m) => (
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-muted)] text-[11.5px] font-semibold text-[var(--tone-accent)]">
+            {getInitials(m.fullName)}
+          </span>
+          <div className="min-w-0">
+            <p className="truncate font-medium text-[var(--tone-ink)]">{m.fullName}</p>
+            <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">
+              {m.email || m.phone}
+            </p>
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      cell: (m) => (
+        <StatusText
+          tone={m.approved ? 'success' : 'warning'}
+          label={m.approved ? 'Active' : 'Pending'}
+          compact
+        />
       ),
     },
     {
@@ -1003,59 +1203,178 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
         </div>
       </section>
 
-      {/* School Users Directory (Paginated DataTable + Side Panel) */}
-      <DataTable
-        title={`School users & teachers (${orgMembers.length})`}
-        subtitle="Click any member to view contact details, unique teacher login code, and assigned classes."
-        data={filteredMembers}
-        columns={userColumns}
-        getRowId={(m) => m.id}
-        activeRowId={selectedUserId}
-        onRowClick={(m) => {
-          setSelectedUserId(m.id);
-          setUserDrawerTab('overview');
-        }}
-        searchPlaceholder="Search name, email, phone, or code…"
-        searchFilter={(m, q) =>
-          m.fullName.toLowerCase().includes(q) ||
-          m.email.toLowerCase().includes(q) ||
-          m.phone.toLowerCase().includes(q) ||
-          (m.teacherLoginCode || '').toLowerCase().includes(q) ||
-          (m.admissionNo || '').toLowerCase().includes(q)
-        }
-        filterSlot={
-          <select
-            aria-label="Filter users by role"
-            value={roleFilter}
-            onChange={(e) => setRoleFilter(e.target.value)}
-            className="h-9 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-2.5 text-[12.5px] font-medium text-[var(--tone-ink)] focus:border-[var(--tone-accent)] focus:outline-none"
-          >
-            <option value="all">All roles</option>
-            <option value="teacher">Teachers</option>
-            <option value="student">Students</option>
-            <option value="parent">Parents</option>
-            <option value="school_admin">School Admins</option>
-          </select>
-        }
-        exportCsv={{
-          filename: 'eduquench-school-users.csv',
-          headers: ['Name', 'Roles', 'Email', 'Phone', 'Login Code'],
-          buildRows: (rows) =>
-            rows.map((m) => [
-              m.fullName,
-              m.roles
-                .filter((r) => r.orgId === orgId)
-                .map((r) => ROLE_SHORT_LABELS[r.role])
-                .join(' / '),
-              m.email,
-              m.phone,
-              m.teacherLoginCode || m.admissionNo || '',
-            ]),
-        }}
-        itemLabel="users"
-        emptyTitle="No school users yet"
-        emptyDescription="Add teachers above or invite students and parents to populate your directory."
-      />
+      {/* Separated School Users Directories: Teachers, Students, Parents & School Admins */}
+      <section className="space-y-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h2 className="text-[18px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
+              School directory ({orgMembers.length})
+            </h2>
+            <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
+              Switch tabs to view teachers, students, parents, and school admins separately.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-0.5 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/60 p-0.5">
+            {(
+              [
+                ['teachers', 'Teachers', orgTeachers.length],
+                ['students', 'Students', orgStudents.length],
+                ['parents', 'Parents', orgParents.length],
+                ['admins', 'School admins', orgAdmins.length],
+              ] as const
+            ).map(([key, label, count]) => {
+              const active = userDirectoryTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setUserDirectoryTab(key)}
+                  className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-[12px] font-medium transition-colors ${
+                    active
+                      ? 'bg-[var(--tone-paper-solid)] text-[var(--tone-ink)] shadow-sm'
+                      : 'text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]'
+                  }`}
+                >
+                  <span>{label}</span>
+                  <span className="tabular-nums text-[11px] text-[var(--tone-ink-subtle)]">
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <DataTable
+          key={userDirectoryTab}
+          title={
+            userDirectoryTab === 'teachers'
+              ? `Teachers (${orgTeachers.length})`
+              : userDirectoryTab === 'students'
+                ? `Students (${orgStudents.length})`
+                : userDirectoryTab === 'parents'
+                  ? `Parents (${orgParents.length})`
+                  : `School admins (${orgAdmins.length})`
+          }
+          subtitle={
+            userDirectoryTab === 'teachers'
+              ? 'Click any teacher to view their unique login code, contact details, and assigned lessons.'
+              : userDirectoryTab === 'students'
+                ? 'Click any student to view their class, admission number, invite code, and linked parent.'
+                : userDirectoryTab === 'parents'
+                  ? 'Click any parent to view their contact details and linked students.'
+                  : 'Administrators managing this school workspace.'
+          }
+          data={activeDirectoryUsers}
+          columns={
+            userDirectoryTab === 'teachers'
+              ? teacherColumns
+              : userDirectoryTab === 'students'
+                ? studentColumns
+                : userDirectoryTab === 'parents'
+                  ? parentColumns
+                  : adminColumns
+          }
+          getRowId={(m) => m.id}
+          activeRowId={selectedUserId}
+          onRowClick={(m) => {
+            setSelectedUserId(m.id);
+            setUserDrawerTab('overview');
+          }}
+          searchPlaceholder={
+            userDirectoryTab === 'teachers'
+              ? 'Search teacher name, subject, email, or login code…'
+              : userDirectoryTab === 'students'
+                ? 'Search student name, class, admission no., or invite code…'
+                : userDirectoryTab === 'parents'
+                  ? 'Search parent name, email, phone, or linked student…'
+                  : 'Search admin name, email, or phone…'
+          }
+          searchFilter={(m, q) => {
+            const base =
+              m.fullName.toLowerCase().includes(q) ||
+              m.email.toLowerCase().includes(q) ||
+              m.phone.toLowerCase().includes(q);
+            if (userDirectoryTab === 'teachers') {
+              return (
+                base ||
+                (m.teacherLoginCode || '').toLowerCase().includes(q) ||
+                (m.teacherSubject || '').toLowerCase().includes(q)
+              );
+            }
+            if (userDirectoryTab === 'students') {
+              const parent = getParentForStudent(m);
+              return (
+                base ||
+                (m.admissionNo || '').toLowerCase().includes(q) ||
+                (m.studentInviteCode || '').toLowerCase().includes(q) ||
+                (m.classLevel || '').toLowerCase().includes(q) ||
+                (parent?.fullName || m.guardianName || '').toLowerCase().includes(q)
+              );
+            }
+            if (userDirectoryTab === 'parents') {
+              const kids = getLinkedChildrenForParent(m);
+              return base || kids.some((k) => k.fullName.toLowerCase().includes(q));
+            }
+            return base;
+          }}
+          exportCsv={{
+            filename: `eduquench-${userDirectoryTab}.csv`,
+            headers:
+              userDirectoryTab === 'teachers'
+                ? ['Name', 'Subject', 'Login Code', 'Email', 'Phone']
+                : userDirectoryTab === 'students'
+                  ? ['Name', 'Class', 'Admission No.', 'Invite Code', 'Parent', 'Phone']
+                  : userDirectoryTab === 'parents'
+                    ? ['Name', 'Linked Students', 'Email', 'Phone']
+                    : ['Name', 'Email', 'Phone'],
+            buildRows: (rows) =>
+              rows.map((m) => {
+                if (userDirectoryTab === 'teachers') {
+                  return [
+                    m.fullName,
+                    m.teacherSubject || '',
+                    m.teacherLoginCode || '',
+                    m.email,
+                    m.phone,
+                  ];
+                }
+                if (userDirectoryTab === 'students') {
+                  const parent = getParentForStudent(m);
+                  return [
+                    m.fullName,
+                    m.classLevel || '',
+                    m.admissionNo || '',
+                    m.studentInviteCode || '',
+                    parent?.fullName || m.guardianName || '',
+                    m.phone || m.guardianPhone || '',
+                  ];
+                }
+                if (userDirectoryTab === 'parents') {
+                  const kids = getLinkedChildrenForParent(m);
+                  return [
+                    m.fullName,
+                    kids.map((k) => k.fullName).join('; '),
+                    m.email,
+                    m.phone,
+                  ];
+                }
+                return [m.fullName, m.email, m.phone];
+              }),
+          }}
+          itemLabel={userDirectoryTab}
+          emptyTitle={`No ${userDirectoryTab} yet`}
+          emptyDescription={
+            userDirectoryTab === 'teachers'
+              ? 'Add your first teacher using the setup form above.'
+              : userDirectoryTab === 'students'
+                ? 'Students will appear here once registered by a parent or school.'
+                : userDirectoryTab === 'parents'
+                  ? 'Parents will appear here once they join or register a student.'
+                  : 'No school admins found for this organization.'
+          }
+        />
+      </section>
 
       {/* Classes & Lessons Directory (Paginated DataTable + Side Panel) */}
       <DataTable
@@ -1308,7 +1627,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
               )}
             </DrawerSection>
 
-            {(selectedUser.teacherLoginCode || selectedUser.admissionNo) && (
+            {(selectedUser.teacherLoginCode ||
+              selectedUser.admissionNo ||
+              selectedUser.studentInviteCode) && (
               <DrawerSection title="Sign-in identifiers">
                 {selectedUser.teacherLoginCode && (
                   <DrawerField
@@ -1316,6 +1637,15 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     value={selectedUser.teacherLoginCode}
                     mono
                     copyValue={selectedUser.teacherLoginCode}
+                    highlight="accent"
+                  />
+                )}
+                {selectedUser.studentInviteCode && (
+                  <DrawerField
+                    label="Student invite code"
+                    value={selectedUser.studentInviteCode}
+                    mono
+                    copyValue={selectedUser.studentInviteCode}
                     highlight="accent"
                   />
                 )}
@@ -1327,6 +1657,56 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     copyValue={selectedUser.admissionNo}
                   />
                 )}
+              </DrawerSection>
+            )}
+
+            {selectedUser.roles.some((r) => r.orgId === orgId && r.role === 'student') && (
+              <DrawerSection title="Linked parent / guardian">
+                {(() => {
+                  const parent = getParentForStudent(selectedUser);
+                  if (!parent && !selectedUser.guardianName && !selectedUser.guardianPhone) {
+                    return (
+                      <div className="px-4 py-4 text-[13px] text-[var(--tone-ink-subtle)]">
+                        No parent linked yet.
+                      </div>
+                    );
+                  }
+                  return (
+                    <>
+                      <DrawerField
+                        label="Parent name"
+                        value={parent?.fullName || selectedUser.guardianName || '—'}
+                      />
+                      <DrawerField
+                        label="Parent phone"
+                        value={parent?.phone || selectedUser.guardianPhone || '—'}
+                        mono
+                      />
+                    </>
+                  );
+                })()}
+              </DrawerSection>
+            )}
+
+            {selectedUser.roles.some((r) => r.orgId === orgId && r.role === 'parent') && (
+              <DrawerSection title="Linked students">
+                {(() => {
+                  const kids = getLinkedChildrenForParent(selectedUser);
+                  if (kids.length === 0) {
+                    return (
+                      <div className="px-4 py-4 text-[13px] text-[var(--tone-ink-subtle)]">
+                        No students linked yet.
+                      </div>
+                    );
+                  }
+                  return kids.map((kid) => (
+                    <DrawerField
+                      key={kid.id}
+                      label={kid.classLevel || 'Student'}
+                      value={`${kid.fullName}${kid.admissionNo ? ` (${kid.admissionNo})` : ''}`}
+                    />
+                  ));
+                })()}
               </DrawerSection>
             )}
           </>
