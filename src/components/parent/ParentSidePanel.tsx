@@ -65,55 +65,6 @@ export const ParentSidePanel: React.FC<ParentSidePanelProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Quick Actions */}
-      <section className="rounded-2xl border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] p-5">
-        <h3 className="text-[15px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-          Quick actions
-        </h3>
-        <div className="mt-3.5 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-1">
-          <button
-            type="button"
-            onClick={onPayFees}
-            className="flex h-10 w-full items-center justify-between rounded-lg bg-[var(--tone-accent)] px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--tone-accent-hover)]"
-          >
-            <span className="inline-flex items-center gap-2">
-              <Wallet className="h-4 w-4" strokeWidth={1.8} />
-              <span>
-                {unpaidCount > 0 ? `Pay unpaid fees (${unpaidCount})` : 'Pay school fees'}
-              </span>
-            </span>
-            <ChevronRight className="h-4 w-4 opacity-75" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onEnrollStudent}
-            className="flex h-10 w-full items-center justify-between rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3.5 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-border-strong)]"
-          >
-            <span className="inline-flex items-center gap-2">
-              <UserPlus className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.8} />
-              <span>Enroll another learner</span>
-            </span>
-            <ChevronRight className="h-4 w-4 text-[var(--tone-ink-subtle)]" />
-          </button>
-
-          <button
-            type="button"
-            disabled={refreshing}
-            onClick={onRefresh}
-            className="flex h-10 w-full items-center justify-between rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3.5 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-border-strong)] disabled:opacity-60"
-          >
-            <span className="inline-flex items-center gap-2">
-              <RefreshCw
-                className={`h-4 w-4 text-[var(--tone-accent)] ${refreshing ? 'animate-spin' : ''}`}
-                strokeWidth={1.8}
-              />
-              <span>{refreshing ? 'Syncing status…' : 'Refresh payment & attendance'}</span>
-            </span>
-          </button>
-        </div>
-      </section>
-
       {/* Attendance Summary (Recent Sessions) */}
       <section className="rounded-2xl border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] p-5">
         <div className="flex items-start justify-between gap-2">
@@ -277,6 +228,55 @@ export const ParentSidePanel: React.FC<ParentSidePanelProps> = ({
             ))}
           </ul>
         )}
+      </section>
+
+      {/* Quick Actions */}
+      <section className="rounded-2xl border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] p-5">
+        <h3 className="text-[15px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
+          Quick actions
+        </h3>
+        <div className="mt-3.5 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-1">
+          <button
+            type="button"
+            onClick={onPayFees}
+            className="flex h-10 w-full items-center justify-between rounded-lg bg-[var(--tone-accent)] px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-[var(--tone-accent-hover)]"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Wallet className="h-4 w-4" strokeWidth={1.8} />
+              <span>
+                {unpaidCount > 0 ? `Pay unpaid fees (${unpaidCount})` : 'Pay school fees'}
+              </span>
+            </span>
+            <ChevronRight className="h-4 w-4 opacity-75" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onEnrollStudent}
+            className="flex h-10 w-full items-center justify-between rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3.5 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-border-strong)]"
+          >
+            <span className="inline-flex items-center gap-2">
+              <UserPlus className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.8} />
+              <span>Enroll another learner</span>
+            </span>
+            <ChevronRight className="h-4 w-4 text-[var(--tone-ink-subtle)]" />
+          </button>
+
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={onRefresh}
+            className="flex h-10 w-full items-center justify-between rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper)] px-3.5 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-border-strong)] disabled:opacity-60"
+          >
+            <span className="inline-flex items-center gap-2">
+              <RefreshCw
+                className={`h-4 w-4 text-[var(--tone-accent)] ${refreshing ? 'animate-spin' : ''}`}
+                strokeWidth={1.8}
+              />
+              <span>{refreshing ? 'Syncing status…' : 'Refresh payment & attendance'}</span>
+            </span>
+          </button>
+        </div>
       </section>
     </div>
   );
