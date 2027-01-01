@@ -267,37 +267,71 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
     setAnnBanner(null);
     setAnnSending(true);
     try {
-      const targetClassId =
-        annClassId === 'all' ? myClasses[0]?.id || '' : annClassId;
+      const targets =
+        annClassId === 'all' ? myClasses : myClasses.filter((c) => c.id === annClassId);
+      if (targets.length === 0) {
+        setAnnBanner({ kind: 'error', text: 'Select a valid lesson first.' });
+        return;
+      }
+
       const titleText = annTitle.trim() || 'Class announcement';
       const bodyText = annBody.trim();
 
-      const res = await sendAnnouncement({
-        scope: 'class',
-        title: titleText,
-        body: bodyText,
-        classId: targetClassId || undefined,
-        sendEmail: false,
-        actionTarget: 'chat',
-      });
+      let notifiedClasses = 0;
+      let firstError = '';
+      let lastSuccessMessage = '';
 
-      const targets =
-        annClassId === 'all' ? myClasses : myClasses.filter((c) => c.id === annClassId);
-      targets.forEach((cls) => {
-        sendChatMessage({
+      for (const cls of targets) {
+        const res = await sendAnnouncement({
+          scope: 'class',
+          title: titleText,
+          body: bodyText,
           classId: cls.id,
-          channel: 'announcements',
-          body: titleText !== 'Class announcement' ? `${titleText}: ${bodyText}` : bodyText,
+          sendEmail: false,
+          actionTarget: 'chat',
         });
-      });
 
-      if (!res.ok) {
-        setAnnBanner({ kind: 'error', text: res.message });
+        if (res.ok) {
+          notifiedClasses += 1;
+          lastSuccessMessage = res.message;
+        } else if (!firstError) {
+          firstError = res.message;
+        }
+
+        // Only post to the lesson feed when there is no permission/validation rejection
+        if (res.ok || res.message === 'No matching recipients found for the selected audience.') {
+          sendChatMessage({
+            classId: cls.id,
+            channel: 'announcements',
+            body: titleText !== 'Class announcement' ? `${titleText}: ${bodyText}` : bodyText,
+          });
+        }
+      }
+
+      if (notifiedClasses > 0) {
+        setAnnBanner({
+          kind: 'success',
+          text:
+            targets.length === 1
+              ? lastSuccessMessage || 'Announcement posted to students and parents.'
+              : `Announcement posted to ${targets.length} lessons (${notifiedClasses} with recipients notified).`,
+        });
+        setAnnTitle('');
+        setAnnBody('');
         return;
       }
-      setAnnBanner({ kind: 'success', text: 'Announcement posted to students and parents.' });
-      setAnnTitle('');
-      setAnnBody('');
+
+      if (firstError === 'No matching recipients found for the selected audience.') {
+        setAnnBanner({
+          kind: 'success',
+          text: 'Announcement posted to the lesson feed. No enrolled students or parents to notify yet.',
+        });
+        setAnnTitle('');
+        setAnnBody('');
+        return;
+      }
+
+      setAnnBanner({ kind: 'error', text: firstError || 'Could not post announcement.' });
     } finally {
       setAnnSending(false);
     }
@@ -771,7 +805,10 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ isLoading = false, onO
             <div className="grid gap-3 sm:grid-cols-2">
               <select
                 value={annClassId}
-                onChange={(e) => setAnnClassId(e.target.value)}
+                onChange={(e) => {
+                  setAnnClassId(e.target.value);
+                  setAnnBanner(null);
+                }}
                 className="h-10 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3 text-[13px] focus:border-[var(--tone-accent)] focus:outline-none"
               >
                 <option value="all">All my lessons ({myClasses.length})</option>

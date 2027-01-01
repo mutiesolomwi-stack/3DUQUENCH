@@ -6340,12 +6340,47 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ) {
           return { ok: false, message: 'You can only announce to classes assigned to you.' };
         }
-        const studentIds = new Set(
-          state.enrollments
-            .filter((e) => e.classId === cls.id && e.status === 'approved')
-            .map((e) => e.studentId)
-        );
-        recipientProfiles = state.profiles.filter((p) => studentIds.has(p.id));
+        const classEnrollments = state.enrollments.filter((e) => e.classId === cls.id);
+        const approvedEnrollments = classEnrollments.filter((e) => e.status === 'approved');
+        const activeEnrollments =
+          approvedEnrollments.length > 0
+            ? approvedEnrollments
+            : classEnrollments.filter((e) => e.status !== 'rejected');
+
+        const studentIds = new Set(activeEnrollments.map((e) => e.studentId));
+        const matchedById = new Map<string, Profile>();
+
+        for (const enr of activeEnrollments) {
+          const prof = state.profiles.find((p) => p.id === enr.studentId);
+          if (prof) {
+            matchedById.set(prof.id, prof);
+            if (prof.createdByParentId) {
+              const parent = state.profiles.find((p) => p.id === prof.createdByParentId);
+              if (parent) matchedById.set(parent.id, parent);
+            }
+          } else if (enr.studentId) {
+            matchedById.set(enr.studentId, {
+              id: enr.studentId,
+              fullName: enr.studentName || 'Student',
+              email: '',
+              phone: '',
+              admissionNo: enr.admissionNo,
+              isMinor: false,
+              roles: [{ orgId: enr.orgId || orgId, role: 'student' }],
+              avatarInitials: (enr.studentName || 'ST').slice(0, 2).toUpperCase(),
+              approved: true,
+              notificationsEnabled: { push: true, email: false, sms: false, whatsapp: false },
+            });
+          }
+        }
+
+        for (const p of state.profiles) {
+          if (p.linkedChildIds?.some((cid) => studentIds.has(cid))) {
+            matchedById.set(p.id, p);
+          }
+        }
+
+        recipientProfiles = Array.from(matchedById.values());
       } else if (data.scope === 'parents') {
         recipientProfiles = state.profiles.filter(
           (p) =>

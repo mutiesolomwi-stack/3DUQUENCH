@@ -115,7 +115,13 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
     );
   }
 
-  if ((role === 'school_admin' || role === 'system_admin') && want('memberships')) {
+  if (
+    (role === 'school_admin' ||
+      role === 'system_admin' ||
+      role === 'teacher' ||
+      role === 'assistant') &&
+    want('memberships')
+  ) {
     tasks.push(
       (async () => {
         const memQuery =
