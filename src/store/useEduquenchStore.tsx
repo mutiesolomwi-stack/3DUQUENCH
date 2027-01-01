@@ -136,6 +136,8 @@ import type {
   PaymentRecord,
   Profile,
   ReportExportRecord,
+  DemoRequestStatus,
+  SchoolDemoRequest,
   UserRole,
 } from '../types/eduquench';
 
@@ -360,6 +362,11 @@ interface EduquenchContextValue {
     orgId: string,
     status: 'approved' | 'suspended',
     reason?: string
+  ) => Promise<ActionResult>;
+  updateDemoRequestStatus: (
+    demoId: string,
+    status: DemoRequestStatus,
+    adminNotes?: string
   ) => Promise<ActionResult>;
   updateOrgSettings: (orgId: string, patch: { smsBudgetKES?: number; brandLabel?: string; whatsappEnabled?: boolean }) => void;
   sendChatMessage: (input: {
@@ -1562,6 +1569,11 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               )
             : prev.notifications,
           payments: mergePayments(prev.payments, snap.payments),
+          demoRequests: snap.demoRequests
+            ? mergeById(prev.demoRequests || [], snap.demoRequests).sort(
+                (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+              )
+            : prev.demoRequests,
           lastUpdatedAt: snap.fetchedAt,
         };
       });
@@ -1675,6 +1687,9 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               {
                 table: 'organizations',
               },
+              {
+                table: 'demo_requests',
+              },
             ]
           : session.activeRole === 'school_admin'
             ? [
@@ -1712,6 +1727,11 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         if (signal.table === 'payments' || signal.table === 'enrollments' || signal.table === 'entitlements') {
           void refreshWorkspaceData('enrollments');
+          void refreshWorkspaceData('notifications');
+          return;
+        }
+        if (signal.table === 'demo_requests') {
+          void refreshWorkspaceData('demo_requests');
           void refreshWorkspaceData('notifications');
           return;
         }
@@ -5759,6 +5779,106 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [currentUser, session, state.organizations]
   );
 
+  useEffect(() => {
+    const onLocalDemoCreated = (event: Event) => {
+      const detail = (event as CustomEvent<Partial<SchoolDemoRequest>>).detail;
+      if (!detail || !detail.schoolName) return;
+      const demoId = detail.id || `inq-${Date.now()}`;
+      const createdAt = detail.createdAt || new Date().toISOString();
+      const record: SchoolDemoRequest = {
+        id: demoId,
+        schoolName: detail.schoolName,
+        contactName: detail.contactName || 'Unknown contact',
+        role: detail.role || 'Principal / Deputy',
+        phone: detail.phone || '',
+        email: detail.email || '',
+        studentCount: detail.studentCount || '150–400',
+        model: detail.model || 'School term subscription',
+        notes: detail.notes,
+        status: 'new',
+        createdAt,
+      };
+      setState((prev) => {
+        const sysAdmins = prev.profiles.filter((p) =>
+          p.roles.some((r) => r.role === 'system_admin')
+        );
+        const newNotifications: NotificationItem[] = sysAdmins.map((admin) => ({
+          id: `notif-demo-${demoId}-${admin.id}`,
+          orgId: admin.roles.find((r) => r.role === 'system_admin')?.orgId || prev.organizations[0]?.id,
+          userId: admin.id,
+          title: 'New school demo request',
+          body: `${record.schoolName} — ${record.contactName} (${record.role}) requested a walkthrough (${record.studentCount} learners · ${record.model}). Phone: ${record.phone} · Email: ${record.email}.`,
+          channel: 'in_app',
+          category: 'general',
+          eventType: 'demo.requested',
+          actionLabel: 'Review demo',
+          actionTarget: 'dashboard',
+          critical: true,
+          read: false,
+          createdAt,
+        }));
+        const existingDemo = prev.demoRequests || [];
+        return {
+          ...prev,
+          demoRequests: [record, ...existingDemo.filter((d) => d.id !== record.id)],
+          notifications: [...newNotifications, ...prev.notifications],
+          lastUpdatedAt: createdAt,
+        };
+      });
+    };
+    window.addEventListener('eduquench:demo-request-created', onLocalDemoCreated);
+    return () => window.removeEventListener('eduquench:demo-request-created', onLocalDemoCreated);
+  }, []);
+
+  const updateDemoRequestStatus = useCallback(
+    async (
+      demoId: string,
+      status: DemoRequestStatus,
+      adminNotes?: string
+    ): Promise<ActionResult> => {
+      if (!session || !currentUser || session.activeRole !== 'system_admin') {
+        return { ok: false, message: 'Only a System Admin can update demo requests.' };
+      }
+      const cleanNotes = (adminNotes ?? '').trim() || undefined;
+      const nowIso = new Date().toISOString();
+
+      if (supabase && isSupabaseConfigured() && /^[0-9a-f-]{36}$/i.test(demoId)) {
+        const { error } = await supabase
+          .from('demo_requests')
+          .update({
+            status,
+            admin_notes: cleanNotes ?? null,
+            reviewed_by: currentUser.id,
+            reviewed_at: nowIso,
+          })
+          .eq('id', demoId);
+        if (error) {
+          return { ok: false, message: error.message || 'Could not update demo request status.' };
+        }
+      }
+
+      setState((prev) => ({
+        ...prev,
+        demoRequests: (prev.demoRequests || []).map((d) =>
+          d.id === demoId
+            ? {
+                ...d,
+                status,
+                adminNotes: cleanNotes ?? d.adminNotes,
+                reviewedBy: currentUser.id,
+                reviewedAt: nowIso,
+                updatedAt: nowIso,
+              }
+            : d
+        ),
+        lastUpdatedAt: nowIso,
+      }));
+
+      return { ok: true, message: `Demo request marked as ${status}.` };
+    },
+    [currentUser, session]
+  );
+
   const updateOrgSettings = useCallback(
     (
       orgId: string,
@@ -8240,6 +8360,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         updateClassRules,
         grantExemption,
         approveOrganization,
+        updateDemoRequestStatus,
         updateOrgSettings,
         sendChatMessage,
         togglePinMessage,

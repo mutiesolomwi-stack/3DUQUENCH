@@ -26,8 +26,10 @@ import {
   teacherCodeLoginSchema,
 } from './src/lib/schemas/teacherOnboarding';
 import { normalizeKenyanPhone } from './src/lib/schemas/invitations';
+import { schoolDemoRequestSchema } from './src/lib/schemas/demoRequests';
 
 const teacherLoginAttempts = new Map<string, { count: number; resetAt: number }>();
+const demoRequestAttempts = new Map<string, { count: number; resetAt: number }>();
 
 function buildTeacherSyntheticEmail(teacherCode: string): string {
   const clean = teacherCode.trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
@@ -2069,6 +2071,203 @@ async function createApp() {
       res.status(500).json({
         ok: false,
         message: err instanceof Error ? err.message : 'Teacher sign-in failed.',
+      });
+    }
+  });
+
+  app.post('/api/demo-requests', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const forwarded = String(req.headers['x-forwarded-for'] || '');
+      const clientKey = forwarded ? forwarded.split(',')[0].trim() : req.socket.remoteAddress || 'unknown';
+      const now = Date.now();
+      const windowMs = 15 * 60 * 1000;
+      const bucket = demoRequestAttempts.get(clientKey);
+      if (!bucket || now > bucket.resetAt) {
+        demoRequestAttempts.set(clientKey, { count: 1, resetAt: now + windowMs });
+      } else if (bucket.count >= 5) {
+        res.status(429).json({
+          ok: false,
+          message: 'Too many demo requests submitted recently. Please wait a few minutes and try again.',
+        });
+        return;
+      } else {
+        bucket.count += 1;
+      }
+
+      const parsed = schoolDemoRequestSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          message: parsed.error.issues[0]?.message || 'Please check your booking details.',
+        });
+        return;
+      }
+
+      const data = parsed.data;
+      if (data.website && data.website.trim().length > 0) {
+        res.status(200).json({
+          ok: true,
+          id: `ignored-${Date.now()}`,
+          createdAt: new Date().toISOString(),
+          notifiedCount: 0,
+          emailSent: false,
+          message: 'Demo request received.',
+        });
+        return;
+      }
+
+      const url =
+        process.env.SUPABASE_URL ||
+        process.env.VITE_SUPABASE_URL ||
+        process.env.NEXT_PUBLIC_SUPABASE_URL ||
+        '';
+      const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+
+      if (!url || !serviceKey) {
+        res.status(503).json({
+          ok: false,
+          code: 'service_role_missing',
+          message: 'Server booking persistence requires SUPABASE_SERVICE_ROLE_KEY.',
+        });
+        return;
+      }
+
+      const admin = createClient(url, serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+
+      const { data: inserted, error: insertErr } = await admin
+        .from('demo_requests')
+        .insert({
+          school_name: data.schoolName,
+          contact_name: data.contactName,
+          contact_role: data.role,
+          phone: data.phone,
+          email: data.email,
+          student_count: data.studentCount,
+          billing_model: data.model,
+          notes: data.notes || null,
+          status: 'new',
+        })
+        .select('id, created_at')
+        .single();
+
+      if (insertErr) {
+        res.status(502).json({
+          ok: false,
+          code: insertErr.code || 'db_error',
+          message: insertErr.message,
+        });
+        return;
+      }
+
+      const demoId = String(inserted.id);
+      const createdAt = String(inserted.created_at || new Date().toISOString());
+
+      const { data: sysAdminMems } = await admin
+        .from('memberships')
+        .select('user_id, org_id')
+        .eq('role', 'system_admin');
+
+      const { data: fallbackOrg } = await admin
+        .from('organizations')
+        .select('id')
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      const uniqueAdmins = new Map<string, string>();
+      for (const mem of (sysAdminMems || []) as Array<{ user_id?: string; org_id?: string }>) {
+        const uid = String(mem.user_id || '');
+        const oid = String(mem.org_id || fallbackOrg?.id || '');
+        if (uid && oid && !uniqueAdmins.has(uid)) {
+          uniqueAdmins.set(uid, oid);
+        }
+      }
+
+      const notesSuffix = data.notes ? ` Notes: ${data.notes.slice(0, 240)}` : '';
+      const notificationRows = Array.from(uniqueAdmins.entries()).map(([userId, orgId]) => ({
+        org_id: orgId,
+        user_id: userId,
+        title: 'New school demo request',
+        body: `${data.schoolName} — ${data.contactName} (${data.role}) requested a walkthrough (${data.studentCount} learners · ${data.model}). Phone: ${data.phone} · Email: ${data.email}.${notesSuffix}`,
+        channel: 'in_app',
+        category: 'general',
+        event_type: 'demo.requested',
+        action_label: 'Review demo',
+        action_target: 'dashboard',
+        critical: true,
+        is_read: false,
+        idempotency_key: `demo_request:${demoId}:${userId}`,
+      }));
+
+      let notifiedCount = 0;
+      if (notificationRows.length > 0) {
+        const { error: notifErr } = await admin
+          .from('notifications')
+          .upsert(notificationRows, { onConflict: 'idempotency_key', ignoreDuplicates: true });
+        if (!notifErr) {
+          notifiedCount = notificationRows.length;
+        }
+      }
+
+      let emailSent = false;
+      const resendKey = process.env.RESEND_API_KEY;
+      const fromEmail = process.env.EMAIL_FROM;
+      if (resendKey && fromEmail && uniqueAdmins.size > 0) {
+        const { data: adminProfiles } = await admin
+          .from('profiles')
+          .select('id, full_name, email')
+          .in('id', Array.from(uniqueAdmins.keys()));
+
+        const emailTargets = (
+          (adminProfiles || []) as Array<{ full_name?: string; email?: string }>
+        ).filter((p) => p.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email));
+
+        for (const target of emailTargets) {
+          try {
+            const subject = `New school demo request: ${data.schoolName}`;
+            const bodyText = `${data.schoolName} — ${data.contactName} (${data.role}) requested a walkthrough (${data.studentCount} learners · ${data.model}).\nPhone: ${data.phone}\nEmail: ${data.email}${notesSuffix}`;
+            const emailRes = await fetch('https://api.resend.com/emails', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${resendKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                from: fromEmail,
+                to: [target.email],
+                subject,
+                html: buildBrandedEmailHtml({
+                  recipientName: target.full_name || 'System Admin',
+                  subject,
+                  body: bodyText,
+                  actionLabel: process.env.APP_URL ? 'Review in System Admin' : undefined,
+                  actionUrl: process.env.APP_URL || undefined,
+                }),
+                text: bodyText,
+              }),
+            });
+            if (emailRes.ok) emailSent = true;
+          } catch {
+            // Non-fatal: in-app notification is already stored
+          }
+        }
+      }
+
+      res.status(201).json({
+        ok: true,
+        id: demoId,
+        createdAt,
+        notifiedCount,
+        emailSent,
+        message: 'Your demo request has been received and our System Admin team has been notified.',
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unable to submit demo request.',
       });
     }
   });

@@ -11,6 +11,7 @@ import type {
   Organization,
   PaymentRecord,
   Profile,
+  SchoolDemoRequest,
   UserRole,
 } from '../../types/eduquench';
 
@@ -38,6 +39,7 @@ export interface CriticalWorkspaceSnapshot {
   linkedChildIds?: string[];
   parentChildLinks?: Record<string, string[]>;
   schoolProfiles?: Profile[];
+  demoRequests?: SchoolDemoRequest[];
 }
 
 export async function fetchCriticalWorkspaceSnapshot(params: {
@@ -796,6 +798,43 @@ export async function fetchCriticalWorkspaceSnapshot(params: {
           createdAt: String(row.created_at || new Date().toISOString()),
           expiresAt: row.expires_at ? String(row.expires_at) : undefined,
           refundReason: row.refund_reason ? String(row.refund_reason) : undefined,
+        }));
+      })()
+    );
+  }
+
+  if (role === 'system_admin' && want('demo_requests')) {
+    tasks.push(
+      (async () => {
+        const { data, error } = await supabase!
+          .from('demo_requests')
+          .select(
+            'id, school_name, contact_name, contact_role, phone, email, student_count, billing_model, notes, status, reviewed_by, reviewed_at, admin_notes, created_at, updated_at'
+          )
+          .order('created_at', { ascending: false })
+          .limit(200);
+        if (error) {
+          if (!/does not exist|schema cache|PGRST205/i.test(error.message || '')) {
+            errors.push(`demo_requests: ${error.message}`);
+          }
+          return;
+        }
+        snapshot.demoRequests = ((data as Array<Record<string, unknown>>) || []).map((row) => ({
+          id: String(row.id),
+          schoolName: String(row.school_name || ''),
+          contactName: String(row.contact_name || ''),
+          role: String(row.contact_role || 'Principal / Deputy'),
+          phone: String(row.phone || ''),
+          email: String(row.email || ''),
+          studentCount: String(row.student_count || '150–400'),
+          model: (row.billing_model as SchoolDemoRequest['model']) || 'School term subscription',
+          notes: row.notes ? String(row.notes) : undefined,
+          status: (row.status as SchoolDemoRequest['status']) || 'new',
+          reviewedBy: row.reviewed_by ? String(row.reviewed_by) : undefined,
+          reviewedAt: row.reviewed_at ? String(row.reviewed_at) : undefined,
+          adminNotes: row.admin_notes ? String(row.admin_notes) : undefined,
+          createdAt: String(row.created_at || new Date().toISOString()),
+          updatedAt: row.updated_at ? String(row.updated_at) : undefined,
         }));
       })()
     );

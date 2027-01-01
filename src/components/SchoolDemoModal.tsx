@@ -1,13 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { CheckCircle2, X } from 'lucide-react';
+import { CheckCircle2, Loader2, X } from 'lucide-react';
 import { iosSpringSheet } from '../lib/motion';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import {
+  DEMO_ROLES,
+  INQUIRY_MODELS,
+  STUDENT_COUNT_BANDS,
+  schoolDemoRequestSchema,
+} from '../lib/schemas/demoRequests';
 
-export type InquiryModel =
-  | 'Free pilot tier'
-  | 'School term subscription'
-  | 'Per-student fee'
-  | 'Commission on class fees';
+export type InquiryModel = (typeof INQUIRY_MODELS)[number];
 
 interface SchoolDemoModalProps {
   open: boolean;
@@ -26,9 +29,22 @@ interface SavedInquiry {
   model: InquiryModel;
   notes: string;
   createdAt: string;
+  adminNotified: boolean;
+  emailSent: boolean;
+  deliveryMode: 'server' | 'rpc' | 'local';
 }
 
 const STORAGE_KEY = 'eduquench_school_inquiries';
+
+function saveLocalInquiryBackup(record: SavedInquiry) {
+  try {
+    const existingRaw = window.localStorage.getItem(STORAGE_KEY);
+    const existing: SavedInquiry[] = existingRaw ? JSON.parse(existingRaw) : [];
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify([record, ...existing].slice(0, 50)));
+  } catch {
+    // Ignore storage quota errors in restricted browsing modes
+  }
+}
 
 export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
   open,
@@ -37,13 +53,15 @@ export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
 }) => {
   const [schoolName, setSchoolName] = useState('');
   const [contactName, setContactName] = useState('');
-  const [role, setRole] = useState('Principal / Deputy');
+  const [role, setRole] = useState<string>(DEMO_ROLES[0]);
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
-  const [studentCount, setStudentCount] = useState('150–400');
+  const [studentCount, setStudentCount] = useState<string>(STUDENT_COUNT_BANDS[2]);
   const [model, setModel] = useState<InquiryModel>(defaultModel);
   const [notes, setNotes] = useState('');
+  const [website, setWebsite] = useState(''); // Honeypot
   const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState<SavedInquiry | null>(null);
 
   useEffect(() => {
@@ -53,67 +71,180 @@ export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !submitting) onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, submitting]);
 
   const handleClose = () => {
+    if (submitting) return;
     setError(null);
     setSubmitted(null);
     onClose();
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-
-    if (!schoolName.trim()) {
-      setError('Please enter your school or programme name.');
-      return;
-    }
-    if (!contactName.trim()) {
-      setError('Please enter the contact person’s name.');
-      return;
-    }
-    const cleanPhone = phone.replace(/\s+/g, '');
-    if (!/^(?:\+254|254|0)[17]\d{8}$/.test(cleanPhone)) {
-      setError('Please enter a valid Kenyan mobile number (e.g. +254712345678 or 0712345678).');
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setError('Please enter a valid email address.');
-      return;
-    }
-
-    const record: SavedInquiry = {
-      id: `inq-${Date.now()}`,
-      schoolName: schoolName.trim(),
-      contactName: contactName.trim(),
-      role,
-      phone: cleanPhone,
-      email: email.trim(),
-      studentCount,
-      model,
-      notes: notes.trim(),
-      createdAt: new Date().toISOString(),
-    };
-
-    try {
-      const existingRaw = window.localStorage.getItem(STORAGE_KEY);
-      const existing: SavedInquiry[] = existingRaw ? JSON.parse(existingRaw) : [];
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify([record, ...existing]));
-    } catch {
-      // Ignore storage quota errors in restricted browsing modes
-    }
-
-    setSubmitted(record);
+  const resetForm = () => {
     setSchoolName('');
     setContactName('');
     setPhone('');
     setEmail('');
     setNotes('');
+    setWebsite('');
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    setError(null);
+
+    const parsed = schoolDemoRequestSchema.safeParse({
+      schoolName,
+      contactName,
+      role,
+      phone,
+      email,
+      studentCount,
+      model,
+      notes,
+      website,
+    });
+
+    if (!parsed.success) {
+      setError(parsed.error.issues[0]?.message || 'Please check your booking details.');
+      return;
+    }
+
+    const payload = parsed.data;
+    setSubmitting(true);
+
+    try {
+      // 1. Primary path: server API route (rate-limited, saves booking, notifies all System Admins + optional email)
+      let apiHandled = false;
+      try {
+        const res = await fetch('/api/demo-requests', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const json = (await res.json()) as {
+            ok?: boolean;
+            id?: string;
+            createdAt?: string;
+            notifiedCount?: number;
+            emailSent?: boolean;
+            code?: string;
+            message?: string;
+          };
+
+          if (res.ok && json.ok) {
+            const record: SavedInquiry = {
+              id: json.id || `inq-${Date.now()}`,
+              schoolName: payload.schoolName,
+              contactName: payload.contactName,
+              role: payload.role,
+              phone: payload.phone,
+              email: payload.email,
+              studentCount: payload.studentCount,
+              model: payload.model,
+              notes: payload.notes,
+              createdAt: json.createdAt || new Date().toISOString(),
+              adminNotified: (json.notifiedCount ?? 0) > 0,
+              emailSent: Boolean(json.emailSent),
+              deliveryMode: 'server',
+            };
+            saveLocalInquiryBackup(record);
+            setSubmitted(record);
+            resetForm();
+            apiHandled = true;
+          } else if (res.status === 400 || res.status === 429) {
+            setError(json.message || 'Please check your booking details and try again.');
+            apiHandled = true;
+          } else if (json.code !== 'service_role_missing' && res.status !== 404) {
+            // Try RPC fallback if backend table/service-role isn't ready; otherwise surface error
+            console.warn('Demo API route returned non-ok status:', res.status, json.message);
+          }
+        }
+      } catch {
+        // Network or static preview without Node API route — fall through to Supabase RPC
+      }
+
+      if (apiHandled) return;
+
+      // 2. Fallback path: direct Supabase SECURITY DEFINER RPC (persists booking & notifies System Admins)
+      if (supabase && isSupabaseConfigured()) {
+        const { data, error: rpcErr } = await supabase.rpc('submit_school_demo_request', {
+          p_school_name: payload.schoolName,
+          p_contact_name: payload.contactName,
+          p_contact_role: payload.role,
+          p_phone: payload.phone,
+          p_email: payload.email,
+          p_student_count: payload.studentCount,
+          p_billing_model: payload.model,
+          p_notes: payload.notes || null,
+        });
+
+        if (rpcErr) {
+          setError(
+            rpcErr.message.includes('submit_school_demo_request')
+              ? 'Demo booking service is being updated. Please try again shortly.'
+              : rpcErr.message
+          );
+          return;
+        }
+
+        const result = (data || {}) as {
+          id?: string;
+          created_at?: string;
+          notified_count?: number;
+        };
+
+        const record: SavedInquiry = {
+          id: result.id || `inq-${Date.now()}`,
+          schoolName: payload.schoolName,
+          contactName: payload.contactName,
+          role: payload.role,
+          phone: payload.phone,
+          email: payload.email,
+          studentCount: payload.studentCount,
+          model: payload.model,
+          notes: payload.notes,
+          createdAt: result.created_at || new Date().toISOString(),
+          adminNotified: (result.notified_count ?? 0) > 0,
+          emailSent: false,
+          deliveryMode: 'rpc',
+        };
+        saveLocalInquiryBackup(record);
+        setSubmitted(record);
+        resetForm();
+        return;
+      }
+
+      // 3. Offline / local-only preview fallback (when Supabase is not configured)
+      const record: SavedInquiry = {
+        id: `inq-${Date.now()}`,
+        schoolName: payload.schoolName,
+        contactName: payload.contactName,
+        role: payload.role,
+        phone: payload.phone,
+        email: payload.email,
+        studentCount: payload.studentCount,
+        model: payload.model,
+        notes: payload.notes,
+        createdAt: new Date().toISOString(),
+        adminNotified: false,
+        emailSent: false,
+        deliveryMode: 'local',
+      };
+      saveLocalInquiryBackup(record);
+      window.dispatchEvent(new CustomEvent('eduquench:demo-request-created', { detail: record }));
+      setSubmitted(record);
+      resetForm();
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -147,14 +278,15 @@ export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
                   id="school-demo-title"
                   className="mt-1 text-[22px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]"
                 >
-                  {submitted ? 'Demo request saved' : 'Book a school demo & pricing'}
+                  {submitted ? 'Demo request sent' : 'Book a school demo & pricing'}
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={handleClose}
+                disabled={submitting}
                 aria-label="Close demo request modal"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--tone-ink-subtle)] transition-colors hover:bg-[var(--tone-paper-muted)] hover:text-[var(--tone-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--tone-ink-subtle)] transition-colors hover:bg-[var(--tone-paper-muted)] hover:text-[var(--tone-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)] disabled:opacity-50"
               >
                 <X className="h-4 w-4" strokeWidth={1.8} />
               </button>
@@ -177,9 +309,21 @@ export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
                         <strong className="font-medium text-[var(--tone-ink)]">
                           {submitted.schoolName}
                         </strong>{' '}
-                        ({submitted.model}, {submitted.studentCount} learners). You will hear back
-                        via {submitted.email} or {submitted.phone} to schedule a Google Meet
-                        walkthrough and Safaricom Daraja Paybill/Till onboarding checklist.
+                        ({submitted.model}, {submitted.studentCount} learners).{' '}
+                        {submitted.deliveryMode !== 'local'
+                          ? submitted.adminNotified
+                            ? 'Our System Admin team has been notified immediately and will reach out via '
+                            : 'Your booking is now in the System Admin queue and our team will reach out via '
+                          : 'Your booking has been saved locally and queued for review. We will contact you via '}
+                        {submitted.email} or {submitted.phone} to schedule a Google Meet walkthrough
+                        and Safaricom Daraja Paybill/Till onboarding checklist.
+                      </p>
+                      <p className="mt-3 text-[12px] font-medium text-[var(--tone-ink-subtle)]">
+                        Reference:{' '}
+                        <span className="font-mono-code text-[var(--tone-accent)]">
+                          {submitted.id.slice(0, 8).toUpperCase()}
+                        </span>
+                        {submitted.emailSent ? ' · Email alert sent to System Admin' : ''}
                       </p>
                     </div>
                   </div>
@@ -197,9 +341,22 @@ export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
             ) : (
               <form onSubmit={handleSubmit} noValidate className="mt-5 space-y-4">
                 <p className="text-[14px] leading-[1.55] text-[var(--tone-ink-muted)]">
-                  Share a few details about your school or holiday revision programme. We’ll tailor
-                  term pricing in KES and walk through Daraja setup live.
+                  Share a few details about your school or holiday revision programme. We’ll notify
+                  our System Admin team right away to schedule your walkthrough and tailor term
+                  pricing in KES.
                 </p>
+
+                {/* Invisible honeypot field against automated spam */}
+                <input
+                  type="text"
+                  name="website"
+                  value={website}
+                  onChange={(e) => setWebsite(e.target.value)}
+                  tabIndex={-1}
+                  autoComplete="off"
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -left-[9999px] h-0 w-0 opacity-0"
+                />
 
                 <div className="grid gap-3.5 sm:grid-cols-2">
                   <label className="block sm:col-span-2">
@@ -210,8 +367,9 @@ export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
                       type="text"
                       value={schoolName}
                       onChange={(e) => setSchoolName(e.target.value)}
+                      disabled={submitting}
                       placeholder="e.g. Starehe Horizon Academy"
-                      className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 sm:text-[14px]"
+                      className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 disabled:opacity-60 sm:text-[14px]"
                     />
                   </label>
 
@@ -223,8 +381,9 @@ export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
                       type="text"
                       value={contactName}
                       onChange={(e) => setContactName(e.target.value)}
+                      disabled={submitting}
                       placeholder="e.g. Grace Mwangi"
-                      className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 sm:text-[14px]"
+                      className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 disabled:opacity-60 sm:text-[14px]"
                     />
                   </label>
 
@@ -235,12 +394,14 @@ export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
                     <select
                       value={role}
                       onChange={(e) => setRole(e.target.value)}
-                      className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3 text-base text-[var(--tone-ink)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 sm:text-[14px]"
+                      disabled={submitting}
+                      className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3 text-base text-[var(--tone-ink)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 disabled:opacity-60 sm:text-[14px]"
                     >
-                      <option>Principal / Deputy</option>
-                      <option>Bursar / Accountant</option>
-                      <option>Teacher / HOD</option>
-                      <option>IT / School Admin</option>
+                      {DEMO_ROLES.map((r) => (
+                        <option key={r} value={r}>
+                          {r}
+                        </option>
+                      ))}
                     </select>
                   </label>
 
@@ -252,8 +413,9 @@ export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
                       type="tel"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
+                      disabled={submitting}
                       placeholder="+254712345678"
-                      className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 sm:text-[14px]"
+                      className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 disabled:opacity-60 sm:text-[14px]"
                     />
                   </label>
 
@@ -265,8 +427,9 @@ export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
+                      disabled={submitting}
                       placeholder="principal@school.ac.ke"
-                      className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 sm:text-[14px]"
+                      className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 disabled:opacity-60 sm:text-[14px]"
                     />
                   </label>
 
@@ -277,12 +440,14 @@ export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
                     <select
                       value={studentCount}
                       onChange={(e) => setStudentCount(e.target.value)}
-                      className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3 text-base text-[var(--tone-ink)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 sm:text-[14px]"
+                      disabled={submitting}
+                      className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3 text-base text-[var(--tone-ink)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 disabled:opacity-60 sm:text-[14px]"
                     >
-                      <option>Under 50</option>
-                      <option>50–150</option>
-                      <option>150–400</option>
-                      <option>400+</option>
+                      {STUDENT_COUNT_BANDS.map((band) => (
+                        <option key={band} value={band}>
+                          {band}
+                        </option>
+                      ))}
                     </select>
                   </label>
 
@@ -293,12 +458,14 @@ export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
                     <select
                       value={model}
                       onChange={(e) => setModel(e.target.value as InquiryModel)}
-                      className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3 text-base text-[var(--tone-ink)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 sm:text-[14px]"
+                      disabled={submitting}
+                      className="h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3 text-base text-[var(--tone-ink)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 disabled:opacity-60 sm:text-[14px]"
                     >
-                      <option value="Free pilot tier">Free pilot tier</option>
-                      <option value="School term subscription">School term subscription</option>
-                      <option value="Per-student fee">Per-student fee</option>
-                      <option value="Commission on class fees">Commission on class fees</option>
+                      {INQUIRY_MODELS.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
                     </select>
                   </label>
 
@@ -310,8 +477,9 @@ export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
                       rows={2}
                       value={notes}
                       onChange={(e) => setNotes(e.target.value)}
+                      disabled={submitting}
                       placeholder="Current platform (Google Meet / Teams) or Paybill/Till status"
-                      className="w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 py-2.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 sm:text-[14px]"
+                      className="w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 py-2.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-subtle)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 disabled:opacity-60 sm:text-[14px]"
                     />
                   </label>
                 </div>
@@ -329,15 +497,18 @@ export const SchoolDemoModal: React.FC<SchoolDemoModalProps> = ({
                   <button
                     type="button"
                     onClick={handleClose}
-                    className="inline-flex h-11 items-center rounded-full border border-[var(--tone-border)] px-5 text-[14px] font-medium text-[var(--tone-ink-muted)] transition-colors hover:border-[var(--tone-border-strong)] hover:text-[var(--tone-ink)]"
+                    disabled={submitting}
+                    className="inline-flex h-11 items-center rounded-full border border-[var(--tone-border)] px-5 text-[14px] font-medium text-[var(--tone-ink-muted)] transition-colors hover:border-[var(--tone-border-strong)] hover:text-[var(--tone-ink)] disabled:opacity-50"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="inline-flex h-11 items-center rounded-full bg-[var(--tone-accent)] px-6 text-[14px] font-medium text-[var(--tone-ink-on-accent)] transition-colors hover:bg-[var(--tone-accent-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)] focus-visible:ring-offset-2"
+                    disabled={submitting}
+                    className="inline-flex h-11 items-center gap-2 rounded-full bg-[var(--tone-accent)] px-6 text-[14px] font-medium text-[var(--tone-ink-on-accent)] transition-colors hover:bg-[var(--tone-accent-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)] focus-visible:ring-offset-2 disabled:opacity-70"
                   >
-                    Request walkthrough
+                    {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                    <span>{submitting ? 'Sending request…' : 'Request walkthrough'}</span>
                   </button>
                 </div>
               </form>

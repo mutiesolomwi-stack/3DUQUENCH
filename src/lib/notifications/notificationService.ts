@@ -182,6 +182,7 @@ export type NotificationKind =
   | 'class_starting_soon'
   | 'attendance_updated'
   | 'invitation_or_approval'
+  | 'demo_request'
   | 'general';
 
 export type NotificationVisualTone = 'accent' | 'success' | 'warning' | 'danger' | 'neutral';
@@ -196,6 +197,16 @@ export interface NotificationMeta {
 export function getNotificationMeta(item: Pick<NotificationItem, 'category' | 'eventType' | 'title' | 'body' | 'critical'>): NotificationMeta {
   const event = (item.eventType || '').toLowerCase();
   const text = `${item.title} ${item.body}`.toLowerCase();
+
+  // 0. School demo booking request (System Admin alert)
+  if (event.startsWith('demo.') || text.includes('demo request')) {
+    return {
+      kind: 'demo_request',
+      label: 'Demo request',
+      icon: CalendarClock,
+      tone: 'accent',
+    };
+  }
 
   // 1. Payment confirmed / updated
   if (event.startsWith('payment.') || item.category === 'payments') {

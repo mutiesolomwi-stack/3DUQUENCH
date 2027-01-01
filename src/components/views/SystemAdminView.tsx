@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Building2,
+  CalendarClock,
   CreditCard,
   ShieldCheck,
   Users,
@@ -14,7 +15,27 @@ import { DrawerField, DrawerSection, RecordDrawer } from '../ui/RecordDrawer';
 import { StatusText, type SemanticTone } from '../ui/StatusText';
 import { formatDateShort, formatKES } from '../../lib/verification';
 import { KENYAN_COUNTIES } from '../../lib/constants/kenyanCounties';
-import type { Organization, PaymentRecord } from '../../types/eduquench';
+import type {
+  DemoRequestStatus,
+  Organization,
+  PaymentRecord,
+  SchoolDemoRequest,
+} from '../../types/eduquench';
+
+function getDemoStatusMeta(status: DemoRequestStatus): { tone: SemanticTone; label: string } {
+  switch (status) {
+    case 'new':
+      return { tone: 'warning', label: 'New request' };
+    case 'contacted':
+      return { tone: 'accent', label: 'Contacted' };
+    case 'scheduled':
+      return { tone: 'success', label: 'Scheduled' };
+    case 'converted':
+      return { tone: 'success', label: 'Converted' };
+    case 'archived':
+      return { tone: 'neutral', label: 'Archived' };
+  }
+}
 
 function getOrgStatusMeta(status: Organization['status']): { tone: SemanticTone; label: string } {
   if (status === 'approved') return { tone: 'success', label: 'Approved' };
@@ -37,16 +58,60 @@ function getInitials(name: string): string {
  * can review schools and refunds without ever losing table page or filter state.
  */
 export const SystemAdminView: React.FC = () => {
-  const { state, approveOrganization, approveRefundStage, verifyAuditChain } = useEduquench();
+  const {
+    state,
+    approveOrganization,
+    approveRefundStage,
+    updateDemoRequestStatus,
+    verifyAuditChain,
+  } = useEduquench();
   const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'suspended'>('all');
+  const [demoFilter, setDemoFilter] = useState<'all' | DemoRequestStatus>('all');
   const [countyFilter, setCountyFilter] = useState<string>('all');
   const [selectedOrgId, setSelectedOrgId] = useState<string | null>(null);
   const [orgDrawerTab, setOrgDrawerTab] = useState<string>('overview');
   const [selectedRefundId, setSelectedRefundId] = useState<string | null>(null);
+  const [selectedDemoId, setSelectedDemoId] = useState<string | null>(null);
+  const [demoNotesDraft, setDemoNotesDraft] = useState('');
+  const [busyDemoId, setBusyDemoId] = useState<string | null>(null);
   const [decliningOrgId, setDecliningOrgId] = useState<string | null>(null);
   const [declineReason, setDeclineReason] = useState('');
   const [busyOrgId, setBusyOrgId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const demoRequests = useMemo(() => state.demoRequests || [], [state.demoRequests]);
+  const demoCounts = useMemo(
+    () => ({
+      all: demoRequests.length,
+      new: demoRequests.filter((d) => d.status === 'new').length,
+      contacted: demoRequests.filter((d) => d.status === 'contacted').length,
+      scheduled: demoRequests.filter((d) => d.status === 'scheduled').length,
+      converted: demoRequests.filter((d) => d.status === 'converted').length,
+      archived: demoRequests.filter((d) => d.status === 'archived').length,
+    }),
+    [demoRequests]
+  );
+  const visibleDemoRequests = useMemo(
+    () =>
+      demoRequests.filter((d) => demoFilter === 'all' || d.status === demoFilter),
+    [demoFilter, demoRequests]
+  );
+  const selectedDemo = useMemo(
+    () => demoRequests.find((d) => d.id === selectedDemoId) || null,
+    [demoRequests, selectedDemoId]
+  );
+
+  const handleUpdateDemo = async (
+    demoId: string,
+    status: DemoRequestStatus,
+    notesOverride?: string
+  ) => {
+    setBusyDemoId(demoId);
+    setFeedback(null);
+    const res = await updateDemoRequestStatus(demoId, status, notesOverride ?? demoNotesDraft);
+    setBusyDemoId(null);
+    setFeedback({ ok: res.ok, text: res.message });
+  };
 
   const handleReviewOrg = async (
     orgId: string,
@@ -237,6 +302,64 @@ export const SystemAdminView: React.FC = () => {
     },
   ];
 
+  const demoColumns: DataTableColumn<SchoolDemoRequest>[] = [
+    {
+      id: 'school',
+      header: 'School & contact',
+      cell: (d) => (
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-muted)] text-[11.5px] font-semibold text-[var(--tone-accent)]">
+            {getInitials(d.schoolName)}
+          </span>
+          <div className="min-w-0">
+            <p className="truncate font-medium text-[var(--tone-ink)]">{d.schoolName}</p>
+            <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">
+              {d.contactName} · {d.role}
+            </p>
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'contact',
+      header: 'Contact details',
+      cell: (d) => (
+        <div className="min-w-0">
+          <p className="truncate font-mono-code text-[12px] text-[var(--tone-ink)]">{d.phone}</p>
+          <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">{d.email}</p>
+        </div>
+      ),
+    },
+    {
+      id: 'plan',
+      header: 'Size & model',
+      cell: (d) => (
+        <div className="min-w-0">
+          <p className="truncate text-[13px] text-[var(--tone-ink)]">{d.studentCount} learners</p>
+          <p className="truncate text-[12px] text-[var(--tone-ink-subtle)]">{d.model}</p>
+        </div>
+      ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      cell: (d) => {
+        const meta = getDemoStatusMeta(d.status);
+        return <StatusText tone={meta.tone} label={meta.label} compact />;
+      },
+    },
+    {
+      id: 'submitted',
+      header: 'Requested',
+      align: 'right',
+      cell: (d) => (
+        <span className="whitespace-nowrap text-[12.5px] text-[var(--tone-ink-subtle)]">
+          {formatDateShort(d.createdAt)}
+        </span>
+      ),
+    },
+  ];
+
   const selectedApplicant = selectedOrg ? getApplicantForOrg(selectedOrg) : null;
   const selectedOrgStatus = selectedOrg ? getOrgStatusMeta(selectedOrg.status) : null;
   const selectedOrgMembers = selectedOrg
@@ -282,12 +405,36 @@ export const SystemAdminView: React.FC = () => {
         />
         <SummaryStatCard
           label="Pending sign-offs"
-          value={counts.pending + teacherApprovedRefunds.length}
-          hint={`${counts.pending} schools · ${teacherApprovedRefunds.length} refunds`}
+          value={counts.pending + teacherApprovedRefunds.length + demoCounts.new}
+          hint={`${counts.pending} schools · ${demoCounts.new} demos · ${teacherApprovedRefunds.length} refunds`}
           icon={ShieldCheck}
-          tone={counts.pending + teacherApprovedRefunds.length > 0 ? 'warning' : 'success'}
+          tone={
+            counts.pending + teacherApprovedRefunds.length + demoCounts.new > 0
+              ? 'warning'
+              : 'success'
+          }
         />
       </div>
+
+      {demoCounts.new > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--tone-accent-border)] bg-[var(--tone-accent-wash)] px-4 py-3">
+          <div className="flex items-center gap-2.5 text-[13px] text-[var(--tone-ink)]">
+            <CalendarClock className="h-4 w-4 shrink-0 text-[var(--tone-accent)]" />
+            <span>
+              <strong>
+                {demoCounts.new} new school demo {demoCounts.new === 1 ? 'request' : 'requests'}
+              </strong>{' '}
+              waiting for follow-up.
+            </span>
+          </div>
+          <a
+            href="#school-demo-requests"
+            className="text-[12.5px] font-semibold text-[var(--tone-accent)] hover:underline"
+          >
+            Review requests
+          </a>
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -380,6 +527,81 @@ export const SystemAdminView: React.FC = () => {
         emptyTitle="No schools registered yet"
         emptyDescription="New School Admin applications will appear here for your review and approval."
       />
+
+      {/* School Demo Requests Queue */}
+      <div id="school-demo-requests" className="scroll-mt-24">
+        <DataTable
+          title={`School demo requests (${demoCounts.all})`}
+          subtitle="Incoming walkthrough and pricing bookings initiated from the landing page."
+          data={visibleDemoRequests}
+          columns={demoColumns}
+          getRowId={(d) => d.id}
+          activeRowId={selectedDemoId}
+          onRowClick={(d) => {
+            setSelectedDemoId(d.id);
+            setDemoNotesDraft(d.adminNotes || '');
+          }}
+          searchPlaceholder="Search school, contact, phone, or email…"
+          searchFilter={(d, q) =>
+            d.schoolName.toLowerCase().includes(q) ||
+            d.contactName.toLowerCase().includes(q) ||
+            d.email.toLowerCase().includes(q) ||
+            d.phone.toLowerCase().includes(q) ||
+            d.model.toLowerCase().includes(q)
+          }
+          filterSlot={
+            <div className="flex items-center gap-0.5 overflow-x-auto rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/60 p-0.5">
+              {(['all', 'new', 'contacted', 'scheduled', 'converted', 'archived'] as const).map(
+                (tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setDemoFilter(tab)}
+                    className={`h-8 whitespace-nowrap rounded-md px-2.5 text-[12px] font-medium capitalize transition-colors ${
+                      demoFilter === tab
+                        ? 'bg-[var(--tone-paper-solid)] text-[var(--tone-ink)] shadow-sm'
+                        : 'text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]'
+                    }`}
+                  >
+                    {tab} ({demoCounts[tab]})
+                  </button>
+                )
+              )}
+            </div>
+          }
+          exportCsv={{
+            filename: 'eduquench-demo-requests.csv',
+            headers: [
+              'School',
+              'Contact',
+              'Role',
+              'Phone',
+              'Email',
+              'Learners',
+              'Billing Model',
+              'Status',
+              'Notes',
+              'Submitted',
+            ],
+            buildRows: (rows) =>
+              rows.map((d) => [
+                d.schoolName,
+                d.contactName,
+                d.role,
+                d.phone,
+                d.email,
+                d.studentCount,
+                d.model,
+                d.status,
+                d.notes || '',
+                d.createdAt,
+              ]),
+          }}
+          itemLabel="demo requests"
+          emptyTitle="No school demo requests yet"
+          emptyDescription="When a school submits the Book a school demo form, it appears here immediately and triggers a bell notification."
+        />
+      </div>
 
       {/* Final Refund Approvals */}
       <DataTable
@@ -640,6 +862,146 @@ export const SystemAdminView: React.FC = () => {
             />
             <DrawerField label="Submitted" value={formatDateShort(selectedRefund.createdAt)} />
           </DrawerSection>
+        )}
+      </RecordDrawer>
+
+      {/* Slide-over School Demo Request Drawer */}
+      <RecordDrawer
+        open={Boolean(selectedDemo)}
+        onClose={() => {
+          setSelectedDemoId(null);
+          setDemoNotesDraft('');
+        }}
+        title={selectedDemo?.schoolName || ''}
+        subtitle={
+          selectedDemo
+            ? `${selectedDemo.contactName} · ${selectedDemo.role}`
+            : undefined
+        }
+        avatarText={selectedDemo ? getInitials(selectedDemo.schoolName) : undefined}
+        status={
+          selectedDemo ? (
+            <StatusText
+              tone={getDemoStatusMeta(selectedDemo.status).tone}
+              label={getDemoStatusMeta(selectedDemo.status).label}
+              compact
+            />
+          ) : undefined
+        }
+        footerLeft={
+          selectedDemo && (
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--tone-ink-subtle)]">
+              <CalendarClock className="h-3.5 w-3.5" />
+              <span>{formatDateShort(selectedDemo.createdAt)}</span>
+            </span>
+          )
+        }
+        footerRight={
+          selectedDemo && (
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedDemo.status !== 'archived' && (
+                <button
+                  type="button"
+                  disabled={busyDemoId === selectedDemo.id}
+                  onClick={() => void handleUpdateDemo(selectedDemo.id, 'archived')}
+                  className="h-9 rounded-lg border border-[var(--tone-border-strong)] bg-[var(--tone-paper-solid)] px-3 text-[12.5px] font-medium text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)] disabled:opacity-60"
+                >
+                  Archive
+                </button>
+              )}
+              {selectedDemo.status === 'new' && (
+                <button
+                  type="button"
+                  disabled={busyDemoId === selectedDemo.id}
+                  onClick={() => void handleUpdateDemo(selectedDemo.id, 'contacted')}
+                  className="h-9 rounded-lg border border-[var(--tone-border-strong)] bg-[var(--tone-paper-solid)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)] hover:text-[var(--tone-accent)] disabled:opacity-60"
+                >
+                  Mark contacted
+                </button>
+              )}
+              {(selectedDemo.status === 'new' || selectedDemo.status === 'contacted') && (
+                <button
+                  type="button"
+                  disabled={busyDemoId === selectedDemo.id}
+                  onClick={() => void handleUpdateDemo(selectedDemo.id, 'scheduled')}
+                  className="h-9 rounded-lg bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+                >
+                  Mark scheduled
+                </button>
+              )}
+              {selectedDemo.status === 'scheduled' && (
+                <button
+                  type="button"
+                  disabled={busyDemoId === selectedDemo.id}
+                  onClick={() => void handleUpdateDemo(selectedDemo.id, 'converted')}
+                  className="h-9 rounded-lg bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+                >
+                  Mark converted
+                </button>
+              )}
+            </div>
+          )
+        }
+      >
+        {selectedDemo && (
+          <>
+            <DrawerSection title="Booking details" subtitle="Submitted from the Eduquench landing page">
+              <DrawerField label="School / programme" value={selectedDemo.schoolName} />
+              <DrawerField label="Contact person" value={selectedDemo.contactName} />
+              <DrawerField label="Role" value={selectedDemo.role} />
+              <DrawerField
+                label="Phone"
+                value={selectedDemo.phone}
+                mono
+                copyValue={selectedDemo.phone}
+                highlight="accent"
+              />
+              <DrawerField
+                label="Email"
+                value={selectedDemo.email}
+                copyValue={selectedDemo.email}
+              />
+              <DrawerField label="Approx. learners" value={selectedDemo.studentCount} />
+              <DrawerField label="Preferred model" value={selectedDemo.model} />
+              <DrawerField
+                label="School notes"
+                value={selectedDemo.notes || 'No notes provided'}
+              />
+              <DrawerField
+                label="Reference ID"
+                value={selectedDemo.id.slice(0, 8).toUpperCase()}
+                mono
+                copyValue={selectedDemo.id}
+              />
+            </DrawerSection>
+
+            <DrawerSection title="Internal follow-up" subtitle="Visible only to System Admins">
+              <div className="space-y-2.5 p-3">
+                <label className="block">
+                  <span className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Admin notes
+                  </span>
+                  <textarea
+                    rows={3}
+                    value={demoNotesDraft}
+                    onChange={(e) => setDemoNotesDraft(e.target.value)}
+                    placeholder="Record call date, Google Meet link, or Daraja onboarding notes…"
+                    className="w-full rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3 py-2 text-[13px] text-[var(--tone-ink)] focus:border-[var(--tone-accent)] focus:outline-none"
+                  />
+                </label>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={busyDemoId === selectedDemo.id}
+                    onClick={() => void handleUpdateDemo(selectedDemo.id, selectedDemo.status)}
+                    className="h-8 rounded-lg border border-[var(--tone-border-strong)] bg-[var(--tone-paper-solid)] px-3 text-[12px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)] hover:text-[var(--tone-accent)] disabled:opacity-60"
+                  >
+                    Save notes
+                  </button>
+                </div>
+              </div>
+            </DrawerSection>
+          </>
         )}
       </RecordDrawer>
     </div>

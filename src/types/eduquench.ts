@@ -473,6 +473,30 @@ export interface NotificationSchedule {
   createdAt: string;
 }
 
+export type DemoRequestStatus = 'new' | 'contacted' | 'scheduled' | 'converted' | 'archived';
+
+export interface SchoolDemoRequest {
+  id: string;
+  schoolName: string;
+  contactName: string;
+  role: string;
+  phone: string;
+  email: string;
+  studentCount: string;
+  model:
+    | 'Free pilot tier'
+    | 'School term subscription'
+    | 'Per-student fee'
+    | 'Commission on class fees';
+  notes?: string;
+  status: DemoRequestStatus;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  adminNotes?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface AppState {
   organizations: Organization[];
   profiles: Profile[];
@@ -496,5 +520,6 @@ export interface AppState {
   notificationPreferences: Record<string, NotificationPreferences>;
   notificationDeliveryLogs: NotificationDeliveryLog[];
   notificationSchedules: NotificationSchedule[];
+  demoRequests?: SchoolDemoRequest[];
   lastUpdatedAt: string;
 }
