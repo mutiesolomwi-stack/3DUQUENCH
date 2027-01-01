@@ -6689,9 +6689,18 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           teacher_id: primaryTeacherId,
           schedule_summary: input.scheduleSummary?.trim() || 'Schedule sessions in EAT',
           fee_full_kes: input.feeFullKES,
-          fee_per_session_kes: Math.round(input.feeFullKES / 10),
-          fee_monthly_kes: Math.round(input.feeFullKES / 3),
-          fee_installment_kes: Math.round(input.feeFullKES / 2),
+          fee_per_session_kes:
+            input.feePerSessionKES !== undefined
+              ? Math.max(0, Math.round(input.feePerSessionKES))
+              : Math.round(input.feeFullKES / 10),
+          fee_monthly_kes:
+            input.feeMonthlyKES !== undefined
+              ? Math.max(0, Math.round(input.feeMonthlyKES))
+              : Math.round(input.feeFullKES / 3),
+          fee_installment_kes:
+            input.feeInstallmentKES !== undefined
+              ? Math.max(0, Math.round(input.feeInstallmentKES))
+              : Math.round(input.feeFullKES / 2),
           invite_code: inviteCode,
           meeting_platform: input.meetingPlatform,
           meeting_url: input.meetingUrl?.trim() || null,
@@ -6765,9 +6774,18 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         teacherIds: [...new Set(input.teacherIds)],
         scheduleSummary: input.scheduleSummary?.trim() || 'Schedule sessions in EAT',
         feeFullKES: input.feeFullKES,
-        feePerSessionKES: Math.round(input.feeFullKES / 10),
-        feeMonthlyKES: Math.round(input.feeFullKES / 3),
-        feeInstallmentKES: Math.round(input.feeFullKES / 2),
+        feePerSessionKES:
+          input.feePerSessionKES !== undefined
+            ? Math.max(0, Math.round(input.feePerSessionKES))
+            : Math.round(input.feeFullKES / 10),
+        feeMonthlyKES:
+          input.feeMonthlyKES !== undefined
+            ? Math.max(0, Math.round(input.feeMonthlyKES))
+            : Math.round(input.feeFullKES / 3),
+        feeInstallmentKES:
+          input.feeInstallmentKES !== undefined
+            ? Math.max(0, Math.round(input.feeInstallmentKES))
+            : Math.round(input.feeFullKES / 2),
         inviteCode,
         meetingPlatform: input.meetingPlatform,
         meetingUrl: input.meetingUrl?.trim() || '',
@@ -6841,6 +6859,18 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               : null,
           schedule_summary: input.scheduleSummary?.trim() || existing.scheduleSummary,
           fee_full_kes: input.feeFullKES,
+          fee_per_session_kes:
+            input.feePerSessionKES !== undefined
+              ? Math.max(0, Math.round(input.feePerSessionKES))
+              : existing.feePerSessionKES,
+          fee_monthly_kes:
+            input.feeMonthlyKES !== undefined
+              ? Math.max(0, Math.round(input.feeMonthlyKES))
+              : existing.feeMonthlyKES,
+          fee_installment_kes:
+            input.feeInstallmentKES !== undefined
+              ? Math.max(0, Math.round(input.feeInstallmentKES))
+              : existing.feeInstallmentKES,
           meeting_platform: input.meetingPlatform,
           meeting_url: input.meetingUrl?.trim() || null,
         };
@@ -6904,6 +6934,18 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 teacherIds: uniqueTeachers,
                 scheduleSummary: input.scheduleSummary?.trim() || c.scheduleSummary,
                 feeFullKES: input.feeFullKES,
+                feePerSessionKES:
+                  input.feePerSessionKES !== undefined
+                    ? Math.max(0, Math.round(input.feePerSessionKES))
+                    : c.feePerSessionKES,
+                feeMonthlyKES:
+                  input.feeMonthlyKES !== undefined
+                    ? Math.max(0, Math.round(input.feeMonthlyKES))
+                    : c.feeMonthlyKES,
+                feeInstallmentKES:
+                  input.feeInstallmentKES !== undefined
+                    ? Math.max(0, Math.round(input.feeInstallmentKES))
+                    : c.feeInstallmentKES,
                 meetingPlatform: input.meetingPlatform,
                 meetingUrl: input.meetingUrl?.trim() || '',
               }

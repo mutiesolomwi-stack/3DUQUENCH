@@ -73,6 +73,24 @@ export const classSetupSchema = z.object({
     .finite()
     .min(0, 'Fee cannot be negative.')
     .max(500000, 'Fee seems unusually high.'),
+  feePerSessionKES: z.coerce
+    .number()
+    .finite()
+    .min(0, 'Per-lesson fee cannot be negative.')
+    .max(500000, 'Per-lesson fee seems unusually high.')
+    .optional(),
+  feeMonthlyKES: z.coerce
+    .number()
+    .finite()
+    .min(0, 'Monthly fee cannot be negative.')
+    .max(500000, 'Monthly fee seems unusually high.')
+    .optional(),
+  feeInstallmentKES: z.coerce
+    .number()
+    .finite()
+    .min(0, 'Instalment fee cannot be negative.')
+    .max(500000, 'Instalment fee seems unusually high.')
+    .optional(),
   scheduleSummary: z.string().trim().max(100).optional(),
 });
 

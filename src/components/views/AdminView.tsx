@@ -139,6 +139,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   const [cCustomStream, setCCustomStream] = useState('');
   const [cPeriod, setCPeriod] = useState('Term 1, 2027');
   const [cFee, setCFee] = useState('2500');
+  const [cFeePerSession, setCFeePerSession] = useState('250');
+  const [cFeeMonthly, setCFeeMonthly] = useState('833');
+  const [cFeeInstallment, setCFeeInstallment] = useState('1250');
+  const [cFeeCustom, setCFeeCustom] = useState(false);
   const [cTeacherId, setCTeacherId] = useState('');
   const [cSubmitting, setCSubmitting] = useState(false);
   const [cBanner, setCBanner] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
@@ -150,6 +154,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   const [lTeacherId, setLTeacherId] = useState('');
   const [lSchedule, setLSchedule] = useState('Mon & Wed · 4:00 PM EAT');
   const [lFee, setLFee] = useState('1500');
+  const [lFeePerSession, setLFeePerSession] = useState('150');
+  const [lFeeMonthly, setLFeeMonthly] = useState('500');
+  const [lFeeInstallment, setLFeeInstallment] = useState('750');
+  const [lFeeCustom, setLFeeCustom] = useState(false);
   const [lPlatform, setLPlatform] = useState<MeetingPlatform>('google_meet');
   const [lMeetingUrl, setLMeetingUrl] = useState('');
   const [lSubmitting, setLSubmitting] = useState(false);
@@ -180,6 +188,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   const [ecSchedule, setEcSchedule] = useState('');
   const [ecPeriod, setEcPeriod] = useState('');
   const [ecFee, setEcFee] = useState('0');
+  const [ecFeePerSession, setEcFeePerSession] = useState('0');
+  const [ecFeeMonthly, setEcFeeMonthly] = useState('0');
+  const [ecFeeInstallment, setEcFeeInstallment] = useState('0');
   const [ecPlatform, setEcPlatform] = useState<MeetingPlatform>('google_meet');
   const [ecMeetingUrl, setEcMeetingUrl] = useState('');
   const [ecBusy, setEcBusy] = useState(false);
@@ -317,6 +328,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     setEcSchedule(cls.scheduleSummary || '');
     setEcPeriod(cls.periodName || 'Term 1, 2027');
     setEcFee(String(cls.feeFullKES ?? 0));
+    setEcFeePerSession(String(cls.feePerSessionKES ?? 0));
+    setEcFeeMonthly(String(cls.feeMonthlyKES ?? 0));
+    setEcFeeInstallment(String(cls.feeInstallmentKES ?? 0));
     setEcPlatform(cls.meetingPlatform || 'google_meet');
     setEcMeetingUrl(cls.meetingUrl || '');
     setEcFeedback(null);
@@ -355,7 +369,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
         type: selectedClass.type,
         teacherIds: nextTeacher ? [nextTeacher] : [],
         scheduleSummary: ecSchedule.trim() || selectedClass.scheduleSummary,
-        feeFullKES: Math.max(0, Number(ecFee) || 0),
+        feeFullKES: Math.max(0, Math.round(Number(ecFee) || 0)),
+        feePerSessionKES: Math.max(0, Math.round(Number(ecFeePerSession) || 0)),
+        feeMonthlyKES: Math.max(0, Math.round(Number(ecFeeMonthly) || 0)),
+        feeInstallmentKES: Math.max(0, Math.round(Number(ecFeeInstallment) || 0)),
         meetingPlatform: ecPlatform,
         meetingUrl: trimmedUrl,
       });
@@ -458,7 +475,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
         teacherIds: [assignedTeacher],
         meetingPlatform: 'google_meet',
         meetingUrl: '',
-        feeFullKES: Number(cFee) || 0,
+        feeFullKES: Math.max(0, Math.round(Number(cFee) || 0)),
+        feePerSessionKES: Math.max(0, Math.round(Number(cFeePerSession) || 0)),
+        feeMonthlyKES: Math.max(0, Math.round(Number(cFeeMonthly) || 0)),
+        feeInstallmentKES: Math.max(0, Math.round(Number(cFeeInstallment) || 0)),
         scheduleSummary: 'Mon–Fri timetable',
       });
       if (!res.ok) {
@@ -493,7 +513,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
         teacherIds: [assignedTeacher],
         meetingPlatform: lPlatform,
         meetingUrl: lMeetingUrl.trim(),
-        feeFullKES: Number(lFee) || 0,
+        feeFullKES: Math.max(0, Math.round(Number(lFee) || 0)),
+        feePerSessionKES: Math.max(0, Math.round(Number(lFeePerSession) || 0)),
+        feeMonthlyKES: Math.max(0, Math.round(Number(lFeeMonthly) || 0)),
+        feeInstallmentKES: Math.max(0, Math.round(Number(lFeeInstallment) || 0)),
         scheduleSummary: lSchedule.trim() || 'Scheduled weekly',
       });
       if (!res.ok) {
@@ -1248,18 +1271,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                 </div>
                 <div>
                   <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Class fee (KES)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={cFee}
-                    onChange={(e) => setCFee(e.target.value)}
-                    className={`tabular-nums ${INPUT_CLASS}`}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
                     Class teacher
                   </label>
                   <select
@@ -1280,6 +1291,94 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                       ))
                     )}
                   </select>
+                </div>
+                <div className="rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/35 p-3.5 md:col-span-2 lg:col-span-3">
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[12.5px] font-semibold text-[var(--tone-ink)]">
+                      Fee structure package (KES)
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const base = Math.max(0, Math.round(Number(cFee) || 0));
+                        setCFeePerSession(String(Math.round(base / 10)));
+                        setCFeeMonthly(String(Math.round(base / 3)));
+                        setCFeeInstallment(String(Math.round(base / 2)));
+                        setCFeeCustom(false);
+                      }}
+                      className="text-[12px] font-medium text-[var(--tone-accent)] hover:underline"
+                    >
+                      Auto-calculate from full term fee
+                    </button>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Full term fee
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={cFee}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setCFee(raw);
+                          if (!cFeeCustom) {
+                            const base = Math.max(0, Math.round(Number(raw) || 0));
+                            setCFeePerSession(String(Math.round(base / 10)));
+                            setCFeeMonthly(String(Math.round(base / 3)));
+                            setCFeeInstallment(String(Math.round(base / 2)));
+                          }
+                        }}
+                        className={`tabular-nums ${INPUT_CLASS}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Per lesson
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={cFeePerSession}
+                        onChange={(e) => {
+                          setCFeeCustom(true);
+                          setCFeePerSession(e.target.value);
+                        }}
+                        className={`tabular-nums ${INPUT_CLASS}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Monthly
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={cFeeMonthly}
+                        onChange={(e) => {
+                          setCFeeCustom(true);
+                          setCFeeMonthly(e.target.value);
+                        }}
+                        className={`tabular-nums ${INPUT_CLASS}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Instalment
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={cFeeInstallment}
+                        onChange={(e) => {
+                          setCFeeCustom(true);
+                          setCFeeInstallment(e.target.value);
+                        }}
+                        className={`tabular-nums ${INPUT_CLASS}`}
+                      />
+                    </div>
+                  </div>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1 md:col-span-2 lg:col-span-3">
                   <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
@@ -1399,18 +1498,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                 </div>
                 <div>
                   <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Lesson fee (KES)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={lFee}
-                    onChange={(e) => setLFee(e.target.value)}
-                    className={`tabular-nums ${INPUT_CLASS}`}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
                     Meeting platform
                   </label>
                   <select
@@ -1424,7 +1511,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     <option value="custom_link">Custom link</option>
                   </select>
                 </div>
-                <div className="md:col-span-2">
+                <div className="md:col-span-2 lg:col-span-3">
                   <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
                     Joining link URL (optional)
                   </label>
@@ -1435,6 +1522,94 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     placeholder="https://meet.google.com/..."
                     className={INPUT_CLASS}
                   />
+                </div>
+                <div className="rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/35 p-3.5 md:col-span-2 lg:col-span-3">
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[12.5px] font-semibold text-[var(--tone-ink)]">
+                      Fee structure package (KES)
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const base = Math.max(0, Math.round(Number(lFee) || 0));
+                        setLFeePerSession(String(Math.round(base / 10)));
+                        setLFeeMonthly(String(Math.round(base / 3)));
+                        setLFeeInstallment(String(Math.round(base / 2)));
+                        setLFeeCustom(false);
+                      }}
+                      className="text-[12px] font-medium text-[var(--tone-accent)] hover:underline"
+                    >
+                      Auto-calculate from full term fee
+                    </button>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Full term fee
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={lFee}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setLFee(raw);
+                          if (!lFeeCustom) {
+                            const base = Math.max(0, Math.round(Number(raw) || 0));
+                            setLFeePerSession(String(Math.round(base / 10)));
+                            setLFeeMonthly(String(Math.round(base / 3)));
+                            setLFeeInstallment(String(Math.round(base / 2)));
+                          }
+                        }}
+                        className={`tabular-nums ${INPUT_CLASS}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Per lesson
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={lFeePerSession}
+                        onChange={(e) => {
+                          setLFeeCustom(true);
+                          setLFeePerSession(e.target.value);
+                        }}
+                        className={`tabular-nums ${INPUT_CLASS}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Monthly
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={lFeeMonthly}
+                        onChange={(e) => {
+                          setLFeeCustom(true);
+                          setLFeeMonthly(e.target.value);
+                        }}
+                        className={`tabular-nums ${INPUT_CLASS}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Instalment
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={lFeeInstallment}
+                        onChange={(e) => {
+                          setLFeeCustom(true);
+                          setLFeeInstallment(e.target.value);
+                        }}
+                        className={`tabular-nums ${INPUT_CLASS}`}
+                      />
+                    </div>
+                  </div>
                 </div>
                 <div className="flex justify-end pt-1 md:col-span-2 lg:col-span-3">
                   <button
@@ -2355,20 +2530,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                   </div>
                   <div>
                     <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                      Full term fee (KES)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={ecFee}
-                      onChange={(e) => setEcFee(e.target.value)}
-                      className={`tabular-nums ${INPUT_CLASS}`}
-                    />
-                  </div>
-                </div>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
                       Period / term
                     </label>
                     <input
@@ -2378,21 +2539,90 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                       className={INPUT_CLASS}
                     />
                   </div>
-                  <div>
-                    <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                      Meeting platform
-                    </label>
-                    <select
-                      value={ecPlatform}
-                      onChange={(e) => setEcPlatform(e.target.value as MeetingPlatform)}
-                      className={INPUT_CLASS}
+                </div>
+                <div className="rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] p-3">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[12px] font-semibold text-[var(--tone-ink)]">
+                      Fee structure package (KES)
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const base = Math.max(0, Math.round(Number(ecFee) || 0));
+                        setEcFeePerSession(String(Math.round(base / 10)));
+                        setEcFeeMonthly(String(Math.round(base / 3)));
+                        setEcFeeInstallment(String(Math.round(base / 2)));
+                      }}
+                      className="text-[11.5px] font-medium text-[var(--tone-accent)] hover:underline"
                     >
-                      <option value="google_meet">Google Meet</option>
-                      <option value="microsoft_teams">Microsoft Teams</option>
-                      <option value="zoom">Zoom</option>
-                      <option value="custom_link">Custom link</option>
-                    </select>
+                      Auto-calculate
+                    </button>
                   </div>
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11.5px] font-medium text-[var(--tone-ink-muted)]">
+                        Full term fee
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={ecFee}
+                        onChange={(e) => setEcFee(e.target.value)}
+                        className={`tabular-nums ${INPUT_CLASS}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11.5px] font-medium text-[var(--tone-ink-muted)]">
+                        Per lesson
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={ecFeePerSession}
+                        onChange={(e) => setEcFeePerSession(e.target.value)}
+                        className={`tabular-nums ${INPUT_CLASS}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11.5px] font-medium text-[var(--tone-ink-muted)]">
+                        Monthly
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={ecFeeMonthly}
+                        onChange={(e) => setEcFeeMonthly(e.target.value)}
+                        className={`tabular-nums ${INPUT_CLASS}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11.5px] font-medium text-[var(--tone-ink-muted)]">
+                        Instalment
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={ecFeeInstallment}
+                        onChange={(e) => setEcFeeInstallment(e.target.value)}
+                        className={`tabular-nums ${INPUT_CLASS}`}
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Meeting platform
+                  </label>
+                  <select
+                    value={ecPlatform}
+                    onChange={(e) => setEcPlatform(e.target.value as MeetingPlatform)}
+                    className={INPUT_CLASS}
+                  >
+                    <option value="google_meet">Google Meet</option>
+                    <option value="microsoft_teams">Microsoft Teams</option>
+                    <option value="zoom">Zoom</option>
+                    <option value="custom_link">Custom link</option>
+                  </select>
                 </div>
                 <div>
                   <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">

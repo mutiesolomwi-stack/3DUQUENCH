@@ -55,7 +55,10 @@ type ClassFieldErrors = Partial<
     | 'periodName'
     | 'teacherIds'
     | 'meetingUrl'
-    | 'feeFullKES',
+    | 'feeFullKES'
+    | 'feePerSessionKES'
+    | 'feeMonthlyKES'
+    | 'feeInstallmentKES',
     string
   >
 >;
@@ -110,6 +113,10 @@ export const ClassSetupScreen: React.FC<ClassSetupScreenProps> = ({
   const [meetingPlatform, setMeetingPlatform] = useState<MeetingPlatform>('google_meet');
   const [meetingUrl, setMeetingUrl] = useState('');
   const [feeFullKES, setFeeFullKES] = useState('2400');
+  const [feePerSessionKES, setFeePerSessionKES] = useState('240');
+  const [feeMonthlyKES, setFeeMonthlyKES] = useState('800');
+  const [feeInstallmentKES, setFeeInstallmentKES] = useState('1200');
+  const [feeCustom, setFeeCustom] = useState(false);
   const [scheduleSummary, setScheduleSummary] = useState('');
   const [errors, setErrors] = useState<ClassFieldErrors>({});
   const [saving, setSaving] = useState(false);
@@ -166,6 +173,10 @@ export const ClassSetupScreen: React.FC<ClassSetupScreenProps> = ({
     setMeetingPlatform('google_meet');
     setMeetingUrl('');
     setFeeFullKES('2400');
+    setFeePerSessionKES('240');
+    setFeeMonthlyKES('800');
+    setFeeInstallmentKES('1200');
+    setFeeCustom(false);
     setScheduleSummary('');
     setErrors({});
     setModalOpen(true);
@@ -189,6 +200,10 @@ export const ClassSetupScreen: React.FC<ClassSetupScreenProps> = ({
     setMeetingPlatform(cls.meetingPlatform);
     setMeetingUrl(cls.meetingUrl || '');
     setFeeFullKES(String(cls.feeFullKES ?? 0));
+    setFeePerSessionKES(String(cls.feePerSessionKES ?? 0));
+    setFeeMonthlyKES(String(cls.feeMonthlyKES ?? 0));
+    setFeeInstallmentKES(String(cls.feeInstallmentKES ?? 0));
+    setFeeCustom(true);
     setScheduleSummary(cls.scheduleSummary || '');
     setErrors({});
     setModalOpen(true);
@@ -215,6 +230,9 @@ export const ClassSetupScreen: React.FC<ClassSetupScreenProps> = ({
       meetingPlatform,
       meetingUrl,
       feeFullKES: Number(feeFullKES || 0),
+      feePerSessionKES: Number(feePerSessionKES || 0),
+      feeMonthlyKES: Number(feeMonthlyKES || 0),
+      feeInstallmentKES: Number(feeInstallmentKES || 0),
       scheduleSummary,
     });
 
@@ -630,24 +648,121 @@ export const ClassSetupScreen: React.FC<ClassSetupScreenProps> = ({
                   </select>
                 </label>
 
-                <label className="block">
-                  <span className="mb-1.5 block text-[13px] font-medium text-[var(--tone-ink)]">
-                    Full term fee (KES)
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={50}
-                    value={feeFullKES}
-                    onChange={(e) => setFeeFullKES(e.target.value)}
-                    className="tabular-nums h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 text-base text-[var(--tone-ink)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 sm:text-[14px]"
-                  />
-                  {errors.feeFullKES && (
-                    <span className="mt-1 block text-[12.5px] text-[var(--tone-danger)]">
-                      {errors.feeFullKES}
+                <div className="rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/35 p-4 sm:col-span-2">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[13px] font-semibold text-[var(--tone-ink)]">
+                      Fee structure package (KES)
                     </span>
-                  )}
-                </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const base = Math.max(0, Math.round(Number(feeFullKES) || 0));
+                        setFeePerSessionKES(String(Math.round(base / 10)));
+                        setFeeMonthlyKES(String(Math.round(base / 3)));
+                        setFeeInstallmentKES(String(Math.round(base / 2)));
+                        setFeeCustom(false);
+                      }}
+                      className="text-[12px] font-medium text-[var(--tone-accent)] hover:underline"
+                    >
+                      Auto-calculate from full term fee
+                    </button>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block">
+                      <span className="mb-1.5 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                        Full term fee (KES)
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={50}
+                        value={feeFullKES}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setFeeFullKES(raw);
+                          if (!feeCustom) {
+                            const base = Math.max(0, Math.round(Number(raw) || 0));
+                            setFeePerSessionKES(String(Math.round(base / 10)));
+                            setFeeMonthlyKES(String(Math.round(base / 3)));
+                            setFeeInstallmentKES(String(Math.round(base / 2)));
+                          }
+                        }}
+                        className="tabular-nums h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 text-base text-[var(--tone-ink)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 sm:text-[14px]"
+                      />
+                      {errors.feeFullKES && (
+                        <span className="mt-1 block text-[12px] text-[var(--tone-danger)]">
+                          {errors.feeFullKES}
+                        </span>
+                      )}
+                    </label>
+
+                    <label className="block">
+                      <span className="mb-1.5 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                        Per lesson (KES)
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10}
+                        value={feePerSessionKES}
+                        onChange={(e) => {
+                          setFeeCustom(true);
+                          setFeePerSessionKES(e.target.value);
+                        }}
+                        className="tabular-nums h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 text-base text-[var(--tone-ink)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 sm:text-[14px]"
+                      />
+                      {errors.feePerSessionKES && (
+                        <span className="mt-1 block text-[12px] text-[var(--tone-danger)]">
+                          {errors.feePerSessionKES}
+                        </span>
+                      )}
+                    </label>
+
+                    <label className="block">
+                      <span className="mb-1.5 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                        Monthly (KES)
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10}
+                        value={feeMonthlyKES}
+                        onChange={(e) => {
+                          setFeeCustom(true);
+                          setFeeMonthlyKES(e.target.value);
+                        }}
+                        className="tabular-nums h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 text-base text-[var(--tone-ink)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 sm:text-[14px]"
+                      />
+                      {errors.feeMonthlyKES && (
+                        <span className="mt-1 block text-[12px] text-[var(--tone-danger)]">
+                          {errors.feeMonthlyKES}
+                        </span>
+                      )}
+                    </label>
+
+                    <label className="block">
+                      <span className="mb-1.5 block text-[12.5px] font-medium text-[var(--tone-ink-muted)]">
+                        Instalment (KES)
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={50}
+                        value={feeInstallmentKES}
+                        onChange={(e) => {
+                          setFeeCustom(true);
+                          setFeeInstallmentKES(e.target.value);
+                        }}
+                        className="tabular-nums h-11 w-full rounded-xl border border-[var(--tone-border-strong)] bg-[var(--tone-canvas)] px-3.5 text-base text-[var(--tone-ink)] focus-visible:border-[var(--tone-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)]/25 sm:text-[14px]"
+                      />
+                      {errors.feeInstallmentKES && (
+                        <span className="mt-1 block text-[12px] text-[var(--tone-danger)]">
+                          {errors.feeInstallmentKES}
+                        </span>
+                      )}
+                    </label>
+                  </div>
+                </div>
 
                 <label className="block sm:col-span-2">
                   <span className="mb-1.5 block text-[13px] font-medium text-[var(--tone-ink)]">
