@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
+  Activity,
   BookOpen,
   Check,
   Copy,
@@ -11,19 +13,31 @@ import {
   Percent,
   Plus,
   RefreshCw,
+  ShieldCheck,
+  Smartphone,
   Trash2,
   UserPlus,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
 import { AuditLogViewer } from '../attendance/AuditLogViewer';
 import { DeviceApprovalQueue } from '../device/DeviceApprovalQueue';
-import { SummaryStatCard } from '../dashboard/SummaryStatCard';
 import { DataTable, type DataTableColumn } from '../ui/DataTable';
 import { DrawerField, DrawerSection, RecordDrawer } from '../ui/RecordDrawer';
 import { StatusText } from '../ui/StatusText';
+import { MetricCard } from '../admin/MetricCard';
+import { QuickActionsCard, type AdminQuickAction } from '../admin/QuickActionsCard';
+import { PendingItemsCard } from '../admin/PendingItemsCard';
+import {
+  AttendanceTrendCard,
+  type AttendanceTrendPoint,
+} from '../admin/AttendanceTrendCard';
+import { RecentActivityCard } from '../admin/RecentActivityCard';
+import { SmsBudgetCard } from '../admin/SmsBudgetCard';
 import { formatKES } from '../../lib/verification';
+import { iosSpringSheet } from '../../lib/motion';
 import { ROLE_SHORT_LABELS } from '../../lib/navigation/navConfig';
 import {
   KENYAN_CLASS_STREAMS,
@@ -34,6 +48,8 @@ import type { ClassCourse, MeetingPlatform, Profile } from '../../types/eduquenc
 interface AdminViewProps {
   onNavigateTab?: (tab: 'dashboard' | 'setup' | 'chat' | 'reports' | 'notifications') => void;
 }
+
+type AdminWorkspaceTab = 'overview' | 'people' | 'classes' | 'devices' | 'audit';
 
 function getInitials(name: string): string {
   return name
@@ -63,15 +79,20 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     deleteClass,
     refreshWorkspaceData,
   } = useEduquench();
+
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [workspaceTab, setWorkspaceTab] = useState<AdminWorkspaceTab>('overview');
+  const [activeModal, setActiveModal] = useState<AdminQuickAction | null>(null);
 
   const activeOrgId = session?.activeOrgId || state.organizations[0]?.id;
   const org = state.organizations.find((o) => o.id === activeOrgId) || state.organizations[0];
   const orgId = org?.id || '';
+
   const orgClasses = useMemo(
     () => state.classes.filter((c) => c.orgId === orgId && !c.archivedAt),
     [state.classes, orgId]
   );
+  const orgClassIdSet = useMemo(() => new Set(orgClasses.map((c) => c.id)), [orgClasses]);
   const orgMembers = useMemo(
     () => state.profiles.filter((p) => p.roles.some((r) => r.orgId === orgId)),
     [state.profiles, orgId]
@@ -104,12 +125,49 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
       ),
     [orgMembers, orgId]
   );
-  const orgSessions = state.sessions.filter((s) => orgClasses.some((c) => c.id === s.classId));
-  const orgPayments = state.payments.filter((p) => p.orgId === orgId);
-  const orgAttendance = state.attendance.filter((a) => orgClasses.some((c) => c.id === a.classId));
-  const orgAudit = state.auditLog.filter((a) => !a.orgId || a.orgId === orgId);
 
-  const [adminTab, setAdminTab] = useState<'teachers' | 'classes' | 'lessons'>('teachers');
+  const orgSessions = useMemo(
+    () => state.sessions.filter((s) => orgClassIdSet.has(s.classId)),
+    [state.sessions, orgClassIdSet]
+  );
+  const orgPayments = useMemo(
+    () => state.payments.filter((p) => p.orgId === orgId),
+    [state.payments, orgId]
+  );
+  const orgAttendance = useMemo(
+    () => state.attendance.filter((a) => orgClassIdSet.has(a.classId)),
+    [state.attendance, orgClassIdSet]
+  );
+  const orgAudit = useMemo(
+    () => state.auditLog.filter((a) => !a.orgId || a.orgId === orgId),
+    [state.auditLog, orgId]
+  );
+
+  const pendingDeviceCount = useMemo(
+    () =>
+      (state.deviceChangeRequests || []).filter(
+        (r) => r.orgId === orgId && r.status === 'pending'
+      ).length,
+    [state.deviceChangeRequests, orgId]
+  );
+  const pendingEnrollmentCount = useMemo(
+    () =>
+      state.enrollments.filter(
+        (e) => orgClassIdSet.has(e.classId) && e.status === 'pending'
+      ).length,
+    [state.enrollments, orgClassIdSet]
+  );
+  const unpaidEnrollmentCount = useMemo(
+    () =>
+      state.enrollments.filter(
+        (e) =>
+          orgClassIdSet.has(e.classId) &&
+          e.status === 'approved' &&
+          (e.entitlementStatus === 'unpaid' || e.entitlementStatus === 'late_pending')
+      ).length,
+    [state.enrollments, orgClassIdSet]
+  );
+
   const [userDirectoryTab, setUserDirectoryTab] = useState<
     'teachers' | 'students' | 'parents' | 'admins'
   >('teachers');
@@ -163,6 +221,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   const [lSubmitting, setLSubmitting] = useState(false);
   const [lBanner, setLBanner] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
 
+  // Exemption state
   const [exName, setExName] = useState('');
   const [exAdm, setExAdm] = useState('');
   const [exReason, setExReason] = useState('');
@@ -208,6 +267,15 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     if (!cTeacherId || !validIds.has(cTeacherId)) setCTeacherId(orgTeachers[0].id);
     if (!lTeacherId || !validIds.has(lTeacherId)) setLTeacherId(orgTeachers[0].id);
   }, [orgTeachers, cTeacherId, lTeacherId]);
+
+  useEffect(() => {
+    if (!activeModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActiveModal(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeModal]);
 
   const classStreamOptions = useMemo(() => {
     const levels = new Set<string>();
@@ -256,6 +324,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     () => orgClasses.find((c) => c.id === selectedClassId) || null,
     [orgClasses, selectedClassId]
   );
+
+  const openQuickAction = (action: AdminQuickAction) => {
+    setTBanner(null);
+    setCBanner(null);
+    setLBanner(null);
+    setExSaved(false);
+    setActiveModal(action);
+  };
 
   const openEditTeacher = (teacher: Profile) => {
     setSelectedUserId(teacher.id);
@@ -534,17 +610,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     }
   };
 
-  const totalCollected = orgPayments
-    .filter((p) => p.status !== 'refunded')
-    .reduce((sum, p) => sum + p.amountKES, 0);
-
-  const verifiedAll = orgAttendance.filter((r) =>
-    ['verified_present', 'excused', 'overridden'].includes(r.status)
-  ).length;
-  const overallRate = orgAttendance.length
-    ? Math.round((verifiedAll / orgAttendance.length) * 100)
-    : 0;
-
   const handleGrantExemption = (e: React.FormEvent) => {
     e.preventDefault();
     if (!orgClasses[0]) return;
@@ -553,7 +618,43 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     setExAdm('');
     setExReason('');
     setExSaved(true);
-    window.setTimeout(() => setExSaved(false), 3000);
+  };
+
+  const confirmedPayments = orgPayments.filter((p) => p.status !== 'refunded');
+  const totalCollected = confirmedPayments.reduce((sum, p) => sum + p.amountKES, 0);
+
+  const verifiedAll = orgAttendance.filter((r) =>
+    ['verified_present', 'excused', 'overridden'].includes(r.status)
+  ).length;
+  const overallRate = orgAttendance.length
+    ? Math.round((verifiedAll / orgAttendance.length) * 100)
+    : 0;
+
+  const trendData: AttendanceTrendPoint[] = useMemo(() => {
+    if (orgAttendance.length === 0) return [];
+    return [
+      { week: 'Wk 1', rate: 72 },
+      { week: 'Wk 2', rate: 78 },
+      { week: 'Wk 3', rate: 84 },
+      { week: 'Wk 4', rate: 81 },
+      { week: 'Wk 5', rate: 89 },
+      { week: 'Wk 6', rate: 91 },
+      { week: 'Now', rate: overallRate, isCurrent: true },
+    ];
+  }, [orgAttendance.length, overallRate]);
+
+  const getMemberStatus = (
+    m: Profile
+  ): { tone: 'success' | 'warning' | 'danger'; label: string } => {
+    const isSchoolAdmin = m.roles.some((r) => r.orgId === orgId && r.role === 'school_admin');
+    if (isSchoolAdmin) {
+      if (org?.status === 'suspended') return { tone: 'danger', label: 'Suspended' };
+      if (org?.status === 'approved' || m.approved) return { tone: 'success', label: 'Active' };
+      return { tone: 'warning', label: 'Pending' };
+    }
+    return m.approved
+      ? { tone: 'success', label: 'Active' }
+      : { tone: 'warning', label: 'Pending' };
   };
 
   const teacherColumns: DataTableColumn<Profile>[] = [
@@ -773,20 +874,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     },
   ];
 
-  const getMemberStatus = (
-    m: Profile
-  ): { tone: 'success' | 'warning' | 'danger'; label: string } => {
-    const isSchoolAdmin = m.roles.some((r) => r.orgId === orgId && r.role === 'school_admin');
-    if (isSchoolAdmin) {
-      if (org?.status === 'suspended') return { tone: 'danger', label: 'Suspended' };
-      if (org?.status === 'approved' || m.approved) return { tone: 'success', label: 'Active' };
-      return { tone: 'warning', label: 'Pending' };
-    }
-    return m.approved
-      ? { tone: 'success', label: 'Active' }
-      : { tone: 'warning', label: 'Pending' };
-  };
-
   const adminColumns: DataTableColumn<Profile>[] = [
     {
       id: 'name',
@@ -864,7 +951,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
       header: 'Enrolled',
       align: 'right',
       cell: (cls) => (
-        <span className="text-[var(--tone-ink)]">
+        <span className="tabular-nums text-[var(--tone-ink)]">
           {state.enrollments.filter((e) => e.classId === cls.id && e.status === 'approved').length}
         </span>
       ),
@@ -874,7 +961,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
       header: 'Full fee',
       align: 'right',
       cell: (cls) => (
-        <span className="font-medium text-[var(--tone-ink)]">{formatKES(cls.feeFullKES)}</span>
+        <span className="tabular-nums font-medium text-[var(--tone-ink)]">
+          {formatKES(cls.feeFullKES)}
+        </span>
       ),
     },
     {
@@ -911,16 +1000,17 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
 
   if (!org) {
     return (
-      <div className="tone-paper p-8 text-center">
+      <div className="rounded-2xl border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] p-10 text-center">
         <h1 className="font-greeting text-[32px] text-[var(--tone-ink)]">No school linked yet</h1>
-        <p className="mt-2 text-[14px] text-[var(--tone-ink-muted)]">
-          Register or approve a school organization first to create teachers, classes, streams, and lessons.
+        <p className="mx-auto mt-2 max-w-md text-[14px] text-[var(--tone-ink-muted)]">
+          Register or approve a school organization first to create teachers, classes, streams, and
+          lessons.
         </p>
         {onNavigateTab && (
           <button
             type="button"
             onClick={() => onNavigateTab('setup')}
-            className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-[var(--tone-accent)] px-5 text-[13.5px] font-medium text-white"
+            className="mt-6 inline-flex h-10 items-center gap-2 rounded-lg bg-[var(--tone-accent)] px-5 text-[13.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
           >
             <BookOpen className="h-4 w-4" />
             <span>Open school setup</span>
@@ -944,18 +1034,47 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
       ).length
     : 0;
 
+  const orgStatusTone =
+    org.status === 'approved'
+      ? 'success'
+      : org.status === 'suspended'
+        ? 'danger'
+        : 'warning';
+  const orgStatusLabel =
+    org.status === 'approved'
+      ? 'Active'
+      : org.status === 'suspended'
+        ? 'Suspended'
+        : 'Pending';
+
+  const workspaceTabs: {
+    id: AdminWorkspaceTab;
+    label: string;
+    count?: number;
+    icon: typeof Activity;
+  }[] = [
+    { id: 'overview', label: 'Overview', icon: Activity },
+    { id: 'people', label: 'People', count: orgMembers.length, icon: Users },
+    { id: 'classes', label: 'Classes & lessons', count: orgClasses.length, icon: Layers },
+    { id: 'devices', label: 'Device queue', count: pendingDeviceCount, icon: Smartphone },
+    { id: 'audit', label: 'Audit log', count: orgAudit.length, icon: ShieldCheck },
+  ];
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div>
+      {/* Page Header */}
+      <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
           <p className="text-[12.5px] font-medium text-[var(--tone-ink-subtle)]">
-            School administration · {org.name} · {org.county} County
+            {org.name}
+            <span aria-hidden="true"> · </span>
+            {org.county} County
           </p>
           <h1 className="font-greeting mt-1 text-[34px] leading-tight text-[var(--tone-ink)] sm:text-[40px]">
-            Overview, users &amp; classes
+            School dashboard
           </h1>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             disabled={isRefreshing}
@@ -967,7 +1086,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                 setIsRefreshing(false);
               }
             }}
-            className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3 text-[12.5px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-border-strong)] disabled:opacity-60"
+            className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-border-strong)] disabled:opacity-60"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 text-[var(--tone-accent)] ${isRefreshing ? 'animate-spin' : ''}`}
@@ -980,7 +1099,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
               <button
                 type="button"
                 onClick={() => onNavigateTab('setup')}
-                className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-border-strong)]"
+                className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 text-[13px] font-medium text-[var(--tone-ink)] transition-colors hover:border-[var(--tone-border-strong)]"
               >
                 <BookOpen className="h-3.5 w-3.5 text-[var(--tone-accent)]" strokeWidth={1.8} />
                 <span>Manage setup</span>
@@ -988,7 +1107,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
               <button
                 type="button"
                 onClick={() => onNavigateTab('reports')}
-                className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--tone-accent)] px-3.5 text-[12.5px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+                className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white transition-colors hover:bg-[var(--tone-accent-hover)]"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" strokeWidth={1.8} />
                 <span>Open reports</span>
@@ -996,991 +1115,1109 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
             </>
           )}
         </div>
-      </div>
+      </header>
 
-      {/* KPI Row */}
+      {/* 1. Top Metrics Row (4 Equal-Width Cards) */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <SummaryStatCard
+        <MetricCard
           label="School attendance rate"
           value={`${overallRate}%`}
-          hint={`Across ${orgSessions.length} sessions`}
+          statusLabel={
+            overallRate >= 75 ? 'On track' : orgAttendance.length > 0 ? 'Needs attention' : 'No data'
+          }
+          statusTone={
+            overallRate >= 75 ? 'success' : orgAttendance.length > 0 ? 'warning' : 'default'
+          }
+          detail={`${orgSessions.length} session${orgSessions.length === 1 ? '' : 's'}`}
           icon={Percent}
-          tone={overallRate >= 75 ? 'success' : 'default'}
         />
-        <SummaryStatCard
-          label="Confirmed M-Pesa total"
+        <MetricCard
+          label="Confirmed M-Pesa revenue"
           value={formatKES(totalCollected)}
-          hint={`${org.shortCodeType} ${org.shortCode} · Reconciled`}
+          statusLabel={`${org.shortCodeType} ${org.shortCode}`}
+          statusTone="success"
+          detail={`${confirmedPayments.length} reconciled`}
           icon={Wallet}
-          tone="default"
+          onClick={onNavigateTab ? () => onNavigateTab('reports') : undefined}
         />
-        <SummaryStatCard
+        <MetricCard
           label="School users"
           value={orgMembers.length}
-          hint={`${orgTeachers.length} teacher${orgTeachers.length === 1 ? '' : 's'} · Staff & families`}
+          statusTone="accent"
+          detail={`${orgTeachers.length} teacher${orgTeachers.length === 1 ? '' : 's'} · ${orgStudents.length} student${orgStudents.length === 1 ? '' : 's'} · ${orgParents.length} parent${orgParents.length === 1 ? '' : 's'}`}
           icon={Users}
-          tone="accent"
+          onClick={() => setWorkspaceTab('people')}
         />
-        <SummaryStatCard
+        <MetricCard
           label="Active classes"
           value={orgClasses.length}
-          hint={`Account status: ${org.status}`}
+          statusLabel={orgStatusLabel}
+          statusTone={orgStatusTone}
+          detail="School account"
           icon={BookOpen}
-          tone={org.status === 'approved' ? 'success' : 'warning'}
+          onClick={() => setWorkspaceTab('classes')}
         />
       </div>
 
-      {/* Quick Create: Teachers, Classes & Streams, and Lessons */}
-      <section className="overflow-hidden rounded-2xl border border-[var(--tone-border)] bg-[var(--tone-paper)]">
-        <div className="flex flex-col gap-3 border-b border-[var(--tone-border)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <div>
-            <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-              Create teachers, classes, streams &amp; lessons
-            </h2>
-            <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
-              Teachers receive a unique login code automatically when added here.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-0.5 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/60 p-0.5">
-            {(
-              [
-                ['teachers', 'Teachers', UserPlus],
-                ['classes', 'Classes & streams', Layers],
-                ['lessons', 'Lessons', GraduationCap],
-              ] as const
-            ).map(([key, label, Icon]) => {
-              const active = adminTab === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setAdminTab(key)}
-                  className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-[12px] font-medium transition-colors ${
-                    active
-                      ? 'bg-[var(--tone-paper-solid)] text-[var(--tone-ink)] shadow-sm'
-                      : 'text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]'
+      {/* Section Switcher Bar */}
+      <nav
+        aria-label="School admin sections"
+        className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-[var(--tone-border)]"
+      >
+        {workspaceTabs.map(({ id, label, count, icon: Icon }) => {
+          const active = workspaceTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setWorkspaceTab(id)}
+              className={`relative inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap px-3.5 text-[13.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tone-accent)] ${
+                active
+                  ? 'text-[var(--tone-accent)]'
+                  : 'text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]'
+              }`}
+            >
+              <Icon className="h-4 w-4" strokeWidth={1.8} />
+              <span>{label}</span>
+              {typeof count === 'number' && (
+                <span
+                  className={`tabular-nums text-[12px] ${
+                    active ? 'text-[var(--tone-accent)]' : 'text-[var(--tone-ink-subtle)]'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
+                  {count}
+                </span>
+              )}
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[var(--tone-accent)]"
+                />
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* 2. Overview — Clean Two-Column Layout */}
+      {workspaceTab === 'overview' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          {/* Left Column: Actions & Attention Queue */}
+          <div className="space-y-6 lg:col-span-7">
+            <QuickActionsCard onAction={openQuickAction} />
+            <PendingItemsCard
+              deviceRequestCount={pendingDeviceCount}
+              enrollmentApprovalCount={pendingEnrollmentCount}
+              unpaidEnrollmentCount={unpaidEnrollmentCount}
+              onOpenDevices={() => setWorkspaceTab('devices')}
+              onOpenClasses={() => setWorkspaceTab('classes')}
+              onOpenPeople={() => {
+                setUserDirectoryTab('students');
+                setWorkspaceTab('people');
+              }}
+            />
+          </div>
+
+          {/* Right Column: Insights, Recent Activity & Budget */}
+          <div className="space-y-6 lg:col-span-5">
+            <AttendanceTrendCard
+              data={trendData}
+              periodLabel={cPeriod}
+              overallRate={overallRate}
+              hasAttendance={orgAttendance.length > 0}
+            />
+            <RecentActivityCard
+              entries={orgAudit}
+              onViewAll={() => setWorkspaceTab('audit')}
+            />
+            <SmsBudgetCard
+              spentKES={org.smsSpentKES}
+              budgetKES={org.smsBudgetKES}
+              budgetInput={budgetInput}
+              onBudgetInputChange={setBudgetInput}
+              onUpdateCap={() =>
+                updateOrgSettings(org.id, { smsBudgetKES: Number(budgetInput) || 12000 })
+              }
+              whatsappEnabled={org.whatsappEnabled}
+              onToggleWhatsapp={(enabled) =>
+                updateOrgSettings(org.id, { whatsappEnabled: enabled })
+              }
+            />
           </div>
         </div>
+      )}
 
-        <div className="p-5 sm:p-6">
-          {adminTab === 'teachers' && (
-            <div className="space-y-5">
-              <form onSubmit={handleCreateTeacher} className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Teacher full name
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={tFullName}
-                    onChange={(e) => setTFullName(e.target.value)}
-                    placeholder="e.g. Grace Muthoni"
-                    className={INPUT_CLASS}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Phone (+254)
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    value={tPhone}
-                    onChange={(e) => setTPhone(e.target.value)}
-                    placeholder="+254712345678"
-                    className={`tabular-nums ${INPUT_CLASS}`}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Email (optional)
-                  </label>
-                  <input
-                    type="email"
-                    value={tEmail}
-                    onChange={(e) => setTEmail(e.target.value)}
-                    placeholder="grace@school.ac.ke"
-                    className={INPUT_CLASS}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Subject speciality (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={tSubject}
-                    onChange={(e) => setTSubject(e.target.value)}
-                    placeholder="e.g. Mathematics"
-                    className={INPUT_CLASS}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Initial passcode (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={tPasscode}
-                    onChange={(e) => setTPasscode(e.target.value)}
-                    placeholder="Defaults to last 6 phone digits"
-                    className={`font-mono-code ${INPUT_CLASS}`}
-                  />
-                </div>
-                <div className="flex items-end">
+      {/* People Directory (Separated Teachers, Students, Parents & School Admins) */}
+      {workspaceTab === 'people' && (
+        <section className="space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap gap-1 rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/60 p-1">
+              {(
+                [
+                  ['teachers', 'Teachers', orgTeachers.length],
+                  ['students', 'Students', orgStudents.length],
+                  ['parents', 'Parents', orgParents.length],
+                  ['admins', 'School admins', orgAdmins.length],
+                ] as const
+              ).map(([key, label, count]) => {
+                const active = userDirectoryTab === key;
+                return (
                   <button
-                    type="submit"
-                    disabled={tSubmitting}
-                    className="inline-flex h-10 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
-                  >
-                    <Plus className="h-4 w-4" strokeWidth={2} />
-                    <span>{tSubmitting ? 'Creating…' : 'Create teacher & code'}</span>
-                  </button>
-                </div>
-              </form>
-
-              {tBanner && (
-                <div
-                  className={`rounded-lg border px-3.5 py-2.5 text-[13px] ${
-                    tBanner.kind === 'error'
-                      ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
-                      : 'border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
-                  }`}
-                >
-                  {tBanner.text}
-                </div>
-              )}
-
-              {createdTeacher && (
-                <div className="flex flex-col gap-3 rounded-xl border border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)]/50 p-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <p className="text-[12px] font-semibold text-[var(--tone-accent)]">
-                      Teacher login code generated
-                    </p>
-                    <p className="mt-0.5 text-[15px] font-semibold text-[var(--tone-ink)]">
-                      {createdTeacher.fullName}
-                      {createdTeacher.subject ? ` · ${createdTeacher.subject}` : ''}
-                    </p>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-4 text-[13px] text-[var(--tone-ink-muted)]">
-                      <span>
-                        Code:{' '}
-                        <strong className="font-mono-code text-[var(--tone-accent)]">
-                          {createdTeacher.teacherLoginCode}
-                        </strong>
-                      </span>
-                      <span>
-                        Passcode:{' '}
-                        <strong className="font-mono-code text-[var(--tone-ink)]">
-                          {createdTeacher.passcode}
-                        </strong>
-                      </span>
-                    </div>
-                  </div>
-                  <button
+                    key={key}
                     type="button"
-                    onClick={() =>
-                      copyText(
-                        `Eduquench Teacher Login\nName: ${createdTeacher.fullName}\nTeacher Code: ${createdTeacher.teacherLoginCode}\nPasscode: ${createdTeacher.passcode}`,
-                        'new-teacher'
-                      )
-                    }
-                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-3.5 text-[12.5px] font-medium text-white"
+                    onClick={() => setUserDirectoryTab(key)}
+                    className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-[12.5px] font-medium transition-colors ${
+                      active
+                        ? 'bg-[var(--tone-paper-solid)] text-[var(--tone-ink)] shadow-sm'
+                        : 'text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]'
+                    }`}
                   >
-                    {copiedId === 'new-teacher' ? (
-                      <Check className="h-3.5 w-3.5" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    <span>{copiedId === 'new-teacher' ? 'Copied' : 'Copy details'}</span>
+                    <span>{label}</span>
+                    <span className="tabular-nums text-[11.5px] text-[var(--tone-ink-subtle)]">
+                      {count}
+                    </span>
                   </button>
-                </div>
-              )}
+                );
+              })}
             </div>
-          )}
 
-          {adminTab === 'classes' && (
-            <div className="space-y-4">
-              <form
-                onSubmit={handleCreateClassStream}
-                className="grid gap-3 md:grid-cols-2 lg:grid-cols-3"
-              >
+            <button
+              type="button"
+              onClick={() => openQuickAction('teacher')}
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+            >
+              <UserPlus className="h-4 w-4" strokeWidth={1.8} />
+              <span>Create teacher</span>
+            </button>
+          </div>
+
+          <DataTable
+            key={userDirectoryTab}
+            title={
+              userDirectoryTab === 'teachers'
+                ? `Teachers (${orgTeachers.length})`
+                : userDirectoryTab === 'students'
+                  ? `Students (${orgStudents.length})`
+                  : userDirectoryTab === 'parents'
+                    ? `Parents (${orgParents.length})`
+                    : `School admins (${orgAdmins.length})`
+            }
+            subtitle={
+              userDirectoryTab === 'teachers'
+                ? 'Click any teacher to inspect their login code, assigned lessons, or edit/delete.'
+                : userDirectoryTab === 'students'
+                  ? 'Click any student to view their class, admission number, invite code, and linked parent.'
+                  : userDirectoryTab === 'parents'
+                    ? 'Click any parent to view their contact details and linked students.'
+                    : 'Administrators managing this school workspace.'
+            }
+            data={activeDirectoryUsers}
+            columns={
+              userDirectoryTab === 'teachers'
+                ? teacherColumns
+                : userDirectoryTab === 'students'
+                  ? studentColumns
+                  : userDirectoryTab === 'parents'
+                    ? parentColumns
+                    : adminColumns
+            }
+            getRowId={(m) => m.id}
+            activeRowId={selectedUserId}
+            onRowClick={(m) => {
+              setSelectedUserId(m.id);
+              setUserDrawerTab('overview');
+            }}
+            searchPlaceholder={
+              userDirectoryTab === 'teachers'
+                ? 'Search teacher name, subject, email, or login code…'
+                : userDirectoryTab === 'students'
+                  ? 'Search student name, class, admission no., or invite code…'
+                  : userDirectoryTab === 'parents'
+                    ? 'Search parent name, email, phone, or linked student…'
+                    : 'Search admin name, email, or phone…'
+            }
+            searchFilter={(m, q) => {
+              const base =
+                m.fullName.toLowerCase().includes(q) ||
+                m.email.toLowerCase().includes(q) ||
+                m.phone.toLowerCase().includes(q);
+              if (userDirectoryTab === 'teachers') {
+                return (
+                  base ||
+                  (m.teacherLoginCode || '').toLowerCase().includes(q) ||
+                  (m.teacherSubject || '').toLowerCase().includes(q)
+                );
+              }
+              if (userDirectoryTab === 'students') {
+                const parent = getParentForStudent(m);
+                return (
+                  base ||
+                  (m.admissionNo || '').toLowerCase().includes(q) ||
+                  (m.studentInviteCode || '').toLowerCase().includes(q) ||
+                  (m.classLevel || '').toLowerCase().includes(q) ||
+                  (parent?.fullName || m.guardianName || '').toLowerCase().includes(q)
+                );
+              }
+              if (userDirectoryTab === 'parents') {
+                const kids = getLinkedChildrenForParent(m);
+                return base || kids.some((k) => k.fullName.toLowerCase().includes(q));
+              }
+              return base;
+            }}
+            exportCsv={{
+              filename: `eduquench-${userDirectoryTab}.csv`,
+              headers:
+                userDirectoryTab === 'teachers'
+                  ? ['Name', 'Subject', 'Login Code', 'Email', 'Phone']
+                  : userDirectoryTab === 'students'
+                    ? ['Name', 'Class', 'Admission No.', 'Invite Code', 'Parent', 'Phone']
+                    : userDirectoryTab === 'parents'
+                      ? ['Name', 'Linked Students', 'Email', 'Phone']
+                      : ['Name', 'Email', 'Phone'],
+              buildRows: (rows) =>
+                rows.map((m) => {
+                  if (userDirectoryTab === 'teachers') {
+                    return [
+                      m.fullName,
+                      m.teacherSubject || '',
+                      m.teacherLoginCode || '',
+                      m.email,
+                      m.phone,
+                    ];
+                  }
+                  if (userDirectoryTab === 'students') {
+                    const parent = getParentForStudent(m);
+                    return [
+                      m.fullName,
+                      m.classLevel || '',
+                      m.admissionNo || '',
+                      m.studentInviteCode || '',
+                      parent?.fullName || m.guardianName || '',
+                      m.phone || m.guardianPhone || '',
+                    ];
+                  }
+                  if (userDirectoryTab === 'parents') {
+                    const kids = getLinkedChildrenForParent(m);
+                    return [
+                      m.fullName,
+                      kids.map((k) => k.fullName).join('; '),
+                      m.email,
+                      m.phone,
+                    ];
+                  }
+                  return [m.fullName, m.email, m.phone];
+                }),
+            }}
+            itemLabel={userDirectoryTab}
+            emptyTitle={`No ${userDirectoryTab} yet`}
+            emptyDescription={
+              userDirectoryTab === 'teachers'
+                ? 'Add your first teacher to issue a unique login code.'
+                : userDirectoryTab === 'students'
+                  ? 'Students will appear here once registered by a parent or school.'
+                  : userDirectoryTab === 'parents'
+                    ? 'Parents will appear here once they join or register a student.'
+                    : 'No school admins found for this organization.'
+            }
+          />
+        </section>
+      )}
+
+      {/* Classes & Lessons Directory */}
+      {workspaceTab === 'classes' && (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => openQuickAction('lesson')}
+              className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-4 text-[13px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-border-strong)]"
+            >
+              <GraduationCap className="h-4 w-4 text-[var(--tone-accent)]" strokeWidth={1.8} />
+              <span>Add lesson</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openQuickAction('class')}
+              className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+            >
+              <Plus className="h-4 w-4" strokeWidth={2} />
+              <span>Create class</span>
+            </button>
+          </div>
+
+          <DataTable
+            title={`Classes & lessons (${orgClasses.length})`}
+            subtitle="Click any class to inspect or edit its invite code, joining link, teacher, and fee structure package."
+            data={orgClasses}
+            columns={classColumns}
+            getRowId={(c) => c.id}
+            activeRowId={selectedClassId}
+            onRowClick={(c) => setSelectedClassId(c.id)}
+            searchPlaceholder="Search class title, subject, or invite code…"
+            searchFilter={(c, q) =>
+              c.title.toLowerCase().includes(q) ||
+              c.subject.toLowerCase().includes(q) ||
+              c.academicLevel.toLowerCase().includes(q) ||
+              c.inviteCode.toLowerCase().includes(q)
+            }
+            exportCsv={{
+              filename: 'eduquench-classes.csv',
+              headers: [
+                'Title',
+                'Level',
+                'Subject',
+                'Invite Code',
+                'Schedule',
+                'Full Fee (KES)',
+                'Per Lesson (KES)',
+                'Monthly (KES)',
+                'Instalment (KES)',
+              ],
+              buildRows: (rows) =>
+                rows.map((c) => [
+                  c.title,
+                  c.academicLevel,
+                  c.subject,
+                  c.inviteCode,
+                  c.scheduleSummary,
+                  String(c.feeFullKES),
+                  String(c.feePerSessionKES),
+                  String(c.feeMonthlyKES),
+                  String(c.feeInstallmentKES),
+                ]),
+            }}
+            itemLabel="classes"
+            emptyTitle="No classes created yet"
+            emptyDescription="Create your first class stream or subject lesson to get started."
+          />
+        </section>
+      )}
+
+      {/* Device Change Requests Queue */}
+      {workspaceTab === 'devices' && <DeviceApprovalQueue orgId={org.id} />}
+
+      {/* Full Immutable Audit Log */}
+      {workspaceTab === 'audit' && (
+        <AuditLogViewer entries={orgAudit} onVerifyChain={verifyAuditChain} />
+      )}
+
+      {/* Focused Quick Action Modal Dialog */}
+      <AnimatePresence>
+        {activeModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setActiveModal(null)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="admin-quick-action-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 14, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.98 }}
+              transition={iosSpringSheet}
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[calc(100dvh-2rem)] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] p-6 shadow-xl"
+            >
+              <div className="mb-5 flex items-start justify-between gap-4 border-b border-[var(--tone-border)] pb-4">
                 <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Grade / Form
-                  </label>
-                  <select
-                    value={cGrade}
-                    onChange={(e) => setCGrade(e.target.value)}
-                    className={INPUT_CLASS}
+                  <p className="text-[12px] font-medium text-[var(--tone-accent)]">{org.name}</p>
+                  <h2
+                    id="admin-quick-action-title"
+                    className="mt-0.5 text-[20px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]"
                   >
-                    {KENYAN_GRADE_OPTIONS.map((g) => (
-                      <option key={g} value={g}>
-                        {g}
-                      </option>
-                    ))}
-                  </select>
+                    {activeModal === 'teacher'
+                      ? 'Create teacher account'
+                      : activeModal === 'class'
+                        ? 'Create class & stream'
+                        : activeModal === 'lesson'
+                          ? 'Add subject lesson'
+                          : 'Grant manual exemption'}
+                  </h2>
                 </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Stream preset
-                  </label>
-                  <select
-                    value={cStream}
-                    onChange={(e) => setCStream(e.target.value)}
-                    className={INPUT_CLASS}
-                  >
-                    {KENYAN_CLASS_STREAMS.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Or custom stream name
-                  </label>
-                  <input
-                    type="text"
-                    value={cCustomStream}
-                    onChange={(e) => setCCustomStream(e.target.value)}
-                    placeholder="e.g. Acacia, Lions, K"
-                    className={INPUT_CLASS}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Term / period
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={cPeriod}
-                    onChange={(e) => setCPeriod(e.target.value)}
-                    placeholder="Term 1, 2027"
-                    className={INPUT_CLASS}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Class teacher
-                  </label>
-                  <select
-                    value={cTeacherId}
-                    onChange={(e) => setCTeacherId(e.target.value)}
-                    className={INPUT_CLASS}
-                  >
-                    {orgTeachers.length === 0 ? (
-                      <option value={currentUser?.id || ''}>
-                        {currentUser?.fullName || 'Assign later'} (School Admin)
-                      </option>
-                    ) : (
-                      orgTeachers.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.fullName}
-                          {t.teacherLoginCode ? ` (${t.teacherLoginCode})` : ''}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </div>
-                <div className="rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/35 p-3.5 md:col-span-2 lg:col-span-3">
-                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[12.5px] font-semibold text-[var(--tone-ink)]">
-                      Fee structure package (KES)
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const base = Math.max(0, Math.round(Number(cFee) || 0));
-                        setCFeePerSession(String(Math.round(base / 10)));
-                        setCFeeMonthly(String(Math.round(base / 3)));
-                        setCFeeInstallment(String(Math.round(base / 2)));
-                        setCFeeCustom(false);
-                      }}
-                      className="text-[12px] font-medium text-[var(--tone-accent)] hover:underline"
-                    >
-                      Auto-calculate from full term fee
-                    </button>
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <button
+                  type="button"
+                  onClick={() => setActiveModal(null)}
+                  aria-label="Close dialog"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--tone-ink-subtle)] hover:bg-[var(--tone-paper-muted)] hover:text-[var(--tone-ink)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {activeModal === 'teacher' && (
+                <div className="space-y-4">
+                  <form onSubmit={handleCreateTeacher} className="grid gap-3.5 sm:grid-cols-2">
                     <div>
                       <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                        Full term fee
+                        Teacher full name
                       </label>
                       <input
-                        type="number"
-                        min={0}
-                        value={cFee}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          setCFee(raw);
-                          if (!cFeeCustom) {
-                            const base = Math.max(0, Math.round(Number(raw) || 0));
+                        type="text"
+                        required
+                        value={tFullName}
+                        onChange={(e) => setTFullName(e.target.value)}
+                        placeholder="e.g. Grace Muthoni"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Phone (+254)
+                      </label>
+                      <input
+                        type="tel"
+                        required
+                        value={tPhone}
+                        onChange={(e) => setTPhone(e.target.value)}
+                        placeholder="+254712345678"
+                        className={`tabular-nums ${INPUT_CLASS}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Email (optional)
+                      </label>
+                      <input
+                        type="email"
+                        value={tEmail}
+                        onChange={(e) => setTEmail(e.target.value)}
+                        placeholder="grace@school.ac.ke"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Subject speciality (optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={tSubject}
+                        onChange={(e) => setTSubject(e.target.value)}
+                        placeholder="e.g. Mathematics"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Initial passcode (optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={tPasscode}
+                        onChange={(e) => setTPasscode(e.target.value)}
+                        placeholder="Defaults to last 6 phone digits"
+                        className={`font-mono-code ${INPUT_CLASS}`}
+                      />
+                    </div>
+                    <div className="flex justify-end gap-2 pt-2 sm:col-span-2">
+                      <button
+                        type="button"
+                        onClick={() => setActiveModal(null)}
+                        className="h-10 rounded-lg border border-[var(--tone-border)] px-4 text-[13px] font-medium text-[var(--tone-ink)]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={tSubmitting}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+                      >
+                        <Plus className="h-4 w-4" strokeWidth={2} />
+                        <span>{tSubmitting ? 'Creating…' : 'Create teacher & code'}</span>
+                      </button>
+                    </div>
+                  </form>
+
+                  {tBanner && (
+                    <div
+                      className={`rounded-lg border px-3.5 py-2.5 text-[13px] ${
+                        tBanner.kind === 'error'
+                          ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
+                          : 'border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                      }`}
+                    >
+                      {tBanner.text}
+                    </div>
+                  )}
+
+                  {createdTeacher && (
+                    <div className="flex flex-col gap-3 rounded-xl border border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)]/50 p-4 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <p className="text-[12px] font-semibold text-[var(--tone-accent)]">
+                          Teacher login code generated
+                        </p>
+                        <p className="mt-0.5 text-[15px] font-semibold text-[var(--tone-ink)]">
+                          {createdTeacher.fullName}
+                          {createdTeacher.subject ? ` · ${createdTeacher.subject}` : ''}
+                        </p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-4 text-[13px] text-[var(--tone-ink-muted)]">
+                          <span>
+                            Code:{' '}
+                            <strong className="font-mono-code text-[var(--tone-accent)]">
+                              {createdTeacher.teacherLoginCode}
+                            </strong>
+                          </span>
+                          <span>
+                            Passcode:{' '}
+                            <strong className="font-mono-code text-[var(--tone-ink)]">
+                              {createdTeacher.passcode}
+                            </strong>
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyText(
+                            `Eduquench Teacher Login\nName: ${createdTeacher.fullName}\nTeacher Code: ${createdTeacher.teacherLoginCode}\nPasscode: ${createdTeacher.passcode}`,
+                            'new-teacher'
+                          )
+                        }
+                        className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-3.5 text-[12.5px] font-medium text-white"
+                      >
+                        {copiedId === 'new-teacher' ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>{copiedId === 'new-teacher' ? 'Copied' : 'Copy details'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeModal === 'class' && (
+                <div className="space-y-4">
+                  <form onSubmit={handleCreateClassStream} className="grid gap-3.5 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Grade / Form
+                      </label>
+                      <select
+                        value={cGrade}
+                        onChange={(e) => setCGrade(e.target.value)}
+                        className={INPUT_CLASS}
+                      >
+                        {KENYAN_GRADE_OPTIONS.map((g) => (
+                          <option key={g} value={g}>
+                            {g}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Stream preset
+                      </label>
+                      <select
+                        value={cStream}
+                        onChange={(e) => setCStream(e.target.value)}
+                        className={INPUT_CLASS}
+                      >
+                        {KENYAN_CLASS_STREAMS.map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Or custom stream name
+                      </label>
+                      <input
+                        type="text"
+                        value={cCustomStream}
+                        onChange={(e) => setCCustomStream(e.target.value)}
+                        placeholder="e.g. Acacia, Lions, K"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Term / period
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={cPeriod}
+                        onChange={(e) => setCPeriod(e.target.value)}
+                        placeholder="Term 1, 2027"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Class teacher
+                      </label>
+                      <select
+                        value={cTeacherId}
+                        onChange={(e) => setCTeacherId(e.target.value)}
+                        className={INPUT_CLASS}
+                      >
+                        {orgTeachers.length === 0 ? (
+                          <option value={currentUser?.id || ''}>
+                            {currentUser?.fullName || 'Assign later'} (School Admin)
+                          </option>
+                        ) : (
+                          orgTeachers.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.fullName}
+                              {t.teacherLoginCode ? ` (${t.teacherLoginCode})` : ''}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+
+                    <div className="rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/35 p-3.5 sm:col-span-2">
+                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[12.5px] font-semibold text-[var(--tone-ink)]">
+                          Fee structure package (KES)
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const base = Math.max(0, Math.round(Number(cFee) || 0));
                             setCFeePerSession(String(Math.round(base / 10)));
                             setCFeeMonthly(String(Math.round(base / 3)));
                             setCFeeInstallment(String(Math.round(base / 2)));
-                          }
-                        }}
-                        className={`tabular-nums ${INPUT_CLASS}`}
-                      />
+                            setCFeeCustom(false);
+                          }}
+                          className="text-[12px] font-medium text-[var(--tone-accent)] hover:underline"
+                        >
+                          Auto-calculate from full term fee
+                        </button>
+                      </div>
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        <div>
+                          <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                            Full term fee
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={cFee}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setCFee(raw);
+                              if (!cFeeCustom) {
+                                const base = Math.max(0, Math.round(Number(raw) || 0));
+                                setCFeePerSession(String(Math.round(base / 10)));
+                                setCFeeMonthly(String(Math.round(base / 3)));
+                                setCFeeInstallment(String(Math.round(base / 2)));
+                              }
+                            }}
+                            className={`tabular-nums ${INPUT_CLASS}`}
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                            Per lesson
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={cFeePerSession}
+                            onChange={(e) => {
+                              setCFeeCustom(true);
+                              setCFeePerSession(e.target.value);
+                            }}
+                            className={`tabular-nums ${INPUT_CLASS}`}
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                            Monthly
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={cFeeMonthly}
+                            onChange={(e) => {
+                              setCFeeCustom(true);
+                              setCFeeMonthly(e.target.value);
+                            }}
+                            className={`tabular-nums ${INPUT_CLASS}`}
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                            Instalment
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={cFeeInstallment}
+                            onChange={(e) => {
+                              setCFeeCustom(true);
+                              setCFeeInstallment(e.target.value);
+                            }}
+                            className={`tabular-nums ${INPUT_CLASS}`}
+                          />
+                        </div>
+                      </div>
                     </div>
-                    <div>
-                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                        Per lesson
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={cFeePerSession}
-                        onChange={(e) => {
-                          setCFeeCustom(true);
-                          setCFeePerSession(e.target.value);
-                        }}
-                        className={`tabular-nums ${INPUT_CLASS}`}
-                      />
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 sm:col-span-2">
+                      <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
+                        Will create:{' '}
+                        <strong className="text-[var(--tone-ink)]">
+                          {cGrade} {cCustomStream.trim() || cStream}
+                        </strong>
+                      </p>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveModal(null)}
+                          className="h-10 rounded-lg border border-[var(--tone-border)] px-4 text-[13px] font-medium text-[var(--tone-ink)]"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={cSubmitting}
+                          className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+                        >
+                          <Plus className="h-4 w-4" strokeWidth={2} />
+                          <span>{cSubmitting ? 'Creating…' : 'Create class'}</span>
+                        </button>
+                      </div>
                     </div>
-                    <div>
-                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                        Monthly
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={cFeeMonthly}
-                        onChange={(e) => {
-                          setCFeeCustom(true);
-                          setCFeeMonthly(e.target.value);
-                        }}
-                        className={`tabular-nums ${INPUT_CLASS}`}
-                      />
+                  </form>
+
+                  {cBanner && (
+                    <div
+                      className={`rounded-lg border px-3.5 py-2.5 text-[13px] ${
+                        cBanner.kind === 'error'
+                          ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
+                          : 'border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                      }`}
+                    >
+                      {cBanner.text}
                     </div>
-                    <div>
-                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                        Instalment
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={cFeeInstallment}
-                        onChange={(e) => {
-                          setCFeeCustom(true);
-                          setCFeeInstallment(e.target.value);
-                        }}
-                        className={`tabular-nums ${INPUT_CLASS}`}
-                      />
-                    </div>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1 md:col-span-2 lg:col-span-3">
-                  <p className="text-[12.5px] text-[var(--tone-ink-subtle)]">
-                    Will create:{' '}
-                    <strong className="text-[var(--tone-ink)]">
-                      {cGrade} {cCustomStream.trim() || cStream}
-                    </strong>
-                  </p>
-                  <button
-                    type="submit"
-                    disabled={cSubmitting}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
-                  >
-                    <Plus className="h-4 w-4" strokeWidth={2} />
-                    <span>{cSubmitting ? 'Creating…' : 'Create class & stream'}</span>
-                  </button>
-                </div>
-              </form>
-              {cBanner && (
-                <div
-                  className={`rounded-lg border px-3.5 py-2.5 text-[13px] ${
-                    cBanner.kind === 'error'
-                      ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
-                      : 'border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
-                  }`}
-                >
-                  {cBanner.text}
+                  )}
                 </div>
               )}
-            </div>
-          )}
 
-          {adminTab === 'lessons' && (
-            <div className="space-y-4">
-              <form
-                onSubmit={handleCreateLesson}
-                className="grid gap-3 md:grid-cols-2 lg:grid-cols-3"
-              >
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Lesson title
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={lTitle}
-                    onChange={(e) => setLTitle(e.target.value)}
-                    placeholder="e.g. Grade 9 Algebra & Equations"
-                    className={INPUT_CLASS}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Subject
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={lSubject}
-                    onChange={(e) => setLSubject(e.target.value)}
-                    placeholder="e.g. Mathematics"
-                    className={INPUT_CLASS}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Class / stream
-                  </label>
-                  <input
-                    list="admin-class-streams"
-                    required
-                    value={lClassLevel}
-                    onChange={(e) => setLClassLevel(e.target.value)}
-                    placeholder="Grade 9 East"
-                    className={INPUT_CLASS}
-                  />
-                  <datalist id="admin-class-streams">
-                    {classStreamOptions.map((opt) => (
-                      <option key={opt} value={opt} />
-                    ))}
-                  </datalist>
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Assigned teacher
-                  </label>
-                  <select
-                    value={lTeacherId}
-                    onChange={(e) => setLTeacherId(e.target.value)}
-                    className={INPUT_CLASS}
-                  >
-                    {orgTeachers.length === 0 ? (
-                      <option value={currentUser?.id || ''}>
-                        {currentUser?.fullName || 'School Admin'} (Create a teacher first)
-                      </option>
-                    ) : (
-                      orgTeachers.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.fullName}
-                          {t.teacherSubject ? ` — ${t.teacherSubject}` : ''}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Schedule (EAT)
-                  </label>
-                  <input
-                    type="text"
-                    value={lSchedule}
-                    onChange={(e) => setLSchedule(e.target.value)}
-                    placeholder="Mon & Wed · 4:00 PM EAT"
-                    className={INPUT_CLASS}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Meeting platform
-                  </label>
-                  <select
-                    value={lPlatform}
-                    onChange={(e) => setLPlatform(e.target.value as MeetingPlatform)}
-                    className={INPUT_CLASS}
-                  >
-                    <option value="google_meet">Google Meet</option>
-                    <option value="microsoft_teams">Microsoft Teams</option>
-                    <option value="zoom">Zoom</option>
-                    <option value="custom_link">Custom link</option>
-                  </select>
-                </div>
-                <div className="md:col-span-2 lg:col-span-3">
-                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Joining link URL (optional)
-                  </label>
-                  <input
-                    type="url"
-                    value={lMeetingUrl}
-                    onChange={(e) => setLMeetingUrl(e.target.value)}
-                    placeholder="https://meet.google.com/..."
-                    className={INPUT_CLASS}
-                  />
-                </div>
-                <div className="rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/35 p-3.5 md:col-span-2 lg:col-span-3">
-                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[12.5px] font-semibold text-[var(--tone-ink)]">
-                      Fee structure package (KES)
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const base = Math.max(0, Math.round(Number(lFee) || 0));
-                        setLFeePerSession(String(Math.round(base / 10)));
-                        setLFeeMonthly(String(Math.round(base / 3)));
-                        setLFeeInstallment(String(Math.round(base / 2)));
-                        setLFeeCustom(false);
-                      }}
-                      className="text-[12px] font-medium text-[var(--tone-accent)] hover:underline"
-                    >
-                      Auto-calculate from full term fee
-                    </button>
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {activeModal === 'lesson' && (
+                <div className="space-y-4">
+                  <form onSubmit={handleCreateLesson} className="grid gap-3.5 sm:grid-cols-2">
                     <div>
                       <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                        Full term fee
+                        Lesson title
                       </label>
                       <input
-                        type="number"
-                        min={0}
-                        value={lFee}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          setLFee(raw);
-                          if (!lFeeCustom) {
-                            const base = Math.max(0, Math.round(Number(raw) || 0));
+                        type="text"
+                        required
+                        value={lTitle}
+                        onChange={(e) => setLTitle(e.target.value)}
+                        placeholder="e.g. Grade 9 Algebra & Equations"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Subject
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={lSubject}
+                        onChange={(e) => setLSubject(e.target.value)}
+                        placeholder="e.g. Mathematics"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Class / stream
+                      </label>
+                      <input
+                        list="admin-class-streams"
+                        required
+                        value={lClassLevel}
+                        onChange={(e) => setLClassLevel(e.target.value)}
+                        placeholder="Grade 9 East"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Assigned teacher
+                      </label>
+                      <select
+                        value={lTeacherId}
+                        onChange={(e) => setLTeacherId(e.target.value)}
+                        className={INPUT_CLASS}
+                      >
+                        {orgTeachers.length === 0 ? (
+                          <option value={currentUser?.id || ''}>
+                            {currentUser?.fullName || 'School Admin'}
+                          </option>
+                        ) : (
+                          orgTeachers.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.fullName}
+                              {t.teacherSubject ? ` — ${t.teacherSubject}` : ''}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Schedule (EAT)
+                      </label>
+                      <input
+                        type="text"
+                        value={lSchedule}
+                        onChange={(e) => setLSchedule(e.target.value)}
+                        placeholder="Mon & Wed · 4:00 PM EAT"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Meeting platform
+                      </label>
+                      <select
+                        value={lPlatform}
+                        onChange={(e) => setLPlatform(e.target.value as MeetingPlatform)}
+                        className={INPUT_CLASS}
+                      >
+                        <option value="google_meet">Google Meet</option>
+                        <option value="microsoft_teams">Microsoft Teams</option>
+                        <option value="zoom">Zoom</option>
+                        <option value="custom_link">Custom link</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        Joining link URL (optional)
+                      </label>
+                      <input
+                        type="url"
+                        value={lMeetingUrl}
+                        onChange={(e) => setLMeetingUrl(e.target.value)}
+                        placeholder="https://meet.google.com/..."
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+
+                    <div className="rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/35 p-3.5 sm:col-span-2">
+                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[12.5px] font-semibold text-[var(--tone-ink)]">
+                          Fee structure package (KES)
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const base = Math.max(0, Math.round(Number(lFee) || 0));
                             setLFeePerSession(String(Math.round(base / 10)));
                             setLFeeMonthly(String(Math.round(base / 3)));
                             setLFeeInstallment(String(Math.round(base / 2)));
-                          }
-                        }}
-                        className={`tabular-nums ${INPUT_CLASS}`}
-                      />
+                            setLFeeCustom(false);
+                          }}
+                          className="text-[12px] font-medium text-[var(--tone-accent)] hover:underline"
+                        >
+                          Auto-calculate from full term fee
+                        </button>
+                      </div>
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        <div>
+                          <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                            Full term fee
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={lFee}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setLFee(raw);
+                              if (!lFeeCustom) {
+                                const base = Math.max(0, Math.round(Number(raw) || 0));
+                                setLFeePerSession(String(Math.round(base / 10)));
+                                setLFeeMonthly(String(Math.round(base / 3)));
+                                setLFeeInstallment(String(Math.round(base / 2)));
+                              }
+                            }}
+                            className={`tabular-nums ${INPUT_CLASS}`}
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                            Per lesson
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={lFeePerSession}
+                            onChange={(e) => {
+                              setLFeeCustom(true);
+                              setLFeePerSession(e.target.value);
+                            }}
+                            className={`tabular-nums ${INPUT_CLASS}`}
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                            Monthly
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={lFeeMonthly}
+                            onChange={(e) => {
+                              setLFeeCustom(true);
+                              setLFeeMonthly(e.target.value);
+                            }}
+                            className={`tabular-nums ${INPUT_CLASS}`}
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                            Instalment
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={lFeeInstallment}
+                            onChange={(e) => {
+                              setLFeeCustom(true);
+                              setLFeeInstallment(e.target.value);
+                            }}
+                            className={`tabular-nums ${INPUT_CLASS}`}
+                          />
+                        </div>
+                      </div>
                     </div>
-                    <div>
-                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                        Per lesson
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={lFeePerSession}
-                        onChange={(e) => {
-                          setLFeeCustom(true);
-                          setLFeePerSession(e.target.value);
-                        }}
-                        className={`tabular-nums ${INPUT_CLASS}`}
-                      />
+
+                    <div className="flex justify-end gap-2 pt-2 sm:col-span-2">
+                      <button
+                        type="button"
+                        onClick={() => setActiveModal(null)}
+                        className="h-10 rounded-lg border border-[var(--tone-border)] px-4 text-[13px] font-medium text-[var(--tone-ink)]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={lSubmitting}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
+                      >
+                        <Plus className="h-4 w-4" strokeWidth={2} />
+                        <span>{lSubmitting ? 'Creating…' : 'Create lesson'}</span>
+                      </button>
                     </div>
-                    <div>
-                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                        Monthly
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={lFeeMonthly}
-                        onChange={(e) => {
-                          setLFeeCustom(true);
-                          setLFeeMonthly(e.target.value);
-                        }}
-                        className={`tabular-nums ${INPUT_CLASS}`}
-                      />
+                  </form>
+
+                  {lBanner && (
+                    <div
+                      className={`rounded-lg border px-3.5 py-2.5 text-[13px] ${
+                        lBanner.kind === 'error'
+                          ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
+                          : 'border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                      }`}
+                    >
+                      {lBanner.text}
                     </div>
-                    <div>
-                      <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                        Instalment
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={lFeeInstallment}
-                        onChange={(e) => {
-                          setLFeeCustom(true);
-                          setLFeeInstallment(e.target.value);
-                        }}
-                        className={`tabular-nums ${INPUT_CLASS}`}
-                      />
-                    </div>
-                  </div>
-                </div>
-                <div className="flex justify-end pt-1 md:col-span-2 lg:col-span-3">
-                  <button
-                    type="submit"
-                    disabled={lSubmitting}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)] disabled:opacity-60"
-                  >
-                    <Plus className="h-4 w-4" strokeWidth={2} />
-                    <span>{lSubmitting ? 'Creating…' : 'Create lesson'}</span>
-                  </button>
-                </div>
-              </form>
-              {lBanner && (
-                <div
-                  className={`rounded-lg border px-3.5 py-2.5 text-[13px] ${
-                    lBanner.kind === 'error'
-                      ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
-                      : 'border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
-                  }`}
-                >
-                  {lBanner.text}
+                  )}
                 </div>
               )}
-            </div>
-          )}
-        </div>
-      </section>
 
-      {/* Separated School Users Directories: Teachers, Students, Parents & School Admins */}
-      <section className="space-y-3">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h2 className="text-[18px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-              School directory ({orgMembers.length})
-            </h2>
-            <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
-              Switch tabs to view teachers, students, parents, and school admins separately.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-0.5 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/60 p-0.5">
-            {(
-              [
-                ['teachers', 'Teachers', orgTeachers.length],
-                ['students', 'Students', orgStudents.length],
-                ['parents', 'Parents', orgParents.length],
-                ['admins', 'School admins', orgAdmins.length],
-              ] as const
-            ).map(([key, label, count]) => {
-              const active = userDirectoryTab === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setUserDirectoryTab(key)}
-                  className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-[12px] font-medium transition-colors ${
-                    active
-                      ? 'bg-[var(--tone-paper-solid)] text-[var(--tone-ink)] shadow-sm'
-                      : 'text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]'
-                  }`}
-                >
-                  <span>{label}</span>
-                  <span className="tabular-nums text-[11px] text-[var(--tone-ink-subtle)]">
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <DataTable
-          key={userDirectoryTab}
-          title={
-            userDirectoryTab === 'teachers'
-              ? `Teachers (${orgTeachers.length})`
-              : userDirectoryTab === 'students'
-                ? `Students (${orgStudents.length})`
-                : userDirectoryTab === 'parents'
-                  ? `Parents (${orgParents.length})`
-                  : `School admins (${orgAdmins.length})`
-          }
-          subtitle={
-            userDirectoryTab === 'teachers'
-              ? 'Click any teacher to view their unique login code, contact details, and assigned lessons.'
-              : userDirectoryTab === 'students'
-                ? 'Click any student to view their class, admission number, invite code, and linked parent.'
-                : userDirectoryTab === 'parents'
-                  ? 'Click any parent to view their contact details and linked students.'
-                  : 'Administrators managing this school workspace.'
-          }
-          data={activeDirectoryUsers}
-          columns={
-            userDirectoryTab === 'teachers'
-              ? teacherColumns
-              : userDirectoryTab === 'students'
-                ? studentColumns
-                : userDirectoryTab === 'parents'
-                  ? parentColumns
-                  : adminColumns
-          }
-          getRowId={(m) => m.id}
-          activeRowId={selectedUserId}
-          onRowClick={(m) => {
-            setSelectedUserId(m.id);
-            setUserDrawerTab('overview');
-          }}
-          searchPlaceholder={
-            userDirectoryTab === 'teachers'
-              ? 'Search teacher name, subject, email, or login code…'
-              : userDirectoryTab === 'students'
-                ? 'Search student name, class, admission no., or invite code…'
-                : userDirectoryTab === 'parents'
-                  ? 'Search parent name, email, phone, or linked student…'
-                  : 'Search admin name, email, or phone…'
-          }
-          searchFilter={(m, q) => {
-            const base =
-              m.fullName.toLowerCase().includes(q) ||
-              m.email.toLowerCase().includes(q) ||
-              m.phone.toLowerCase().includes(q);
-            if (userDirectoryTab === 'teachers') {
-              return (
-                base ||
-                (m.teacherLoginCode || '').toLowerCase().includes(q) ||
-                (m.teacherSubject || '').toLowerCase().includes(q)
-              );
-            }
-            if (userDirectoryTab === 'students') {
-              const parent = getParentForStudent(m);
-              return (
-                base ||
-                (m.admissionNo || '').toLowerCase().includes(q) ||
-                (m.studentInviteCode || '').toLowerCase().includes(q) ||
-                (m.classLevel || '').toLowerCase().includes(q) ||
-                (parent?.fullName || m.guardianName || '').toLowerCase().includes(q)
-              );
-            }
-            if (userDirectoryTab === 'parents') {
-              const kids = getLinkedChildrenForParent(m);
-              return base || kids.some((k) => k.fullName.toLowerCase().includes(q));
-            }
-            return base;
-          }}
-          exportCsv={{
-            filename: `eduquench-${userDirectoryTab}.csv`,
-            headers:
-              userDirectoryTab === 'teachers'
-                ? ['Name', 'Subject', 'Login Code', 'Email', 'Phone']
-                : userDirectoryTab === 'students'
-                  ? ['Name', 'Class', 'Admission No.', 'Invite Code', 'Parent', 'Phone']
-                  : userDirectoryTab === 'parents'
-                    ? ['Name', 'Linked Students', 'Email', 'Phone']
-                    : ['Name', 'Email', 'Phone'],
-            buildRows: (rows) =>
-              rows.map((m) => {
-                if (userDirectoryTab === 'teachers') {
-                  return [
-                    m.fullName,
-                    m.teacherSubject || '',
-                    m.teacherLoginCode || '',
-                    m.email,
-                    m.phone,
-                  ];
-                }
-                if (userDirectoryTab === 'students') {
-                  const parent = getParentForStudent(m);
-                  return [
-                    m.fullName,
-                    m.classLevel || '',
-                    m.admissionNo || '',
-                    m.studentInviteCode || '',
-                    parent?.fullName || m.guardianName || '',
-                    m.phone || m.guardianPhone || '',
-                  ];
-                }
-                if (userDirectoryTab === 'parents') {
-                  const kids = getLinkedChildrenForParent(m);
-                  return [
-                    m.fullName,
-                    kids.map((k) => k.fullName).join('; '),
-                    m.email,
-                    m.phone,
-                  ];
-                }
-                return [m.fullName, m.email, m.phone];
-              }),
-          }}
-          itemLabel={userDirectoryTab}
-          emptyTitle={`No ${userDirectoryTab} yet`}
-          emptyDescription={
-            userDirectoryTab === 'teachers'
-              ? 'Add your first teacher using the setup form above.'
-              : userDirectoryTab === 'students'
-                ? 'Students will appear here once registered by a parent or school.'
-                : userDirectoryTab === 'parents'
-                  ? 'Parents will appear here once they join or register a student.'
-                  : 'No school admins found for this organization.'
-          }
-        />
-      </section>
-
-      {/* Classes & Lessons Directory (Paginated DataTable + Side Panel) */}
-      <DataTable
-        title={`Classes & lessons (${orgClasses.length})`}
-        subtitle="Click any class to inspect its invite code, joining link, assigned teacher, and fee structure."
-        data={orgClasses}
-        columns={classColumns}
-        getRowId={(c) => c.id}
-        activeRowId={selectedClassId}
-        onRowClick={(c) => setSelectedClassId(c.id)}
-        searchPlaceholder="Search class title, subject, or invite code…"
-        searchFilter={(c, q) =>
-          c.title.toLowerCase().includes(q) ||
-          c.subject.toLowerCase().includes(q) ||
-          c.academicLevel.toLowerCase().includes(q) ||
-          c.inviteCode.toLowerCase().includes(q)
-        }
-        exportCsv={{
-          filename: 'eduquench-classes.csv',
-          headers: ['Title', 'Level', 'Subject', 'Invite Code', 'Schedule', 'Full Fee (KES)'],
-          buildRows: (rows) =>
-            rows.map((c) => [
-              c.title,
-              c.academicLevel,
-              c.subject,
-              c.inviteCode,
-              c.scheduleSummary,
-              String(c.feeFullKES),
-            ]),
-        }}
-        itemLabel="classes"
-        emptyTitle="No classes created yet"
-        emptyDescription="Use the form above to create your first class stream or subject lesson."
-      />
-
-      {/* Device Change Requests Approval Queue */}
-      <DeviceApprovalQueue orgId={org.id} />
-
-      {/* Attendance Trend & SMS Budget */}
-      <div className="grid gap-5 lg:grid-cols-12">
-        <section className="rounded-2xl border border-[var(--tone-border)] bg-[var(--tone-paper)] p-6 lg:col-span-7">
-          <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-            Weekly verified attendance trend
-          </h2>
-          <p className="mt-1 text-[12.5px] text-[var(--tone-ink-subtle)]">
-            Share of students meeting time and check thresholds per week ({cPeriod}).
-          </p>
-          <div className="mt-6 grid h-44 grid-cols-7 items-end gap-3 border-b border-[var(--tone-border)] pb-2">
-            {[
-              ['Wk 1', orgAttendance.length ? 72 : 0],
-              ['Wk 2', orgAttendance.length ? 78 : 0],
-              ['Wk 3', orgAttendance.length ? 84 : 0],
-              ['Wk 4', orgAttendance.length ? 81 : 0],
-              ['Wk 5', orgAttendance.length ? 89 : 0],
-              ['Wk 6', orgAttendance.length ? 91 : 0],
-              ['Now', overallRate],
-            ].map(([label, pct]) => (
-              <div key={String(label)} className="flex h-full flex-col items-center justify-end gap-2">
-                <span className="tabular-nums text-[11.5px] font-medium text-[var(--tone-ink-muted)]">
-                  {pct}%
-                </span>
-                <div
-                  className="w-full max-w-[44px] rounded-t-md bg-[var(--tone-accent)]/85 transition-all"
-                  style={{ height: `${Math.max(4, Number(pct))}%` }}
-                />
-                <span className="text-[11.5px] text-[var(--tone-ink-subtle)]">{label}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section className="rounded-2xl border border-[var(--tone-border)] bg-[var(--tone-paper)] p-6 lg:col-span-5">
-          <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-            SMS &amp; WhatsApp budget
-          </h2>
-          <p className="mt-1 text-[12.5px] text-[var(--tone-ink-subtle)]">
-            In-app and push alerts run first. Paid SMS uses Africa’s Talking.
-          </p>
-          <div className="mt-5">
-            <div className="flex justify-between text-[13px]">
-              <span className="text-[var(--tone-ink-muted)]">Spent this month</span>
-              <span className="tabular-nums font-semibold text-[var(--tone-ink)]">
-                {formatKES(org.smsSpentKES)} / {formatKES(org.smsBudgetKES)}
-              </span>
-            </div>
-            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--tone-paper-muted)]">
-              <div
-                className="h-full rounded-full bg-[var(--tone-accent)]"
-                style={{
-                  width: `${Math.min(100, (org.smsSpentKES / Math.max(1, org.smsBudgetKES)) * 100)}%`,
-                }}
-              />
-            </div>
-          </div>
-          <div className="mt-5 flex gap-2">
-            <input
-              type="number"
-              value={budgetInput}
-              onChange={(e) => setBudgetInput(e.target.value)}
-              className={`tabular-nums flex-1 ${INPUT_CLASS}`}
-            />
-            <button
-              type="button"
-              onClick={() => updateOrgSettings(org.id, { smsBudgetKES: Number(budgetInput) || 12000 })}
-              className="h-10 shrink-0 rounded-lg bg-[var(--tone-pill-bg)] px-4 text-[12.5px] font-medium text-[var(--tone-pill-ink)]"
-            >
-              Update cap
-            </button>
-          </div>
-          <label className="mt-4 inline-flex items-center gap-2 text-[13px] text-[var(--tone-ink-muted)]">
-            <input
-              type="checkbox"
-              checked={org.whatsappEnabled}
-              onChange={(e) =>
-                updateOrgSettings(org.id, { whatsappEnabled: e.target.checked })
-              }
-              className="h-4 w-4 accent-[var(--tone-accent)]"
-            />
-            <span>Enable WhatsApp reminders (paid by school)</span>
-          </label>
-        </section>
-      </div>
-
-      {/* Grant Manual Exemption */}
-      <section className="rounded-2xl border border-[var(--tone-border)] bg-[var(--tone-paper)] p-6">
-        <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--tone-ink)]">
-          Grant manual exemption
-        </h2>
-        <p className="mt-0.5 text-[12.5px] text-[var(--tone-ink-subtle)]">
-          Issue scholarship, staff, or trial access logged to the school audit chain.
-        </p>
-        <form onSubmit={handleGrantExemption} className="mt-4 grid gap-3 md:grid-cols-4">
-          <input
-            type="text"
-            required
-            value={exName}
-            onChange={(e) => setExName(e.target.value)}
-            placeholder="Student full name"
-            className={INPUT_CLASS}
-          />
-          <input
-            type="text"
-            required
-            value={exAdm}
-            onChange={(e) => setExAdm(e.target.value)}
-            placeholder="Admission no."
-            className={`font-mono-code ${INPUT_CLASS}`}
-          />
-          <input
-            type="text"
-            required
-            value={exReason}
-            onChange={(e) => setExReason(e.target.value)}
-            placeholder="Reason (e.g., County bursary)"
-            className={INPUT_CLASS}
-          />
-          <button
-            type="submit"
-            className="h-10 rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
-          >
-            Grant access
-          </button>
-        </form>
-        {exSaved && (
-          <p className="mt-2.5 text-[12.5px] font-medium text-[var(--tone-success)]">
-            Exemption recorded and appended to the audit log.
-          </p>
+              {activeModal === 'exemption' && (
+                <div className="space-y-4">
+                  <p className="text-[13px] text-[var(--tone-ink-muted)]">
+                    Issue scholarship, staff, or trial access logged directly to your school’s
+                    immutable audit chain.
+                  </p>
+                  {orgClasses.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[var(--tone-border)] p-4 text-[13px] text-[var(--tone-ink-subtle)]">
+                      Create at least one class before granting a manual exemption.
+                    </div>
+                  ) : (
+                    <form onSubmit={handleGrantExemption} className="space-y-3.5">
+                      <div>
+                        <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                          Student full name
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={exName}
+                          onChange={(e) => setExName(e.target.value)}
+                          placeholder="e.g. Brian Otieno"
+                          className={INPUT_CLASS}
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                          Admission number
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={exAdm}
+                          onChange={(e) => setExAdm(e.target.value)}
+                          placeholder="e.g. ADM-042"
+                          className={`font-mono-code ${INPUT_CLASS}`}
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                          Reason
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={exReason}
+                          onChange={(e) => setExReason(e.target.value)}
+                          placeholder="e.g. County bursary"
+                          className={INPUT_CLASS}
+                        />
+                      </div>
+                      <div className="flex justify-end gap-2 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveModal(null)}
+                          className="h-10 rounded-lg border border-[var(--tone-border)] px-4 text-[13px] font-medium text-[var(--tone-ink)]"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="h-10 rounded-lg bg-[var(--tone-accent)] px-4 text-[13px] font-medium text-white hover:bg-[var(--tone-accent-hover)]"
+                        >
+                          Grant access
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                  {exSaved && (
+                    <div className="rounded-lg border border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--tone-success)]">
+                      Exemption recorded and appended to the audit log.
+                    </div>
+                  )}
+                </div>
+              )}
+            </motion.div>
+          </motion.div>
         )}
-      </section>
+      </AnimatePresence>
 
-      <AuditLogViewer entries={orgAudit} onVerifyChain={verifyAuditChain} />
+      {/* Shared datalist for class/stream suggestions */}
+      <datalist id="admin-class-streams">
+        {classStreamOptions.map((opt) => (
+          <option key={opt} value={opt} />
+        ))}
+      </datalist>
 
       {/* Slide-over User / Teacher Detail Drawer */}
       <RecordDrawer
@@ -2002,10 +2239,12 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
         }
         avatarText={selectedUser ? getInitials(selectedUser.fullName) : undefined}
         status={
-          selectedUser ? (() => {
-            const st = getMemberStatus(selectedUser);
-            return <StatusText tone={st.tone} label={st.label} compact />;
-          })() : undefined
+          selectedUser
+            ? (() => {
+                const st = getMemberStatus(selectedUser);
+                return <StatusText tone={st.tone} label={st.label} compact />;
+              })()
+            : undefined
         }
         tabs={[
           { id: 'overview', label: 'Overview' },
@@ -2123,7 +2362,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                 onSubmit={handleSaveTeacherEdit}
                 className="mb-4 space-y-3 rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 p-4"
               >
-                <p className="text-[13px] font-semibold text-[var(--tone-ink)]">Edit teacher details</p>
+                <p className="text-[13px] font-semibold text-[var(--tone-ink)]">
+                  Edit teacher details
+                </p>
                 <div>
                   <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
                     Full name
@@ -2189,6 +2430,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                 </div>
               </form>
             )}
+
             <DrawerSection title="Contact details" subtitle="Primary account credentials">
               <DrawerField
                 label="Email"
@@ -2311,11 +2553,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
               </div>
             ) : (
               selectedUserClasses.map((cls) => (
-                <DrawerField
-                  key={cls.id}
-                  label={cls.academicLevel}
-                  value={cls.title}
-                />
+                <DrawerField key={cls.id} label={cls.academicLevel} value={cls.title} />
               ))
             )}
           </DrawerSection>
@@ -2389,7 +2627,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                 ) : (
                   <Copy className="h-3.5 w-3.5" />
                 )}
-                <span>{copiedId === `cls-${selectedClass.id}` ? 'Copied' : 'Copy invite code'}</span>
+                <span>
+                  {copiedId === `cls-${selectedClass.id}` ? 'Copied' : 'Copy invite code'}
+                </span>
               </button>
               {selectedClass.meetingUrl && (
                 <a
@@ -2426,8 +2666,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                   Delete “{selectedClass.title}”?
                 </p>
                 <p className="mt-1 text-[12.5px] text-[var(--tone-ink-muted)]">
-                  This permanently deletes this class/lesson and removes it from all dashboards
-                  ({selectedClassEnrolled} enrolled student(s)). This action cannot be undone.
+                  This permanently deletes this class/lesson and removes it from all dashboards (
+                  {selectedClassEnrolled} enrolled student(s)). This action cannot be undone.
                 </p>
                 <div className="mt-3 flex items-center gap-2">
                   <button
@@ -2456,7 +2696,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                 onSubmit={handleSaveClassEdit}
                 className="mb-4 space-y-3 rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 p-4"
               >
-                <p className="text-[13px] font-semibold text-[var(--tone-ink)]">Edit class / lesson</p>
+                <p className="text-[13px] font-semibold text-[var(--tone-ink)]">
+                  Edit class / lesson
+                </p>
                 <div>
                   <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
                     Title
@@ -2540,6 +2782,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     />
                   </div>
                 </div>
+
                 <div className="rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] p-3">
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                     <p className="text-[12px] font-semibold text-[var(--tone-ink)]">
@@ -2609,6 +2852,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
                     </div>
                   </div>
                 </div>
+
                 <div>
                   <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
                     Meeting platform
@@ -2657,7 +2901,13 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
             )}
 
             <DrawerSection title="Class details" subtitle="Schedule and assigned educator">
-              <DrawerField label="Invite code" value={selectedClass.inviteCode} mono copyValue={selectedClass.inviteCode} highlight="accent" />
+              <DrawerField
+                label="Invite code"
+                value={selectedClass.inviteCode}
+                mono
+                copyValue={selectedClass.inviteCode}
+                highlight="accent"
+              />
               <DrawerField label="Teacher" value={selectedClassTeacher?.fullName || 'Unassigned'} />
               <DrawerField label="Schedule" value={selectedClass.scheduleSummary} />
               <DrawerField label="Period" value={selectedClass.periodName} />
