@@ -258,6 +258,14 @@ interface EduquenchContextValue {
       mode?: 'live' | 'preview';
     }
   >;
+  updateTeacherAccount: (input: {
+    teacherId: string;
+    fullName: string;
+    phone: string;
+    email?: string;
+    subject?: string;
+  }) => Promise<ActionResult>;
+  deleteTeacherAccount: (teacherId: string) => Promise<ActionResult>;
   enrollChildByParent: (input: EnrollChildInput) => Promise<
     ActionResult & {
       student?: {
@@ -405,6 +413,7 @@ interface EduquenchContextValue {
   ) => Promise<ActionResult>;
   archiveClass: (classId: string) => Promise<ActionResult>;
   restoreClass: (classId: string) => Promise<ActionResult>;
+  deleteClass: (classId: string) => Promise<ActionResult>;
   createSessions: (classId: string, input: SessionScheduleInput) => Promise<ActionResult>;
   rescheduleSession: (sessionId: string, input: SessionRescheduleInput) => Promise<ActionResult>;
   cancelSession: (sessionId: string, reason: string) => Promise<ActionResult>;
@@ -6857,6 +6866,25 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (updErr) {
           return { ok: false, message: `Could not update class: ${updErr.message}` };
         }
+        // Keep class_staff synced with assigned teachers
+        const validTeacherIds = uniqueTeachers.filter((tid) => /^[0-9a-f-]{36}$/i.test(tid));
+        if (validTeacherIds.length > 0) {
+          const { error: delStaffErr } = await supabase
+            .from('class_staff')
+            .delete()
+            .eq('class_id', classId)
+            .eq('staff_role', 'teacher');
+          if (!delStaffErr) {
+            await supabase.from('class_staff').upsert(
+              validTeacherIds.map((uid) => ({
+                class_id: classId,
+                user_id: uid,
+                staff_role: 'teacher',
+              })),
+              { onConflict: 'class_id,user_id' }
+            );
+          }
+        }
       }
 
       setState((prev) => ({
@@ -7097,6 +7125,276 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return { ok: true, message: `“${existing.title}” restored.` };
     },
     [currentUser, session, state.classes]
+  );
+
+  const deleteClass = useCallback(
+    async (classId: string): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const existing = state.classes.find((c) => c.id === classId);
+      if (!existing) return { ok: false, message: 'Class or lesson not found.' };
+
+      const isAdmin =
+        session.activeRole === 'school_admin' || session.activeRole === 'system_admin';
+      if (!isAdmin) {
+        return { ok: false, message: 'Only School Admins can delete classes or lessons.' };
+      }
+
+      if (isLiveAuth && supabase && /^[0-9a-f-]{36}$/i.test(classId)) {
+        const { data: sessData } = await supabase.auth.getSession();
+        const accessToken = sessData.session?.access_token;
+        if (!accessToken) {
+          return { ok: false, message: 'Session expired. Please sign in again.' };
+        }
+        try {
+          const res = await fetch('/api/admin/delete-class', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({ classId, orgId: existing.orgId }),
+          });
+          const payload = (await res.json().catch(() => null)) as
+            | { ok?: boolean; message?: string }
+            | null;
+          if (!res.ok || !payload?.ok) {
+            return {
+              ok: false,
+              message: payload?.message || 'Could not delete class on the server.',
+            };
+          }
+        } catch (err) {
+          return {
+            ok: false,
+            message: err instanceof Error ? err.message : 'Network error deleting class.',
+          };
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        classes: prev.classes.filter((c) => c.id !== classId),
+        sessions: prev.sessions.filter((s) => s.classId !== classId),
+        enrollments: prev.enrollments.filter((e) => e.classId !== classId),
+        messages: prev.messages.filter((m) => m.classId !== classId),
+        auditLog: appendAudit(prev, {
+          orgId: existing.orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'class.deleted',
+          target: existing.title,
+          oldValue: 'active',
+          newValue: 'deleted',
+        }),
+        lastUpdatedAt: nowIso,
+      }));
+      broadcastLocalSync(`eduquench-workspace:${existing.orgId}`, 'classes');
+      if (isLiveAuth) {
+        void refreshWorkspaceData('classes');
+      }
+
+      return { ok: true, message: `Deleted “${existing.title}”.` };
+    },
+    [currentUser, isLiveAuth, refreshWorkspaceData, session, state.classes]
+  );
+
+  const updateTeacherAccount = useCallback(
+    async (input: {
+      teacherId: string;
+      fullName: string;
+      phone: string;
+      email?: string;
+      subject?: string;
+    }): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const isAdmin =
+        session.activeRole === 'school_admin' || session.activeRole === 'system_admin';
+      if (!isAdmin) {
+        return { ok: false, message: 'Only School Admins can edit teachers.' };
+      }
+      const orgId = session.activeOrgId || '';
+      const target = state.profiles.find((p) => p.id === input.teacherId);
+      if (!target) return { ok: false, message: 'Teacher not found.' };
+
+      const cleanName = input.fullName.trim();
+      const cleanPhone = input.phone.trim();
+      const cleanEmail = (input.email || '').trim();
+      const cleanSubject = (input.subject || '').trim();
+      if (cleanName.length < 2) {
+        return { ok: false, message: 'Enter the teacher’s full name.' };
+      }
+
+      let finalPhone = cleanPhone;
+      if (isLiveAuth && supabase && /^[0-9a-f-]{36}$/i.test(input.teacherId)) {
+        const { data: sessData } = await supabase.auth.getSession();
+        const accessToken = sessData.session?.access_token;
+        if (!accessToken) {
+          return { ok: false, message: 'Session expired. Please sign in again.' };
+        }
+        try {
+          const res = await fetch('/api/admin/update-teacher', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({
+              teacherId: input.teacherId,
+              orgId,
+              fullName: cleanName,
+              phone: cleanPhone,
+              email: cleanEmail,
+              subject: cleanSubject,
+            }),
+          });
+          const payload = (await res.json().catch(() => null)) as
+            | { ok?: boolean; message?: string; teacher?: { phone?: string } }
+            | null;
+          if (!res.ok || !payload?.ok) {
+            return {
+              ok: false,
+              message: payload?.message || 'Could not update teacher on the server.',
+            };
+          }
+          if (payload.teacher?.phone) finalPhone = payload.teacher.phone;
+        } catch (err) {
+          return {
+            ok: false,
+            message: err instanceof Error ? err.message : 'Network error updating teacher.',
+          };
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        profiles: prev.profiles.map((p) =>
+          p.id === input.teacherId
+            ? {
+                ...p,
+                fullName: cleanName,
+                phone: finalPhone,
+                email: cleanEmail,
+                teacherSubject: cleanSubject || undefined,
+              }
+            : p
+        ),
+        auditLog: appendAudit(prev, {
+          orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'teacher.updated',
+          target: cleanName,
+          oldValue: target.fullName,
+          newValue: `${cleanName}${cleanSubject ? ` · ${cleanSubject}` : ''}`,
+        }),
+        lastUpdatedAt: nowIso,
+      }));
+      broadcastLocalSync(`eduquench-workspace:${orgId}`, 'memberships');
+      if (isLiveAuth) {
+        void refreshWorkspaceData('memberships');
+      }
+
+      return { ok: true, message: `Saved changes to “${cleanName}”.` };
+    },
+    [currentUser, isLiveAuth, refreshWorkspaceData, session, state.profiles]
+  );
+
+  const deleteTeacherAccount = useCallback(
+    async (teacherId: string): Promise<ActionResult> => {
+      if (!session || !currentUser) return { ok: false, message: 'Sign in required.' };
+      const isAdmin =
+        session.activeRole === 'school_admin' || session.activeRole === 'system_admin';
+      if (!isAdmin) {
+        return { ok: false, message: 'Only School Admins can delete teachers.' };
+      }
+      if (teacherId === currentUser.id) {
+        return { ok: false, message: 'You cannot delete your own account.' };
+      }
+      const orgId = session.activeOrgId || '';
+      const target = state.profiles.find((p) => p.id === teacherId);
+      if (!target) return { ok: false, message: 'Teacher not found.' };
+
+      if (isLiveAuth && supabase && /^[0-9a-f-]{36}$/i.test(teacherId)) {
+        const { data: sessData } = await supabase.auth.getSession();
+        const accessToken = sessData.session?.access_token;
+        if (!accessToken) {
+          return { ok: false, message: 'Session expired. Please sign in again.' };
+        }
+        try {
+          const res = await fetch('/api/admin/delete-teacher', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({ teacherId, orgId }),
+          });
+          const payload = (await res.json().catch(() => null)) as
+            | { ok?: boolean; message?: string }
+            | null;
+          if (!res.ok || !payload?.ok) {
+            return {
+              ok: false,
+              message: payload?.message || 'Could not delete teacher on the server.',
+            };
+          }
+        } catch (err) {
+          return {
+            ok: false,
+            message: err instanceof Error ? err.message : 'Network error deleting teacher.',
+          };
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        profiles: prev.profiles
+          .map((p) =>
+            p.id === teacherId
+              ? {
+                  ...p,
+                  roles: p.roles.filter((r) => !(r.orgId === orgId && r.role === 'teacher')),
+                }
+              : p
+          )
+          .filter((p) => p.id !== teacherId || p.roles.length > 0),
+        classes: prev.classes.map((c) => {
+          if (c.orgId !== orgId) return c;
+          const nextTeacherIds = (c.teacherIds || []).filter((id) => id !== teacherId);
+          return {
+            ...c,
+            teacherId: c.teacherId === teacherId ? nextTeacherIds[0] || '' : c.teacherId,
+            teacherIds: nextTeacherIds,
+            assistantId: c.assistantId === teacherId ? undefined : c.assistantId,
+          };
+        }),
+        auditLog: appendAudit(prev, {
+          orgId,
+          actorName: currentUser.fullName,
+          actorRole: session.activeRole,
+          action: 'teacher.deleted',
+          target: target.fullName,
+          oldValue: target.teacherLoginCode || 'teacher',
+          newValue: 'removed',
+        }),
+        lastUpdatedAt: nowIso,
+      }));
+      broadcastLocalSync(`eduquench-workspace:${orgId}`, 'memberships');
+      broadcastLocalSync(`eduquench-workspace:${orgId}`, 'classes');
+      if (isLiveAuth) {
+        void refreshWorkspaceData('memberships');
+        void refreshWorkspaceData('classes');
+      }
+
+      return {
+        ok: true,
+        message: `Removed teacher “${target.fullName}” from this school.`,
+      };
+    },
+    [currentUser, isLiveAuth, refreshWorkspaceData, session, state.profiles]
   );
 
   const createSessions = useCallback(
@@ -7870,6 +8168,8 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         signInStudentByCode,
         signInTeacherByCode,
         createTeacherAccount,
+        updateTeacherAccount,
+        deleteTeacherAccount,
         enrollChildByParent,
         payCoursesForChild,
         signUpStudent,
@@ -7922,6 +8222,7 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         updateLessonDetails,
         archiveClass,
         restoreClass,
+        deleteClass,
         createSessions,
         rescheduleSession,
         cancelSession,

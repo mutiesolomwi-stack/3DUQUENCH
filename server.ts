@@ -25,6 +25,7 @@ import {
   generateTeacherLoginCode,
   teacherCodeLoginSchema,
 } from './src/lib/schemas/teacherOnboarding';
+import { normalizeKenyanPhone } from './src/lib/schemas/invitations';
 
 const teacherLoginAttempts = new Map<string, { count: number; resetAt: number }>();
 
@@ -1717,6 +1718,279 @@ async function createApp() {
         ok: false,
         message: err instanceof Error ? err.message : 'Unable to create teacher account.',
       });
+    }
+  });
+
+  app.post('/api/admin/update-teacher', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const schema = z.object({
+        teacherId: z.string().uuid('Invalid teacher ID.'),
+        orgId: z.string().uuid('Invalid organization ID.'),
+        fullName: z.string().trim().min(2, 'Enter the teacher’s full name.').max(100),
+        phone: z
+          .string()
+          .trim()
+          .transform(normalizeKenyanPhone)
+          .refine((val) => /^\+254[17]\d{8}$/.test(val), {
+            message: 'Enter a valid Kenyan phone number (e.g. +254712345678 or 0712345678).',
+          }),
+        email: z.string().trim().email('Enter a valid email address.').max(120).optional().or(z.literal('')),
+        subject: z.string().trim().max(80).optional().or(z.literal('')),
+      });
+      const parsed = schema.safeParse(req.body || {});
+      if (!parsed.success) {
+        res.status(400).json({ ok: false, message: parsed.error.issues[0]?.message || 'Invalid teacher details.' });
+        return;
+      }
+      const { url, anonKey, serviceKey } = getServerSupabaseConfig();
+      if (!url || !anonKey || !serviceKey) {
+        res.status(503).json({ ok: false, code: 'service_role_missing', message: 'Server teacher updates require SUPABASE_SERVICE_ROLE_KEY.' });
+        return;
+      }
+      const authHeader = String(req.headers.authorization || '');
+      const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+      if (!token) {
+        res.status(401).json({ ok: false, message: 'Missing authentication token.' });
+        return;
+      }
+      const userClient = createClient(url, anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+        global: { headers: { Authorization: `Bearer ${token}` } },
+      });
+      const { data: userData, error: userErr } = await userClient.auth.getUser(token);
+      if (userErr || !userData.user) {
+        res.status(401).json({ ok: false, message: 'Session expired. Please sign in again.' });
+        return;
+      }
+      const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+      const { data: callerMem } = await admin
+        .from('memberships')
+        .select('org_id, role')
+        .eq('user_id', userData.user.id)
+        .in('role', ['school_admin', 'system_admin']);
+      const allowed = (callerMem || []).some(
+        (m) => m.role === 'system_admin' || (m.role === 'school_admin' && String(m.org_id) === parsed.data.orgId)
+      );
+      if (!allowed) {
+        res.status(403).json({ ok: false, message: 'Only a School Admin for this school can edit teachers.' });
+        return;
+      }
+      const { data: targetMem } = await admin
+        .from('memberships')
+        .select('user_id')
+        .eq('user_id', parsed.data.teacherId)
+        .eq('org_id', parsed.data.orgId)
+        .eq('role', 'teacher')
+        .maybeSingle();
+      if (!targetMem) {
+        res.status(404).json({ ok: false, message: 'Teacher not found in this school.' });
+        return;
+      }
+      const basePatch: Record<string, unknown> = {
+        full_name: parsed.data.fullName,
+        phone: parsed.data.phone,
+      };
+      if (parsed.data.email !== undefined) basePatch.email = parsed.data.email || null;
+      let { error: updErr } = await admin
+        .from('profiles')
+        .update({ ...basePatch, teacher_subject: parsed.data.subject || null })
+        .eq('id', parsed.data.teacherId);
+      if (updErr && (updErr.code === '42703' || /teacher_subject/i.test(updErr.message || ''))) {
+        const retry = await admin.from('profiles').update(basePatch).eq('id', parsed.data.teacherId);
+        updErr = retry.error;
+      }
+      if (updErr) {
+        res.status(502).json({ ok: false, message: updErr.message });
+        return;
+      }
+      res.json({
+        ok: true,
+        teacher: {
+          id: parsed.data.teacherId,
+          fullName: parsed.data.fullName,
+          phone: parsed.data.phone,
+          email: parsed.data.email || '',
+          subject: parsed.data.subject || '',
+        },
+        message: `Updated teacher “${parsed.data.fullName}”.`,
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to update teacher.' });
+    }
+  });
+
+  app.post('/api/admin/delete-teacher', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const schema = z.object({
+        teacherId: z.string().uuid('Invalid teacher ID.'),
+        orgId: z.string().uuid('Invalid organization ID.'),
+      });
+      const parsed = schema.safeParse(req.body || {});
+      if (!parsed.success) {
+        res.status(400).json({ ok: false, message: parsed.error.issues[0]?.message || 'Invalid teacher request.' });
+        return;
+      }
+      const { url, anonKey, serviceKey } = getServerSupabaseConfig();
+      if (!url || !anonKey || !serviceKey) {
+        res.status(503).json({ ok: false, code: 'service_role_missing', message: 'Server teacher deletion requires SUPABASE_SERVICE_ROLE_KEY.' });
+        return;
+      }
+      const authHeader = String(req.headers.authorization || '');
+      const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+      if (!token) {
+        res.status(401).json({ ok: false, message: 'Missing authentication token.' });
+        return;
+      }
+      const userClient = createClient(url, anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+        global: { headers: { Authorization: `Bearer ${token}` } },
+      });
+      const { data: userData, error: userErr } = await userClient.auth.getUser(token);
+      if (userErr || !userData.user) {
+        res.status(401).json({ ok: false, message: 'Session expired. Please sign in again.' });
+        return;
+      }
+      if (parsed.data.teacherId === userData.user.id) {
+        res.status(400).json({ ok: false, message: 'You cannot delete your own account.' });
+        return;
+      }
+      const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+      const { data: callerMem } = await admin
+        .from('memberships')
+        .select('org_id, role')
+        .eq('user_id', userData.user.id)
+        .in('role', ['school_admin', 'system_admin']);
+      const allowed = (callerMem || []).some(
+        (m) => m.role === 'system_admin' || (m.role === 'school_admin' && String(m.org_id) === parsed.data.orgId)
+      );
+      if (!allowed) {
+        res.status(403).json({ ok: false, message: 'Only a School Admin for this school can delete teachers.' });
+        return;
+      }
+      const { data: targetMem } = await admin
+        .from('memberships')
+        .select('user_id')
+        .eq('user_id', parsed.data.teacherId)
+        .eq('org_id', parsed.data.orgId)
+        .eq('role', 'teacher')
+        .maybeSingle();
+      if (!targetMem) {
+        res.status(404).json({ ok: false, message: 'Teacher not found in this school.' });
+        return;
+      }
+      const { data: orgClasses } = await admin.from('classes').select('id').eq('org_id', parsed.data.orgId);
+      const orgClassIds = (orgClasses || []).map((c) => String(c.id));
+      if (orgClassIds.length > 0) {
+        await admin.from('class_staff').delete().eq('user_id', parsed.data.teacherId).in('class_id', orgClassIds);
+      }
+      await admin.from('classes').update({ teacher_id: null }).eq('org_id', parsed.data.orgId).eq('teacher_id', parsed.data.teacherId);
+      await admin.from('classes').update({ assistant_id: null }).eq('org_id', parsed.data.orgId).eq('assistant_id', parsed.data.teacherId);
+      const { error: delMemErr } = await admin
+        .from('memberships')
+        .delete()
+        .eq('user_id', parsed.data.teacherId)
+        .eq('org_id', parsed.data.orgId)
+        .eq('role', 'teacher');
+      if (delMemErr) {
+        res.status(502).json({ ok: false, message: delMemErr.message });
+        return;
+      }
+      const { data: remainingMems } = await admin
+        .from('memberships')
+        .select('org_id')
+        .eq('user_id', parsed.data.teacherId)
+        .limit(1);
+      let fullyDeleted = false;
+      if (!remainingMems || remainingMems.length === 0) {
+        await admin.from('profiles').delete().eq('id', parsed.data.teacherId);
+        await admin.auth.admin.deleteUser(parsed.data.teacherId).catch(() => {});
+        fullyDeleted = true;
+      }
+      res.json({
+        ok: true,
+        teacherId: parsed.data.teacherId,
+        fullyDeleted,
+        message: 'Teacher removed from this school and unassigned from lessons.',
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to delete teacher.' });
+    }
+  });
+
+  app.post('/api/admin/delete-class', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const schema = z.object({
+        classId: z.string().uuid('Invalid class ID.'),
+        orgId: z.string().uuid('Invalid organization ID.'),
+      });
+      const parsed = schema.safeParse(req.body || {});
+      if (!parsed.success) {
+        res.status(400).json({ ok: false, message: parsed.error.issues[0]?.message || 'Invalid class request.' });
+        return;
+      }
+      const { url, anonKey, serviceKey } = getServerSupabaseConfig();
+      if (!url || !anonKey || !serviceKey) {
+        res.status(503).json({ ok: false, code: 'service_role_missing', message: 'Server class deletion requires SUPABASE_SERVICE_ROLE_KEY.' });
+        return;
+      }
+      const authHeader = String(req.headers.authorization || '');
+      const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+      if (!token) {
+        res.status(401).json({ ok: false, message: 'Missing authentication token.' });
+        return;
+      }
+      const userClient = createClient(url, anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+        global: { headers: { Authorization: `Bearer ${token}` } },
+      });
+      const { data: userData, error: userErr } = await userClient.auth.getUser(token);
+      if (userErr || !userData.user) {
+        res.status(401).json({ ok: false, message: 'Session expired. Please sign in again.' });
+        return;
+      }
+      const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+      const { data: callerMem } = await admin
+        .from('memberships')
+        .select('org_id, role')
+        .eq('user_id', userData.user.id)
+        .in('role', ['school_admin', 'system_admin']);
+      const allowed = (callerMem || []).some(
+        (m) => m.role === 'system_admin' || (m.role === 'school_admin' && String(m.org_id) === parsed.data.orgId)
+      );
+      if (!allowed) {
+        res.status(403).json({ ok: false, message: 'Only a School Admin for this school can delete classes or lessons.' });
+        return;
+      }
+      const { data: targetClass } = await admin
+        .from('classes')
+        .select('id, title, org_id')
+        .eq('id', parsed.data.classId)
+        .eq('org_id', parsed.data.orgId)
+        .maybeSingle();
+      if (!targetClass) {
+        res.status(404).json({ ok: false, message: 'Class or lesson not found in this school.' });
+        return;
+      }
+      await admin.from('class_staff').delete().eq('class_id', parsed.data.classId);
+      const { error: delErr } = await admin
+        .from('classes')
+        .delete()
+        .eq('id', parsed.data.classId)
+        .eq('org_id', parsed.data.orgId);
+      if (delErr) {
+        res.status(502).json({ ok: false, message: delErr.message });
+        return;
+      }
+      res.json({
+        ok: true,
+        classId: parsed.data.classId,
+        message: `Deleted “${String(targetClass.title || 'Class')}”.`,
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'Unable to delete class.' });
     }
   });
 

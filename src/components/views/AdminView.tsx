@@ -7,9 +7,11 @@ import {
   FileSpreadsheet,
   GraduationCap,
   Layers,
+  Pencil,
   Percent,
   Plus,
   RefreshCw,
+  Trash2,
   UserPlus,
   Users,
   Wallet,
@@ -54,7 +56,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     updateOrgSettings,
     verifyAuditChain,
     createTeacherAccount,
+    updateTeacherAccount,
+    deleteTeacherAccount,
     createClass,
+    updateClass,
+    deleteClass,
     refreshWorkspaceData,
   } = useEduquench();
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -63,7 +69,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   const org = state.organizations.find((o) => o.id === activeOrgId) || state.organizations[0];
   const orgId = org?.id || '';
   const orgClasses = useMemo(
-    () => state.classes.filter((c) => c.orgId === orgId),
+    () => state.classes.filter((c) => c.orgId === orgId && !c.archivedAt),
     [state.classes, orgId]
   );
   const orgMembers = useMemo(
@@ -154,6 +160,31 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
   const [exReason, setExReason] = useState('');
   const [exSaved, setExSaved] = useState(false);
 
+  // Inline Edit & Delete state for Teachers
+  const [editingTeacher, setEditingTeacher] = useState(false);
+  const [confirmDeleteTeacher, setConfirmDeleteTeacher] = useState(false);
+  const [etName, setEtName] = useState('');
+  const [etPhone, setEtPhone] = useState('');
+  const [etEmail, setEtEmail] = useState('');
+  const [etSubject, setEtSubject] = useState('');
+  const [etBusy, setEtBusy] = useState(false);
+  const [etFeedback, setEtFeedback] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
+
+  // Inline Edit & Delete state for Classes & Lessons
+  const [editingClass, setEditingClass] = useState(false);
+  const [confirmDeleteClass, setConfirmDeleteClass] = useState(false);
+  const [ecTitle, setEcTitle] = useState('');
+  const [ecSubject, setEcSubject] = useState('');
+  const [ecAcademicLevel, setEcAcademicLevel] = useState('');
+  const [ecTeacherId, setEcTeacherId] = useState('');
+  const [ecSchedule, setEcSchedule] = useState('');
+  const [ecPeriod, setEcPeriod] = useState('');
+  const [ecFee, setEcFee] = useState('0');
+  const [ecPlatform, setEcPlatform] = useState<MeetingPlatform>('google_meet');
+  const [ecMeetingUrl, setEcMeetingUrl] = useState('');
+  const [ecBusy, setEcBusy] = useState(false);
+  const [ecFeedback, setEcFeedback] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
+
   const [budgetInput, setBudgetInput] = useState(String(org?.smsBudgetKES ?? 12000));
 
   useEffect(() => {
@@ -214,6 +245,148 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     () => orgClasses.find((c) => c.id === selectedClassId) || null,
     [orgClasses, selectedClassId]
   );
+
+  const openEditTeacher = (teacher: Profile) => {
+    setSelectedUserId(teacher.id);
+    setUserDrawerTab('overview');
+    setEtName(teacher.fullName || '');
+    setEtPhone(teacher.phone || '');
+    setEtEmail(teacher.email || '');
+    setEtSubject(teacher.teacherSubject || '');
+    setEtFeedback(null);
+    setConfirmDeleteTeacher(false);
+    setEditingTeacher(true);
+  };
+
+  const openDeleteTeacher = (teacher: Profile) => {
+    setSelectedUserId(teacher.id);
+    setUserDrawerTab('overview');
+    setEtFeedback(null);
+    setEditingTeacher(false);
+    setConfirmDeleteTeacher(true);
+  };
+
+  const handleSaveTeacherEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedUser) return;
+    setEtBusy(true);
+    setEtFeedback(null);
+    try {
+      const res = await updateTeacherAccount({
+        teacherId: selectedUser.id,
+        fullName: etName,
+        phone: etPhone,
+        email: etEmail,
+        subject: etSubject,
+      });
+      if (!res.ok) {
+        setEtFeedback({ kind: 'error', text: res.message });
+        return;
+      }
+      setEtFeedback({ kind: 'success', text: res.message });
+      setEditingTeacher(false);
+    } finally {
+      setEtBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteTeacher = async () => {
+    if (!selectedUser) return;
+    setEtBusy(true);
+    setEtFeedback(null);
+    try {
+      const res = await deleteTeacherAccount(selectedUser.id);
+      if (!res.ok) {
+        setEtFeedback({ kind: 'error', text: res.message });
+        return;
+      }
+      setConfirmDeleteTeacher(false);
+      setEditingTeacher(false);
+      setSelectedUserId(null);
+    } finally {
+      setEtBusy(false);
+    }
+  };
+
+  const openEditClass = (cls: ClassCourse) => {
+    setSelectedClassId(cls.id);
+    setEcTitle(cls.title || '');
+    setEcSubject(cls.subject || '');
+    setEcAcademicLevel(cls.academicLevel || '');
+    setEcTeacherId(cls.teacherId || orgTeachers[0]?.id || '');
+    setEcSchedule(cls.scheduleSummary || '');
+    setEcPeriod(cls.periodName || 'Term 1, 2027');
+    setEcFee(String(cls.feeFullKES ?? 0));
+    setEcPlatform(cls.meetingPlatform || 'google_meet');
+    setEcMeetingUrl(cls.meetingUrl || '');
+    setEcFeedback(null);
+    setConfirmDeleteClass(false);
+    setEditingClass(true);
+  };
+
+  const openDeleteClass = (cls: ClassCourse) => {
+    setSelectedClassId(cls.id);
+    setEcFeedback(null);
+    setEditingClass(false);
+    setConfirmDeleteClass(true);
+  };
+
+  const handleSaveClassEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedClass) return;
+    const trimmedUrl = ecMeetingUrl.trim();
+    if (trimmedUrl && !/^https?:\/\//i.test(trimmedUrl)) {
+      setEcFeedback({
+        kind: 'error',
+        text: 'Meeting link must start with https:// or http://.',
+      });
+      return;
+    }
+    setEcBusy(true);
+    setEcFeedback(null);
+    try {
+      const nextTeacher = ecTeacherId || selectedClass.teacherId;
+      const res = await updateClass(selectedClass.id, {
+        title: ecTitle.trim(),
+        subject: ecSubject.trim() || 'General',
+        academicLevel: ecAcademicLevel.trim() || selectedClass.academicLevel,
+        programName: selectedClass.programName || `${org.name} Lessons`,
+        periodName: ecPeriod.trim() || selectedClass.periodName,
+        type: selectedClass.type,
+        teacherIds: nextTeacher ? [nextTeacher] : [],
+        scheduleSummary: ecSchedule.trim() || selectedClass.scheduleSummary,
+        feeFullKES: Math.max(0, Number(ecFee) || 0),
+        meetingPlatform: ecPlatform,
+        meetingUrl: trimmedUrl,
+      });
+      if (!res.ok) {
+        setEcFeedback({ kind: 'error', text: res.message });
+        return;
+      }
+      setEcFeedback({ kind: 'success', text: res.message });
+      setEditingClass(false);
+    } finally {
+      setEcBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteClass = async () => {
+    if (!selectedClass) return;
+    setEcBusy(true);
+    setEcFeedback(null);
+    try {
+      const res = await deleteClass(selectedClass.id);
+      if (!res.ok) {
+        setEcFeedback({ kind: 'error', text: res.message });
+        return;
+      }
+      setConfirmDeleteClass(false);
+      setEditingClass(false);
+      setSelectedClassId(null);
+    } finally {
+      setEcBusy(false);
+    }
+  };
 
   const copyText = (text: string, id: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -416,6 +589,36 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
         <span className="whitespace-nowrap text-[12.5px] text-[var(--tone-ink-subtle)]">
           {m.phone || '—'}
         </span>
+      ),
+    },
+    {
+      id: 'actions',
+      header: 'Actions',
+      align: 'right',
+      cell: (m) => (
+        <div
+          className="inline-flex items-center justify-end gap-1"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            aria-label={`Edit ${m.fullName}`}
+            title={`Edit ${m.fullName}`}
+            onClick={() => openEditTeacher(m)}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] text-[var(--tone-ink-muted)] hover:border-[var(--tone-accent)] hover:text-[var(--tone-accent)]"
+          >
+            <Pencil className="h-3.5 w-3.5" strokeWidth={1.8} />
+          </button>
+          <button
+            type="button"
+            aria-label={`Delete ${m.fullName}`}
+            title={`Delete ${m.fullName}`}
+            onClick={() => openDeleteTeacher(m)}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] text-[var(--tone-ink-muted)] hover:border-[var(--tone-danger)] hover:text-[var(--tone-danger)]"
+          >
+            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+          </button>
+        </div>
       ),
     },
   ];
@@ -649,6 +852,36 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
       align: 'right',
       cell: (cls) => (
         <span className="font-medium text-[var(--tone-ink)]">{formatKES(cls.feeFullKES)}</span>
+      ),
+    },
+    {
+      id: 'actions',
+      header: 'Actions',
+      align: 'right',
+      cell: (cls) => (
+        <div
+          className="inline-flex items-center justify-end gap-1"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            aria-label={`Edit ${cls.title}`}
+            title={`Edit ${cls.title}`}
+            onClick={() => openEditClass(cls)}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] text-[var(--tone-ink-muted)] hover:border-[var(--tone-accent)] hover:text-[var(--tone-accent)]"
+          >
+            <Pencil className="h-3.5 w-3.5" strokeWidth={1.8} />
+          </button>
+          <button
+            type="button"
+            aria-label={`Delete ${cls.title}`}
+            title={`Delete ${cls.title}`}
+            onClick={() => openDeleteClass(cls)}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] text-[var(--tone-ink-muted)] hover:border-[var(--tone-danger)] hover:text-[var(--tone-danger)]"
+          >
+            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+          </button>
+        </div>
       ),
     },
   ];
@@ -1577,7 +1810,12 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
       {/* Slide-over User / Teacher Detail Drawer */}
       <RecordDrawer
         open={Boolean(selectedUser)}
-        onClose={() => setSelectedUserId(null)}
+        onClose={() => {
+          setSelectedUserId(null);
+          setEditingTeacher(false);
+          setConfirmDeleteTeacher(false);
+          setEtFeedback(null);
+        }}
         title={selectedUser?.fullName || ''}
         subtitle={
           selectedUser
@@ -1600,24 +1838,55 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
         ]}
         activeTab={userDrawerTab}
         onTabChange={setUserDrawerTab}
-        footerRight={
-          selectedUser?.teacherLoginCode ? (
+        footerLeft={
+          selectedUser &&
+          selectedUser.id !== currentUser?.id &&
+          selectedUser.roles.some((r) => r.orgId === orgId && r.role === 'teacher') ? (
             <button
               type="button"
-              onClick={() =>
-                copyText(selectedUser.teacherLoginCode || '', `drawer-${selectedUser.id}`)
-              }
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-3.5 text-[12.5px] font-medium text-white"
+              onClick={() => {
+                setEditingTeacher(false);
+                setConfirmDeleteTeacher(true);
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] px-3 text-[12.5px] font-medium text-[var(--tone-danger)]"
             >
-              {copiedId === `drawer-${selectedUser.id}` ? (
-                <Check className="h-3.5 w-3.5" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-              <span>
-                {copiedId === `drawer-${selectedUser.id}` ? 'Copied code' : 'Copy login code'}
-              </span>
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete</span>
             </button>
+          ) : undefined
+        }
+        footerRight={
+          selectedUser?.roles.some((r) => r.orgId === orgId && r.role === 'teacher') ? (
+            <div className="flex items-center gap-2">
+              {!editingTeacher && !confirmDeleteTeacher && (
+                <button
+                  type="button"
+                  onClick={() => openEditTeacher(selectedUser)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)]"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>Edit</span>
+                </button>
+              )}
+              {selectedUser.teacherLoginCode && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyText(selectedUser.teacherLoginCode || '', `drawer-${selectedUser.id}`)
+                  }
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--tone-accent)] px-3.5 text-[12.5px] font-medium text-white"
+                >
+                  {copiedId === `drawer-${selectedUser.id}` ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {copiedId === `drawer-${selectedUser.id}` ? 'Copied code' : 'Copy login code'}
+                  </span>
+                </button>
+              )}
+            </div>
           ) : (
             <button
               type="button"
@@ -1631,6 +1900,120 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
       >
         {selectedUser && userDrawerTab === 'overview' && (
           <>
+            {etFeedback && (
+              <div
+                className={`mb-3 rounded-lg border px-3.5 py-2.5 text-[13px] ${
+                  etFeedback.kind === 'error'
+                    ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
+                    : 'border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                }`}
+              >
+                {etFeedback.text}
+              </div>
+            )}
+
+            {confirmDeleteTeacher && (
+              <div className="mb-4 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] p-4">
+                <p className="text-[13.5px] font-semibold text-[var(--tone-danger)]">
+                  Delete teacher “{selectedUser.fullName}”?
+                </p>
+                <p className="mt-1 text-[12.5px] text-[var(--tone-ink-muted)]">
+                  This removes their teacher access from {org.name} and unassigns them from{' '}
+                  {selectedUserClasses.length} lesson(s). This action cannot be undone.
+                </p>
+                <div className="mt-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={etBusy}
+                    onClick={() => void handleConfirmDeleteTeacher()}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--tone-danger)] px-3.5 text-[12.5px] font-medium text-white disabled:opacity-60"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>{etBusy ? 'Deleting…' : 'Confirm delete'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={etBusy}
+                    onClick={() => setConfirmDeleteTeacher(false)}
+                    className="h-9 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)]"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {editingTeacher && (
+              <form
+                onSubmit={handleSaveTeacherEdit}
+                className="mb-4 space-y-3 rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 p-4"
+              >
+                <p className="text-[13px] font-semibold text-[var(--tone-ink)]">Edit teacher details</p>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Full name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={etName}
+                    onChange={(e) => setEtName(e.target.value)}
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Phone (+254)
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={etPhone}
+                    onChange={(e) => setEtPhone(e.target.value)}
+                    className={`tabular-nums ${INPUT_CLASS}`}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Email
+                  </label>
+                  <input
+                    type="email"
+                    value={etEmail}
+                    onChange={(e) => setEtEmail(e.target.value)}
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Subject
+                  </label>
+                  <input
+                    type="text"
+                    value={etSubject}
+                    onChange={(e) => setEtSubject(e.target.value)}
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={etBusy}
+                    onClick={() => setEditingTeacher(false)}
+                    className="h-9 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={etBusy}
+                    className="h-9 rounded-lg bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white disabled:opacity-60"
+                  >
+                    {etBusy ? 'Saving…' : 'Save changes'}
+                  </button>
+                </div>
+              </form>
+            )}
             <DrawerSection title="Contact details" subtitle="Primary account credentials">
               <DrawerField
                 label="Email"
@@ -1767,7 +2150,12 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
       {/* Slide-over Class Detail Drawer */}
       <RecordDrawer
         open={Boolean(selectedClass)}
-        onClose={() => setSelectedClassId(null)}
+        onClose={() => {
+          setSelectedClassId(null);
+          setEditingClass(false);
+          setConfirmDeleteClass(false);
+          setEcFeedback(null);
+        }}
         title={selectedClass?.title || ''}
         subtitle={
           selectedClass
@@ -1785,14 +2173,37 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
         }
         footerLeft={
           selectedClass && (
-            <span className="tabular-nums font-medium text-[var(--tone-ink)]">
-              {selectedClassEnrolled} enrolled
-            </span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingClass(false);
+                  setConfirmDeleteClass(true);
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] px-3 text-[12.5px] font-medium text-[var(--tone-danger)]"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Delete</span>
+              </button>
+              <span className="tabular-nums text-[12.5px] font-medium text-[var(--tone-ink)]">
+                {selectedClassEnrolled} enrolled
+              </span>
+            </div>
           )
         }
         footerRight={
           selectedClass && (
             <>
+              {!editingClass && !confirmDeleteClass && (
+                <button
+                  type="button"
+                  onClick={() => openEditClass(selectedClass)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)]"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>Edit</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => copyText(selectedClass.inviteCode, `cls-${selectedClass.id}`)}
@@ -1822,6 +2233,199 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
       >
         {selectedClass && (
           <>
+            {ecFeedback && (
+              <div
+                className={`mb-3 rounded-lg border px-3.5 py-2.5 text-[13px] ${
+                  ecFeedback.kind === 'error'
+                    ? 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]'
+                    : 'border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success)]'
+                }`}
+              >
+                {ecFeedback.text}
+              </div>
+            )}
+
+            {confirmDeleteClass && (
+              <div className="mb-4 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] p-4">
+                <p className="text-[13.5px] font-semibold text-[var(--tone-danger)]">
+                  Delete “{selectedClass.title}”?
+                </p>
+                <p className="mt-1 text-[12.5px] text-[var(--tone-ink-muted)]">
+                  This permanently deletes this class/lesson and removes it from all dashboards
+                  ({selectedClassEnrolled} enrolled student(s)). This action cannot be undone.
+                </p>
+                <div className="mt-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={ecBusy}
+                    onClick={() => void handleConfirmDeleteClass()}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--tone-danger)] px-3.5 text-[12.5px] font-medium text-white disabled:opacity-60"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>{ecBusy ? 'Deleting…' : 'Confirm delete'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={ecBusy}
+                    onClick={() => setConfirmDeleteClass(false)}
+                    className="h-9 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)]"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {editingClass && (
+              <form
+                onSubmit={handleSaveClassEdit}
+                className="mb-4 space-y-3 rounded-xl border border-[var(--tone-border)] bg-[var(--tone-paper-muted)]/40 p-4"
+              >
+                <p className="text-[13px] font-semibold text-[var(--tone-ink)]">Edit class / lesson</p>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Title
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={ecTitle}
+                    onChange={(e) => setEcTitle(e.target.value)}
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                      Class / stream
+                    </label>
+                    <input
+                      list="admin-class-streams"
+                      required
+                      value={ecAcademicLevel}
+                      onChange={(e) => setEcAcademicLevel(e.target.value)}
+                      className={INPUT_CLASS}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                      Subject
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={ecSubject}
+                      onChange={(e) => setEcSubject(e.target.value)}
+                      className={INPUT_CLASS}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Assigned teacher
+                  </label>
+                  <select
+                    value={ecTeacherId}
+                    onChange={(e) => setEcTeacherId(e.target.value)}
+                    className={INPUT_CLASS}
+                  >
+                    {orgTeachers.length === 0 ? (
+                      <option value="">Unassigned</option>
+                    ) : (
+                      orgTeachers.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.fullName}
+                          {t.teacherSubject ? ` — ${t.teacherSubject}` : ''}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                      Schedule (EAT)
+                    </label>
+                    <input
+                      type="text"
+                      value={ecSchedule}
+                      onChange={(e) => setEcSchedule(e.target.value)}
+                      className={INPUT_CLASS}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                      Full term fee (KES)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={ecFee}
+                      onChange={(e) => setEcFee(e.target.value)}
+                      className={`tabular-nums ${INPUT_CLASS}`}
+                    />
+                  </div>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                      Period / term
+                    </label>
+                    <input
+                      type="text"
+                      value={ecPeriod}
+                      onChange={(e) => setEcPeriod(e.target.value)}
+                      className={INPUT_CLASS}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                      Meeting platform
+                    </label>
+                    <select
+                      value={ecPlatform}
+                      onChange={(e) => setEcPlatform(e.target.value as MeetingPlatform)}
+                      className={INPUT_CLASS}
+                    >
+                      <option value="google_meet">Google Meet</option>
+                      <option value="microsoft_teams">Microsoft Teams</option>
+                      <option value="zoom">Zoom</option>
+                      <option value="custom_link">Custom link</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    Joining link URL
+                  </label>
+                  <input
+                    type="url"
+                    value={ecMeetingUrl}
+                    onChange={(e) => setEcMeetingUrl(e.target.value)}
+                    placeholder="https://meet.google.com/..."
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={ecBusy}
+                    onClick={() => setEditingClass(false)}
+                    className="h-9 rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3.5 text-[12.5px] font-medium text-[var(--tone-ink)]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={ecBusy}
+                    className="h-9 rounded-lg bg-[var(--tone-accent)] px-4 text-[12.5px] font-medium text-white disabled:opacity-60"
+                  >
+                    {ecBusy ? 'Saving…' : 'Save changes'}
+                  </button>
+                </div>
+              </form>
+            )}
+
             <DrawerSection title="Class details" subtitle="Schedule and assigned educator">
               <DrawerField label="Invite code" value={selectedClass.inviteCode} mono copyValue={selectedClass.inviteCode} highlight="accent" />
               <DrawerField label="Teacher" value={selectedClassTeacher?.fullName || 'Unassigned'} />
