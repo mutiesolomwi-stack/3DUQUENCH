@@ -166,6 +166,17 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     onClick: () => handleNavClick(def.id),
   }));
 
+  const logoutNavItem: GlassNavItem = {
+    id: 'logout',
+    label: signingOut ? 'Logging out…' : 'Log out',
+    icon: LogOut,
+    onClick: () => void handleSignOut(),
+  };
+
+  const mobileMenuItems: GlassNavItem[] = navItems.flatMap((item) =>
+    item.id === 'notifications' ? [item, logoutNavItem] : [item]
+  );
+
   // Mobile bottom bar never silently drops authorized items:
   // If > 5 authorized items exist, keep the first 4 primary items + a "More" button opening the full drawer.
   const hasOverflowMobileNav = navItems.length > 5;
@@ -361,20 +372,32 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 const Icon = item.icon;
                 const active = item.id === safeTab;
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleNavClick(item.id)}
-                    aria-current={active ? 'page' : undefined}
-                    className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-[12px] px-3 text-[13.5px] font-medium transition-colors ${
-                      active
-                        ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
-                        : 'text-[var(--tone-ink-muted)] hover:bg-[var(--tone-paper-muted)] hover:text-[var(--tone-ink)]'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" strokeWidth={active ? 2 : 1.7} />
-                    <span>{item.label}</span>
-                  </button>
+                  <React.Fragment key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => handleNavClick(item.id)}
+                      aria-current={active ? 'page' : undefined}
+                      className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-[12px] px-3 text-[13.5px] font-medium transition-colors ${
+                        active
+                          ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
+                          : 'text-[var(--tone-ink-muted)] hover:bg-[var(--tone-paper-muted)] hover:text-[var(--tone-ink)]'
+                      }`}
+                    >
+                      <Icon className="h-4 w-4 shrink-0" strokeWidth={active ? 2 : 1.7} />
+                      <span>{item.label}</span>
+                    </button>
+                    {item.id === 'notifications' && (
+                      <button
+                        type="button"
+                        disabled={signingOut}
+                        onClick={() => void handleSignOut()}
+                        className="flex min-h-[40px] w-full items-center gap-2.5 rounded-[12px] px-3 text-[13.5px] font-medium text-[var(--tone-ink-muted)] transition-colors hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger)] disabled:opacity-60"
+                      >
+                        <LogOut className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                        <span>{signingOut ? 'Logging out…' : 'Log out'}</span>
+                      </button>
+                    )}
+                  </React.Fragment>
                 );
               })}
             </div>
@@ -421,7 +444,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         <div className="lg:hidden">
           <FloatingGlassNav
             items={navItems}
-            mobileMenuItems={navItems}
+            mobileMenuItems={mobileMenuItems}
             onLogoClick={onGoLanding}
             actionLabel={ROLE_SHORT_LABELS[activeRole]}
             onActionClick={() => setAccountOpen(true)}
@@ -606,22 +629,34 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     const Icon = item.icon;
                     const active = item.id === safeTab;
                     return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          handleNavClick(item.id);
-                          setAccountOpen(false);
-                        }}
-                        className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 text-[13px] font-medium transition-colors ${
-                          active
-                            ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
-                            : 'text-[var(--tone-ink-muted)] hover:bg-[var(--tone-paper-muted)] hover:text-[var(--tone-ink)]'
-                        }`}
-                      >
-                        <Icon className="h-4 w-4 shrink-0" strokeWidth={active ? 2 : 1.7} />
-                        <span>{item.label}</span>
-                      </button>
+                      <React.Fragment key={item.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleNavClick(item.id);
+                            setAccountOpen(false);
+                          }}
+                          className={`flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 text-[13px] font-medium transition-colors ${
+                            active
+                              ? 'bg-[var(--tone-pill-bg)] text-[var(--tone-pill-ink)]'
+                              : 'text-[var(--tone-ink-muted)] hover:bg-[var(--tone-paper-muted)] hover:text-[var(--tone-ink)]'
+                          }`}
+                        >
+                          <Icon className="h-4 w-4 shrink-0" strokeWidth={active ? 2 : 1.7} />
+                          <span>{item.label}</span>
+                        </button>
+                        {item.id === 'notifications' && (
+                          <button
+                            type="button"
+                            disabled={signingOut}
+                            onClick={() => void handleSignOut()}
+                            className="flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 text-[13px] font-medium text-[var(--tone-ink-muted)] transition-colors hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger)] disabled:opacity-60"
+                          >
+                            <LogOut className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                            <span>{signingOut ? 'Logging out…' : 'Log out'}</span>
+                          </button>
+                        )}
+                      </React.Fragment>
                     );
                   })}
                 </div>
