@@ -27,6 +27,7 @@ import { ReportsAndCertsView } from './views/ReportsAndCertsView';
 import { SetupWorkspace } from './setup/SetupWorkspace';
 import { NotificationBell } from './notifications/NotificationBell';
 import { NotificationsView } from './notifications/NotificationsView';
+import { AnnouncementBannerCard } from './notifications/AnnouncementBannerCard';
 import { PWAInstallButton } from './PWAInstallButton';
 import { PendingSchoolApprovalScreen } from './PendingSchoolApprovalScreen';
 import { MenuDiagnosticModal } from './diagnostics/MenuDiagnosticModal';
@@ -507,6 +508,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 Retry
               </button>
             </div>
+          )}
+          {safeTab === 'dashboard' && !isPendingSchoolAdmin && (
+            <AnnouncementBannerCard onNavigate={(next) => setTab(next)} />
           )}
           {renderMain()}
         </main>

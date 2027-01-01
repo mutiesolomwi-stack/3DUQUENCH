@@ -6483,6 +6483,42 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
 
+      const isUuidVal = (val?: string | null) =>
+        Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
+
+      let remoteNotifiedCount: number | null = null;
+      let remoteErrorMessage: string | null = null;
+
+      if (isLiveAuth && supabase && isSupabaseConfigured() && isUuidVal(orgId)) {
+        const rpcScope = data.scope === 'program' ? 'students' : data.scope;
+        const rpcRecipientIds =
+          data.scope === 'institution' || data.scope === 'class'
+            ? null
+            : recipientProfiles.map((p) => p.id).filter((id) => isUuidVal(id));
+        const rpcClassId = isUuidVal(data.classId) ? data.classId : null;
+
+        const { data: rpcRes, error: rpcErr } = await supabase.rpc('send_scoped_announcement', {
+          p_org_id: orgId,
+          p_scope: rpcScope,
+          p_class_id: rpcClassId,
+          p_recipient_ids: rpcRecipientIds,
+          p_title: data.title,
+          p_body: data.body,
+          p_action_label: data.actionLabel || (data.actionTarget === 'chat' ? 'Open lesson' : 'View announcement'),
+          p_action_target: data.actionTarget || 'notifications',
+        });
+
+        if (rpcErr) {
+          remoteErrorMessage = rpcErr.message;
+        } else if (rpcRes && typeof rpcRes === 'object' && 'recipients_notified' in rpcRes) {
+          const count = Number((rpcRes as { recipients_notified?: unknown }).recipients_notified);
+          if (Number.isFinite(count)) remoteNotifiedCount = count;
+        }
+      }
+
+      const deliveredCount =
+        remoteNotifiedCount !== null ? remoteNotifiedCount : createdInApp.length;
+
       setState((prev) => ({
         ...prev,
         notifications: [...createdInApp, ...prev.notifications],
@@ -6498,29 +6534,35 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           action: 'announcement.sent',
           target: `${data.title} (${data.scope})`,
           classId: data.classId,
-          newValue: `${createdInApp.length} in-app${data.sendEmail ? ` · ${emailSentCount} emails sent` : ''}`,
+          newValue: `${deliveredCount} in-app${data.sendEmail ? ` · ${emailSentCount} emails sent` : ''}`,
         }),
         lastUpdatedAt: nowIso,
       }));
 
+      if (remoteErrorMessage) {
+        return {
+          ok: true,
+          message: `Saved locally for ${createdInApp.length} recipient(s), but cross-device dashboard sync failed: ${remoteErrorMessage}`,
+        };
+      }
       if (data.sendEmail && emailNotConfiguredCount > 0 && emailSentCount === 0) {
         return {
           ok: true,
-          message: `Saved ${createdInApp.length} in-app announcement(s). Email was NOT sent because the email provider (RESEND_API_KEY) is not configured on the backend.`,
+          message: `Sent ${deliveredCount} in-app announcement(s). Email was NOT sent because the email provider (RESEND_API_KEY) is not configured on the backend.`,
         };
       }
       if (data.sendEmail && emailFailedCount > 0) {
         return {
           ok: true,
-          message: `Saved ${createdInApp.length} in-app announcement(s). ${emailSentCount} email(s) sent; ${emailFailedCount} failed (see Delivery log).`,
+          message: `Sent ${deliveredCount} in-app announcement(s). ${emailSentCount} email(s) sent; ${emailFailedCount} failed (see Delivery log).`,
         };
       }
       return {
         ok: true,
-        message: `Announcement sent to ${createdInApp.length} recipient(s)${data.sendEmail ? ` (${emailSentCount} email(s) delivered)` : ''}.`,
+        message: `Announcement sent — ${deliveredCount} recipient(s) notified on their dashboard${data.sendEmail ? ` (${emailSentCount} email(s) delivered)` : ''}.`,
       };
     },
-    [currentUser, session, state.classes, state.enrollments, state.notificationPreferences, state.notifications, state.profiles]
+    [currentUser, isLiveAuth, session, state.classes, state.enrollments, state.notificationPreferences, state.notifications, state.profiles]
   );
 
   const scheduleSessionReminders = useCallback(
