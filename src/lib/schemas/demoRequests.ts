@@ -67,3 +67,105 @@ export const updateDemoRequestStatusSchema = z.object({
   status: z.enum(['new', 'contacted', 'scheduled', 'converted', 'archived']),
   adminNotes: z.string().trim().max(1000).optional(),
 });
+
+export const DEMO_REPLY_CHANNELS = ['email', 'whatsapp', 'sms'] as const;
+export type DemoReplyChannel = (typeof DEMO_REPLY_CHANNELS)[number];
+
+export const replyDemoRequestSchema = z.object({
+  demoRequestId: z.string().uuid('Invalid demo request ID.'),
+  channel: z.enum(DEMO_REPLY_CHANNELS),
+  subject: z.string().trim().max(180, 'Subject must be 180 characters or fewer.').optional(),
+  body: z
+    .string()
+    .trim()
+    .min(2, 'Please write a message before sending.')
+    .max(4000, 'Message must be 4,000 characters or fewer.'),
+  markContacted: z.boolean().optional().default(true),
+  mode: z.enum(['send', 'log_manual']).optional().default('send'),
+});
+
+export type ReplyDemoRequestInput = z.infer<typeof replyDemoRequestSchema>;
+
+export interface DemoReplyRecord {
+  id: string;
+  demoRequestId: string;
+  channel: DemoReplyChannel;
+  recipient: string;
+  subject?: string;
+  body: string;
+  deliveryStatus: 'sent' | 'logged_manual' | 'failed';
+  provider?: string;
+  providerMessageId?: string;
+  errorMessage?: string;
+  sentByName?: string;
+  createdAt: string;
+}
+
+export interface DemoReplyChannelStatus {
+  email: boolean;
+  whatsapp: boolean;
+  sms: boolean;
+}
+
+export function buildDemoReplyTemplates(demo: {
+  schoolName: string;
+  contactName: string;
+  model: string;
+  studentCount: string;
+}) {
+  const firstName = demo.contactName.trim().split(/\s+/)[0] || demo.contactName;
+  return [
+    {
+      id: 'walkthrough',
+      label: 'Schedule walkthrough',
+      subject: `Eduquench demo walkthrough — ${demo.schoolName}`,
+      body: `Hello ${firstName},\n\nThank you for requesting an Eduquench demo for ${demo.schoolName} (${demo.studentCount} learners · ${demo.model}). We would love to walk your team through verified attendance and M-Pesa fee gating on Google Meet.\n\nCould you share your preferred day and time (EAT)?\n\nWarm regards,\nEduquench Team`,
+    },
+    {
+      id: 'pricing',
+      label: 'Pricing & Daraja',
+      subject: `KES pricing & Safaricom Daraja onboarding — ${demo.schoolName}`,
+      body: `Hello ${firstName},\n\nFollowing up on your inquiry for ${demo.schoolName}. For ${demo.studentCount} learners on the ${demo.model} model, we can tailor a term package in KES and assist with your Safaricom Daraja Paybill/Till onboarding.\n\nReply here with your Paybill/Till status and we will send the tailored quote.\n\nBest regards,\nEduquench Team`,
+    },
+    {
+      id: 'checkin',
+      label: 'Follow-up',
+      subject: `Following up: ${demo.schoolName} demo request`,
+      body: `Hello ${firstName},\n\nJust checking in on your Eduquench demo request for ${demo.schoolName}. Let us know if you have any questions or would like to book a 20-minute walkthrough this week.\n\nRegards,\nEduquench Team`,
+    },
+  ];
+}
+
+export function buildSafeChannelHref(
+  channel: DemoReplyChannel,
+  recipient: string,
+  subject: string,
+  body: string
+): string {
+  if (channel === 'email') {
+    const cleanEmail = recipient.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return '#';
+    const params = new URLSearchParams();
+    if (subject.trim()) params.set('subject', subject.trim());
+    if (body.trim()) params.set('body', body.trim());
+    return `mailto:${encodeURIComponent(cleanEmail)}?${params.toString()}`;
+  }
+
+  const digits = recipient.replace(/\D/g, '');
+  const normalizedDigits = digits.startsWith('0')
+    ? `254${digits.slice(1)}`
+    : digits.startsWith('254')
+      ? digits
+      : digits;
+
+  if (!normalizedDigits || normalizedDigits.length < 9) return '#';
+
+  if (channel === 'whatsapp') {
+    const text = body.trim() ? `?text=${encodeURIComponent(body.trim())}` : '';
+    return `https://wa.me/${normalizedDigits}${text}`;
+  }
+
+  // SMS
+  const bodyParam = body.trim() ? `?body=${encodeURIComponent(body.trim())}` : '';
+  return `sms:+${normalizedDigits}${bodyParam}`;
+}

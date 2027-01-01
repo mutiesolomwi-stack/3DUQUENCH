@@ -3,18 +3,23 @@ import {
   Building2,
   CalendarClock,
   CreditCard,
+  Mail,
+  MessageCircle,
+  MessageSquare,
   ShieldCheck,
   Users,
   Wallet,
 } from 'lucide-react';
 import { useEduquench } from '../../store/useEduquenchStore';
 import { AuditLogViewer } from '../attendance/AuditLogViewer';
+import { DemoReplyComposer } from '../admin/DemoReplyComposer';
 import { SummaryStatCard } from '../dashboard/SummaryStatCard';
 import { DataTable, type DataTableColumn } from '../ui/DataTable';
 import { DrawerField, DrawerSection, RecordDrawer } from '../ui/RecordDrawer';
 import { StatusText, type SemanticTone } from '../ui/StatusText';
 import { formatDateShort, formatKES } from '../../lib/verification';
 import { KENYAN_COUNTIES } from '../../lib/constants/kenyanCounties';
+import type { DemoReplyChannel } from '../../lib/schemas/demoRequests';
 import type {
   DemoRequestStatus,
   Organization,
@@ -60,6 +65,7 @@ function getInitials(name: string): string {
 export const SystemAdminView: React.FC = () => {
   const {
     state,
+    currentUser,
     approveOrganization,
     approveRefundStage,
     updateDemoRequestStatus,
@@ -72,6 +78,8 @@ export const SystemAdminView: React.FC = () => {
   const [orgDrawerTab, setOrgDrawerTab] = useState<string>('overview');
   const [selectedRefundId, setSelectedRefundId] = useState<string | null>(null);
   const [selectedDemoId, setSelectedDemoId] = useState<string | null>(null);
+  const [demoDrawerTab, setDemoDrawerTab] = useState<string>('reply');
+  const [demoReplyChannel, setDemoReplyChannel] = useState<DemoReplyChannel>('whatsapp');
   const [demoNotesDraft, setDemoNotesDraft] = useState('');
   const [busyDemoId, setBusyDemoId] = useState<string | null>(null);
   const [decliningOrgId, setDecliningOrgId] = useState<string | null>(null);
@@ -358,6 +366,41 @@ export const SystemAdminView: React.FC = () => {
         </span>
       ),
     },
+    {
+      id: 'reply',
+      header: 'Reply',
+      align: 'right',
+      cell: (d) => (
+        <div
+          className="inline-flex items-center justify-end gap-1"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {(
+            [
+              ['whatsapp', 'Reply on WhatsApp', MessageCircle],
+              ['sms', 'Reply by SMS', MessageSquare],
+              ['email', 'Reply by Email', Mail],
+            ] as const
+          ).map(([ch, title, Icon]) => (
+            <button
+              key={ch}
+              type="button"
+              title={title}
+              aria-label={`${title} to ${d.contactName}`}
+              onClick={() => {
+                setSelectedDemoId(d.id);
+                setDemoNotesDraft(d.adminNotes || '');
+                setDemoReplyChannel(ch);
+                setDemoDrawerTab('reply');
+              }}
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper)] text-[var(--tone-ink-muted)] transition-colors hover:border-[var(--tone-accent)] hover:text-[var(--tone-accent)]"
+            >
+              <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
+            </button>
+          ))}
+        </div>
+      ),
+    },
   ];
 
   const selectedApplicant = selectedOrg ? getApplicantForOrg(selectedOrg) : null;
@@ -540,6 +583,7 @@ export const SystemAdminView: React.FC = () => {
           onRowClick={(d) => {
             setSelectedDemoId(d.id);
             setDemoNotesDraft(d.adminNotes || '');
+            setDemoDrawerTab('reply');
           }}
           searchPlaceholder="Search school, contact, phone, or email…"
           searchFilter={(d, q) =>
@@ -888,6 +932,13 @@ export const SystemAdminView: React.FC = () => {
             />
           ) : undefined
         }
+        tabs={[
+          { id: 'reply', label: 'Reply' },
+          { id: 'details', label: 'Details' },
+          { id: 'notes', label: 'Follow-up' },
+        ]}
+        activeTab={demoDrawerTab}
+        onTabChange={setDemoDrawerTab}
         footerLeft={
           selectedDemo && (
             <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--tone-ink-subtle)]">
@@ -943,65 +994,76 @@ export const SystemAdminView: React.FC = () => {
           )
         }
       >
-        {selectedDemo && (
-          <>
-            <DrawerSection title="Booking details" subtitle="Submitted from the Eduquench landing page">
-              <DrawerField label="School / programme" value={selectedDemo.schoolName} />
-              <DrawerField label="Contact person" value={selectedDemo.contactName} />
-              <DrawerField label="Role" value={selectedDemo.role} />
-              <DrawerField
-                label="Phone"
-                value={selectedDemo.phone}
-                mono
-                copyValue={selectedDemo.phone}
-                highlight="accent"
-              />
-              <DrawerField
-                label="Email"
-                value={selectedDemo.email}
-                copyValue={selectedDemo.email}
-              />
-              <DrawerField label="Approx. learners" value={selectedDemo.studentCount} />
-              <DrawerField label="Preferred model" value={selectedDemo.model} />
-              <DrawerField
-                label="School notes"
-                value={selectedDemo.notes || 'No notes provided'}
-              />
-              <DrawerField
-                label="Reference ID"
-                value={selectedDemo.id.slice(0, 8).toUpperCase()}
-                mono
-                copyValue={selectedDemo.id}
-              />
-            </DrawerSection>
+        {selectedDemo && demoDrawerTab === 'reply' && (
+          <DemoReplyComposer
+            demo={selectedDemo}
+            adminName={currentUser?.fullName || 'System Admin'}
+            initialChannel={demoReplyChannel}
+            onStatusChanged={(demoId, nextStatus) => {
+              void updateDemoRequestStatus(demoId, nextStatus);
+            }}
+          />
+        )}
 
-            <DrawerSection title="Internal follow-up" subtitle="Visible only to System Admins">
-              <div className="space-y-2.5 p-3">
-                <label className="block">
-                  <span className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
-                    Admin notes
-                  </span>
-                  <textarea
-                    rows={3}
-                    value={demoNotesDraft}
-                    onChange={(e) => setDemoNotesDraft(e.target.value)}
-                    placeholder="Record call date, Google Meet link, or Daraja onboarding notes…"
-                    className="w-full rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3 py-2 text-[13px] text-[var(--tone-ink)] focus:border-[var(--tone-accent)] focus:outline-none"
-                  />
-                </label>
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    disabled={busyDemoId === selectedDemo.id}
-                    onClick={() => void handleUpdateDemo(selectedDemo.id, selectedDemo.status)}
-                    className="h-8 rounded-lg border border-[var(--tone-border-strong)] bg-[var(--tone-paper-solid)] px-3 text-[12px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)] hover:text-[var(--tone-accent)] disabled:opacity-60"
-                  >
-                    Save notes
-                  </button>
-                </div>
+        {selectedDemo && demoDrawerTab === 'details' && (
+          <DrawerSection title="Booking details" subtitle="Submitted from the Eduquench landing page">
+            <DrawerField label="School / programme" value={selectedDemo.schoolName} />
+            <DrawerField label="Contact person" value={selectedDemo.contactName} />
+            <DrawerField label="Role" value={selectedDemo.role} />
+            <DrawerField
+              label="Phone"
+              value={selectedDemo.phone}
+              mono
+              copyValue={selectedDemo.phone}
+              highlight="accent"
+            />
+            <DrawerField
+              label="Email"
+              value={selectedDemo.email}
+              copyValue={selectedDemo.email}
+            />
+            <DrawerField label="Approx. learners" value={selectedDemo.studentCount} />
+            <DrawerField label="Preferred model" value={selectedDemo.model} />
+            <DrawerField
+              label="School notes"
+              value={selectedDemo.notes || 'No notes provided'}
+            />
+            <DrawerField
+              label="Reference ID"
+              value={selectedDemo.id.slice(0, 8).toUpperCase()}
+              mono
+              copyValue={selectedDemo.id}
+            />
+          </DrawerSection>
+        )}
+
+        {selectedDemo && demoDrawerTab === 'notes' && (
+          <DrawerSection title="Internal follow-up" subtitle="Visible only to System Admins">
+            <div className="space-y-2.5 p-3">
+              <label className="block">
+                <span className="mb-1 block text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                  Admin notes
+                </span>
+                <textarea
+                  rows={4}
+                  value={demoNotesDraft}
+                  onChange={(e) => setDemoNotesDraft(e.target.value)}
+                  placeholder="Record call date, Google Meet link, or Daraja onboarding notes…"
+                  className="w-full rounded-lg border border-[var(--tone-border)] bg-[var(--tone-paper-solid)] px-3 py-2 text-[13px] text-[var(--tone-ink)] focus:border-[var(--tone-accent)] focus:outline-none"
+                />
+              </label>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={busyDemoId === selectedDemo.id}
+                  onClick={() => void handleUpdateDemo(selectedDemo.id, selectedDemo.status)}
+                  className="h-8 rounded-lg border border-[var(--tone-border-strong)] bg-[var(--tone-paper-solid)] px-3 text-[12px] font-medium text-[var(--tone-ink)] hover:border-[var(--tone-accent)] hover:text-[var(--tone-accent)] disabled:opacity-60"
+                >
+                  Save notes
+                </button>
               </div>
-            </DrawerSection>
-          </>
+            </div>
+          </DrawerSection>
         )}
       </RecordDrawer>
     </div>
