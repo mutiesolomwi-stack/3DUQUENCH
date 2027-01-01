@@ -547,6 +547,20 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     },
   ];
 
+  const getMemberStatus = (
+    m: Profile
+  ): { tone: 'success' | 'warning' | 'danger'; label: string } => {
+    const isSchoolAdmin = m.roles.some((r) => r.orgId === orgId && r.role === 'school_admin');
+    if (isSchoolAdmin) {
+      if (org?.status === 'suspended') return { tone: 'danger', label: 'Suspended' };
+      if (org?.status === 'approved' || m.approved) return { tone: 'success', label: 'Active' };
+      return { tone: 'warning', label: 'Pending' };
+    }
+    return m.approved
+      ? { tone: 'success', label: 'Active' }
+      : { tone: 'warning', label: 'Pending' };
+  };
+
   const adminColumns: DataTableColumn<Profile>[] = [
     {
       id: 'name',
@@ -568,13 +582,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
     {
       id: 'status',
       header: 'Status',
-      cell: (m) => (
-        <StatusText
-          tone={m.approved ? 'success' : 'warning'}
-          label={m.approved ? 'Active' : 'Pending'}
-          compact
-        />
-      ),
+      cell: (m) => {
+        const st = getMemberStatus(m);
+        return <StatusText tone={st.tone} label={st.label} compact />;
+      },
     },
     {
       id: 'phone',
@@ -1578,13 +1589,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onNavigateTab }) => {
         }
         avatarText={selectedUser ? getInitials(selectedUser.fullName) : undefined}
         status={
-          selectedUser ? (
-            <StatusText
-              tone={selectedUser.approved ? 'success' : 'warning'}
-              label={selectedUser.approved ? 'Active' : 'Pending'}
-              compact
-            />
-          ) : undefined
+          selectedUser ? (() => {
+            const st = getMemberStatus(selectedUser);
+            return <StatusText tone={st.tone} label={st.label} compact />;
+          })() : undefined
         }
         tabs={[
           { id: 'overview', label: 'Overview' },

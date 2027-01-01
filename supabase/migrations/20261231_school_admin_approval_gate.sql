@@ -147,6 +147,15 @@ begin
     rejection_reason = case when v_decision = 'suspended' then v_clean_reason else null end
   where id = p_org_id;
 
+  -- Keep profiles.approved in sync for the applicant and all school_admin members
+  update public.profiles
+  set approved = (v_decision = 'approved')
+  where id = v_org.applicant_user_id
+     or id in (
+       select m.user_id from public.memberships m
+       where m.org_id = p_org_id and m.role = 'school_admin'
+     );
+
   -- Notify the applicant (and any school_admin members of the school)
   for v_target_user in
     select distinct u_id from (
@@ -355,5 +364,24 @@ revoke all on function public.complete_role_signup(
 grant execute on function public.complete_role_signup(
   text, text, text, text, text, text, boolean, text, text
 ) to authenticated;
+
+-- Backfill approved = true for school admins whose organization is already approved
+update public.profiles p
+set approved = true
+where p.approved is distinct from true
+  and (
+    exists (
+      select 1 from public.organizations o
+      where o.status = 'approved' and o.applicant_user_id = p.id
+    )
+    or exists (
+      select 1
+      from public.memberships m
+      join public.organizations o on o.id = m.org_id
+      where m.user_id = p.id
+        and m.role = 'school_admin'
+        and o.status = 'approved'
+    )
+  );
 
 notify pgrst, 'reload schema';

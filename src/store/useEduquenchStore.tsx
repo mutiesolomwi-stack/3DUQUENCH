@@ -5696,8 +5696,23 @@ export const EduquenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           createdAt: nowIso,
         }));
 
+        const targetAdminIds = new Set(
+          prev.profiles
+            .filter(
+              (p) =>
+                p.id === org.applicantUserId ||
+                p.roles.some((r) => r.orgId === orgId && r.role === 'school_admin')
+            )
+            .map((p) => p.id)
+        );
+
         return {
           ...prev,
+          profiles: prev.profiles.map((p) =>
+            targetAdminIds.has(p.id)
+              ? { ...p, approved: status === 'approved' }
+              : p
+          ),
           organizations: prev.organizations.map((o) =>
             o.id === orgId
               ? {
